@@ -1,5 +1,11 @@
 # 终端多配色方案与自定义颜色
 
+## 2026-11-29：重复滚动条白色槽位
+
+`fix-terminal-scrollbar-gutter` 修复 xterm 6 自绘滚动条外层仍强制 `overflow-y: scroll` 的旧样式。隔离浏览器中原 viewport 的 offsetWidth=1232、clientWidth=1221，产生额外 11px 原生槽位；修复后两者均为 1232，外层 overflow=hidden。选择器优先级高于按需加载的 xterm CSS，避免加载顺序覆盖修复。
+
+在 `tests/startup/` 观察浅色和深色终端，空终端无重复槽位；注入 200 行合成输出后自绘滑块出现，Shift+PageUp 和滚轮能回看历史，输入 `ok` 正常。类型检查、生产构建和启动资源回归通过。设置配色预览使用同一 overflow 约束，但未复验其原生窗口；Windows 安装包、窄窗口及自定义背景仍需实机观察。没有改动历史行数、输入、输出消费或持久化设置。
+
 > 迁入的说明与实现记录；行为要求以关联 OpenSpec 主规格为准。
 > [迁移记录（2026-11-21）](../history/documentation-migration-map-2026-11-21.md)；保留原文时间与验收限定语。
 

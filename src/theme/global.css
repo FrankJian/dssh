@@ -4885,6 +4885,13 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   background: transparent !important;
 }
 
+.terminal-view .xterm .xterm-viewport,
+.terminal-color-preview__surface .xterm .xterm-viewport {
+  /* xterm 6 owns its scrollbar inside xterm-scrollable-element. A native
+     scrollbar here reserves a second gutter and exposes the OS white track. */
+  overflow: hidden;
+}
+
 .terminal-view .xterm-viewport::-webkit-scrollbar {
   width: 12px;
 }
