@@ -2581,8 +2581,8 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
                 />
               </div>
             )}
-            {isTauri() && isEditorActive && activeActivity === "sessions" ? <div className="titlebar__editor-center" ref={setEditorTitlebarHost} /> : null}
             <div className="titlebar__drag" data-tauri-drag-region />
+            {isTauri() && isEditorActive && activeActivity === "sessions" ? <div className="titlebar__editor-center" ref={setEditorTitlebarHost} /> : null}
             {!isS3 && !isConnections && !isArtifactory && !isTools ? (
               <>
                 <button
@@ -2679,7 +2679,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
           return <div className="editor-workspace-tab" key={tab.id} hidden={!visible}>
             <EditorWorkbench nativeChrome={isTauri()} titlebarContainer={editorTitlebarHost} sidebarVisible={!sidebarCollapsed} onSidebarVisibleChange={(shown) => setSidebarCollapsed(!shown)} key={tab.workspace.id} onDetach={() => { const item = workspaceTabs.find((item) => item.id === tab.id); if (item) void handleDetachTab(item); }} handoffPending={editorHandoffPending && !!tab.restore} onReady={(ready) => { if (initialState.editorHandoffId) void acknowledgeEditorHandoff(tab.id, ready); }} restore={tab.restore} onStateChange={(state) => rememberEditorState(tab.id, tab.workspace.id, state)} onPreferencesChange={(patch) => { if (patch.tabSize !== undefined) editorSettings.setTabSize(patch.tabSize); if (patch.wordWrap !== undefined) editorSettings.setWordWrap(patch.wordWrap === "on"); if (patch.renderWhitespace !== undefined) editorSettings.setRenderWhitespace(patch.renderWhitespace); }} onCommandPalette={() => setIsPaletteOpen(true)} workspace={tab.workspace} title={tab.title} options={editorSettings.options} locked={appLock.status?.locked ?? true} active={visible}
               ref={(handle) => { if (handle) editorHandles.current.set(tab.id, handle); else editorHandles.current.delete(tab.id); }}
-              onOpenFolder={(path) => { if (tab.workspace.source.kind === "local") void chooseTextEditor(true, tab.id); else void openTextEditor(tab.workspace.source, path, true, undefined, false, undefined, tab.id); }} />
+              onOpenFolder={(path) => { if (path) void openTextEditor(tab.workspace.source, path, true, undefined, false, undefined, tab.id); else if (tab.workspace.source.kind === "local") void chooseTextEditor(true, tab.id); }} />
           </div>;
         })}{sftpTabSurfaces}{browserTabs.map((tab) => {
           const visible = isBrowserActive && tab.id === activeBrowserId && !isConnections && !isS3 && !isArtifactory && !isTools && !appLock.status?.locked;

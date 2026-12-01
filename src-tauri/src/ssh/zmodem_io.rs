@@ -9,6 +9,47 @@ use crate::error::{AppError, AppResult};
 
 pub(super) const BUFFER_BYTES: usize = 64 * 1024;
 
+/// A bounded wire queue whose consumer advances without shifting the remaining packet.
+#[derive(Default)]
+pub(super) struct WireBuffer {
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl From<Vec<u8>> for WireBuffer {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self { bytes, start: 0 }
+    }
+}
+
+impl WireBuffer {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+    pub fn len(&self) -> usize {
+        self.bytes.len() - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if self.start != 0 {
+            self.bytes.copy_within(self.start.., 0);
+            self.bytes.truncate(self.len());
+            self.start = 0;
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+    pub fn consume(&mut self, count: usize) {
+        debug_assert!(count <= self.len());
+        self.start += count;
+        if self.start == self.bytes.len() {
+            self.bytes.clear();
+            self.start = 0;
+        }
+    }
+}
+
 // This is a checked wire-format conversion, not an application file-size policy.
 pub(super) fn protocol_size(size: u64) -> AppResult<u32> {
     u32::try_from(size).map_err(|_| {
@@ -103,6 +144,60 @@ mod tests {
     use super::*;
 
     const MAX_FILE_BYTES: u64 = u32::MAX as u64;
+
+    #[test]
+    fn wire_buffer_preserves_partial_headers_tail_and_reuses_storage() {
+        let mut buffer = WireBuffer::from(b"header-data-tail".to_vec());
+        let pointer = buffer.bytes.as_ptr();
+        buffer.consume(7);
+        assert_eq!(buffer.as_slice(), b"data-tail");
+        assert_eq!(buffer.bytes.as_ptr(), pointer);
+        assert_eq!(buffer.start, 7);
+        buffer.extend_from_slice(b"-next");
+        assert_eq!(buffer.as_slice(), b"data-tail-next");
+        assert_eq!(buffer.start, 0);
+        buffer.consume(buffer.len());
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.bytes.len(), 0);
+        for _ in 0..4096 {
+            buffer.extend_from_slice(b"frame");
+            buffer.consume(5);
+        }
+        assert!(buffer.bytes.capacity() <= 32);
+    }
+
+    #[test]
+    #[ignore = "manual copy-overhead benchmark, not a network throughput measurement"]
+    fn benchmark_download_wire_consumption() {
+        use std::hint::black_box;
+        let packet = vec![42; 64 * 1024];
+        let mut old = Vec::new();
+        let mut old_sum = 0u64;
+        let start = Instant::now();
+        for _ in 0..2048 {
+            old.extend_from_slice(&packet);
+            while !old.is_empty() {
+                old_sum += u64::from(black_box(old[0]));
+                old.drain(..1024.min(old.len()));
+            }
+        }
+        let old_time = start.elapsed();
+        let mut queue = WireBuffer::default();
+        let mut sum = 0u64;
+        let start = Instant::now();
+        for _ in 0..2048 {
+            queue.extend_from_slice(&packet);
+            while !queue.is_empty() {
+                sum += u64::from(black_box(queue.as_slice()[0]));
+                queue.consume(1024.min(queue.len()));
+            }
+        }
+        let new_time = start.elapsed();
+        assert_eq!(sum, old_sum);
+        eprintln!(
+            "128 MiB wire queue / 1 KiB consumption: drain={old_time:?}, cursor={new_time:?}"
+        );
+    }
 
     #[test]
     fn sizes_above_three_gib_are_not_artificially_limited() {

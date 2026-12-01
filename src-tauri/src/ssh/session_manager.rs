@@ -29,7 +29,7 @@ use tokio::{
 use super::{
     output_delivery::OutputDelivery,
     retained_output::RetainedOutput,
-    zmodem_io::{self, UploadReader},
+    zmodem_io::{self, UploadReader, WireBuffer},
 };
 use crate::{
     error::{AppError, AppResult},
@@ -1354,6 +1354,27 @@ struct ZmodemDownloadFile {
 }
 
 impl ZmodemDownloadFile {
+    async fn write_chunk(&mut self, bytes: &[u8]) -> AppResult<()> {
+        let next = self
+            .transferred
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| {
+                AppError::new("zmodem_file_size_unsupported", "下载文件大小超出支持范围。")
+            })?;
+        if next > self.size {
+            return Err(AppError::new(
+                "zmodem_protocol_error",
+                "远端发送的数据超过声明的文件大小。",
+            ));
+        }
+        self.file
+            .write_all(bytes)
+            .await
+            .map_err(|error| AppError::new("zmodem_file_write_error", error.to_string()))?;
+        self.transferred = next;
+        Ok(())
+    }
+
     async fn finish(mut self) -> AppResult<u64> {
         if self.transferred != self.size {
             return Err(AppError::new(
@@ -1409,7 +1430,7 @@ struct ActiveZmodemDownload {
     awaiting_selection: bool,
     destination_dir: Option<PathBuf>,
     pending_conflict: Option<ZmodemPendingConflict>,
-    buffered_wire: Vec<u8>,
+    buffered_wire: WireBuffer,
     current: Option<ZmodemDownloadFile>,
     file_count: u32,
     completed_files: u32,
@@ -1431,7 +1452,7 @@ impl ActiveZmodemDownload {
             awaiting_selection: true,
             destination_dir: None,
             pending_conflict: None,
-            buffered_wire: detection.trailing,
+            buffered_wire: detection.trailing.into(),
             current: None,
             file_count: 0,
             completed_files: 0,
@@ -1776,7 +1797,7 @@ async fn connect_and_run(
                         download_probe.suppress_until_cancel();
                     }
                     if !completed.cancel_requested && !completed.buffered_wire.is_empty() {
-                        let filtered = finish_filter.feed(&completed.buffered_wire);
+                        let filtered = finish_filter.feed(completed.buffered_wire.as_slice());
                         if let Some(gate) = input_gate.as_mut() {
                             gate.observe_output(&filtered, &finish_filter);
                         }
@@ -2901,7 +2922,7 @@ async fn pump_zmodem_transfer(
 
 enum ZmodemDownloadAction {
     WriteWire(Vec<u8>),
-    WriteFile(Vec<u8>),
+    FileWritten,
     FileStarted { name: Vec<u8>, size: Option<u32> },
     FileCompleted,
     SessionCompleted,
@@ -2972,7 +2993,17 @@ async fn pump_zmodem_download(
             })?;
             match receiver.poll() {
                 ZmodemAction::WriteWire(bytes) => ZmodemDownloadAction::WriteWire(bytes.to_vec()),
-                ZmodemAction::WriteFile(bytes) => ZmodemDownloadAction::WriteFile(bytes.to_vec()),
+                ZmodemAction::WriteFile(bytes) => {
+                    let len = bytes.len();
+                    let file = transfer.current.as_mut().ok_or_else(|| {
+                        AppError::new("zmodem_protocol_error", "ZMODEM 未声明当前下载文件。")
+                    })?;
+                    file.write_chunk(bytes).await?;
+                    receiver.file_written(len).map_err(|error| {
+                        AppError::new("zmodem_protocol_error", error.to_string())
+                    })?;
+                    ZmodemDownloadAction::FileWritten
+                }
                 ZmodemAction::Event(ZmodemEvent::FileStarted(info)) => {
                     ZmodemDownloadAction::FileStarted {
                         name: info.name.to_vec(),
@@ -3003,38 +3034,17 @@ async fn pump_zmodem_download(
                     .wire_written(written);
                 transfer.last_activity = Instant::now();
             }
-            ZmodemDownloadAction::WriteFile(bytes) => {
-                let file = transfer.current.as_mut().ok_or_else(|| {
-                    AppError::new("zmodem_protocol_error", "ZMODEM 未声明当前下载文件。")
-                })?;
-                let next = file
-                    .transferred
-                    .checked_add(bytes.len() as u64)
-                    .ok_or_else(|| {
-                        AppError::new("zmodem_file_size_unsupported", "下载文件大小超出支持范围。")
-                    })?;
-                if next > file.size {
-                    return Err(AppError::new(
-                        "zmodem_protocol_error",
-                        "远端发送的数据超过声明的文件大小。",
-                    ));
-                }
-                file.file
-                    .write_all(&bytes)
-                    .await
-                    .map_err(|error| AppError::new("zmodem_file_write_error", error.to_string()))?;
-                file.transferred = next;
-                transfer
-                    .receiver
-                    .as_mut()
-                    .expect("receiver exists while downloading")
-                    .file_written(bytes.len())
-                    .map_err(|error| AppError::new("zmodem_protocol_error", error.to_string()))?;
-                transfer.last_activity = Instant::now();
-                if transfer.last_progress_event.elapsed() >= Duration::from_millis(100)
+            ZmodemDownloadAction::FileWritten => {
+                let file = transfer
+                    .current
+                    .as_ref()
+                    .expect("download file was written");
+                let now = Instant::now();
+                transfer.last_activity = now;
+                if now.duration_since(transfer.last_progress_event) >= Duration::from_millis(100)
                     || file.transferred == file.size
                 {
-                    transfer.last_progress_event = Instant::now();
+                    transfer.last_progress_event = now;
                     emit_zmodem_download_status(
                         app_handle,
                         session_id,
@@ -3235,12 +3245,12 @@ async fn pump_zmodem_download(
                         .receiver
                         .as_mut()
                         .expect("receiver exists while downloading")
-                        .submit_wire(&transfer.buffered_wire)
+                        .submit_wire(transfer.buffered_wire.as_slice())
                         .map_err(|error| {
                             AppError::new("zmodem_protocol_error", error.to_string())
                         })?;
                     if consumed > 0 {
-                        transfer.buffered_wire.drain(..consumed);
+                        transfer.buffered_wire.consume(consumed);
                         transfer.last_activity = Instant::now();
                         continue;
                     }
@@ -5405,14 +5415,38 @@ mod tests {
                 super::zmodem_io::BUFFER_BYTES,
                 tokio::fs::File::create(&destination).await.unwrap(),
             ),
-            transferred: payload.len() as u64,
+            transferred: 0,
             staged: None,
         };
         for bytes in payload.chunks(1024) {
-            download.file.write_all(bytes).await.unwrap();
+            download.write_chunk(bytes).await.unwrap();
         }
         assert_eq!(download.finish().await.unwrap(), payload.len() as u64);
         assert_eq!(tokio::fs::read(destination).await.unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn sz_rejects_extra_bytes_without_writing_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bounded.bin");
+        let mut download = ZmodemDownloadFile {
+            name: "bounded.bin".into(),
+            size: 3,
+            transferred: 0,
+            staged: None,
+            file: tokio::io::BufWriter::with_capacity(
+                super::zmodem_io::BUFFER_BYTES,
+                tokio::fs::File::create(&path).await.unwrap(),
+            ),
+        };
+        download.write_chunk(b"abc").await.unwrap();
+        assert_eq!(
+            download.write_chunk(b"d").await.unwrap_err().code,
+            "zmodem_protocol_error"
+        );
+        assert_eq!(download.transferred, 3);
+        download.finish().await.unwrap();
+        assert_eq!(tokio::fs::read(path).await.unwrap(), b"abc");
     }
 
     #[tokio::test]

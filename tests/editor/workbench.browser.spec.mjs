@@ -142,6 +142,25 @@ test("directory replacement reviews memory and disk separately and cancellation 
   expect(errors).toEqual([]);
 });
 
+test("opening a search result reveals and selects the file in the directory tree", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => { const f = window.workbenchFixture; const file = f.files.get("/root/nested/child.txt"); f.files.set(file.path, { ...file, content: "first line\nnested-only-token\n" }); });
+  await menuAction(page, "视图", "目录内容搜索");
+  await page.getByRole("textbox", { name: "目录搜索文本", exact: true }).fill("nested-only-token");
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  const result = page.locator(".editor-search__results button").filter({ hasText: "nested-only-token" });
+  await expect(result).toBeVisible();
+  await result.click();
+  await expect(page.getByRole("complementary", { name: "目录内容搜索" })).toHaveCount(0);
+  await expect(tree(page, "nested")).toHaveAttribute("aria-expanded", "true");
+  await expect(tree(page, "child.txt")).toHaveAttribute("aria-selected", "true");
+  await expect(tree(page, "child.txt")).toHaveClass(/is-selected/);
+  await expect(tree(page, "child.txt")).not.toBeFocused();
+  await expect(page.getByRole("tab").filter({ hasText: "child.txt" })).toBeVisible();
+  await expect(page.locator(".monaco-editor")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[0].getPosition().lineNumber)).toBe(2);
+});
+
 test("catastrophic regex is terminated in a worker while browser events remain responsive", async ({ page }) => {
   await ready(page);
   const result = await page.evaluate(async () => {

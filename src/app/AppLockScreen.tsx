@@ -106,6 +106,11 @@ function LockedScreen({ onUnlock, leaving }: Pick<AppLockScreenProps, "onUnlock"
   return (
     <dialog ref={dialogRef} className={`app-lock-screen${leaving ? " is-unlocking" : ""}`} style={{ animationDuration: `${UNLOCK_FADE_MS}ms` }} role="dialog" aria-modal="true" aria-labelledby="app-lock-title"
       onCancel={(event) => event.preventDefault()} onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+      <div className="app-lock-screen__watermarks" aria-hidden="true">
+        <span className="app-lock-screen__watermark app-lock-screen__watermark--terminal"><Icon name="terminalTool" strokeWidth={0.8} /></span>
+        <span className="app-lock-screen__watermark app-lock-screen__watermark--server"><Icon name="server" strokeWidth={0.9} /></span>
+        <span className="app-lock-screen__watermark app-lock-screen__watermark--files"><Icon name="fileTerminal" strokeWidth={0.9} /></span>
+      </div>
       <LockScreenBrand />
       <div className="app-lock-screen__content">
         <form className="app-lock-screen__dialog" onSubmit={submit} aria-busy={busy}>

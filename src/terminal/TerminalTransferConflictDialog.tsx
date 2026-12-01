@@ -2,7 +2,8 @@ import { useState } from "react";
 import type { TerminalTransferConflictEvent } from "../services/sshSessionService";
 import { toast } from "../ui/ToastHost";
 import { Button } from "../ui/Button";
-import { useDialogFocus } from "../ui/useDialogFocus";
+import { Dialog } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
 
 interface TerminalTransferConflictDialogProps {
   conflict: TerminalTransferConflictEvent;
@@ -10,7 +11,6 @@ interface TerminalTransferConflictDialogProps {
 }
 
 export function TerminalTransferConflictDialog({ conflict, onResolve }: TerminalTransferConflictDialogProps) {
-  const dialogRef = useDialogFocus();
   const [busy, setBusy] = useState(false);
 
   async function resolve(overwrite: boolean) {
@@ -24,44 +24,38 @@ export function TerminalTransferConflictDialog({ conflict, onResolve }: Terminal
     }
   }
 
-  return (
-    <div className="profile-editor-backdrop terminal-transfer-conflict-backdrop" role="presentation">
-      <section
-        ref={dialogRef}
-        aria-describedby="zmodem-conflict-description"
-        aria-label="处理同名下载文件"
-        aria-modal="true"
-        className="hostkey-dialog"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            void resolve(false);
-          }
-        }}
-        role="dialog"
-      >
-        <header className="hostkey-dialog__header"><h2>本地已有同名文件</h2></header>
-        <div className="hostkey-dialog__body">
-          <p className="hostkey-dialog__intro" id="zmodem-conflict-description">
-            通过 sz 下载的文件与本地文件同名。请选择覆盖或跳过；默认跳过。
-          </p>
-          <code className="hostkey-dialog__fingerprint">{conflict.fileName}</code>
-          <p className="hostkey-dialog__warning">
-            选择覆盖后会先完整下载到临时文件，成功后才替换原文件。下载大小：{formatFileSize(conflict.fileSize)}。
-          </p>
-        </div>
-        <div className="hostkey-dialog__actions">
-          <Button autoFocus disabled={busy} onClick={() => void resolve(false)} variant="secondary">
-            跳过
-          </Button>
-          <Button disabled={busy} onClick={() => void resolve(true)} variant="danger">
-            覆盖
-          </Button>
-        </div>
-      </section>
+  return <Dialog
+    busy={busy}
+    className="terminal-transfer-conflict"
+    descriptionId="zmodem-conflict-description"
+    initialFocusSelector="[data-conflict-skip]"
+    onClose={() => void resolve(false)}
+    title="文件已存在"
+    footer={<>
+      <Button data-conflict-skip disabled={busy} onClick={() => void resolve(false)} variant="secondary">跳过</Button>
+      <Button disabled={busy} onClick={() => void resolve(true)} variant="danger">{busy ? "正在处理…" : "覆盖文件"}</Button>
+    </>}
+  >
+    <div className="terminal-transfer-conflict__lead">
+      <Icon name="fileTerminal" height="18" width="18" />
+      <p id="zmodem-conflict-description">sz 下载已暂停。请选择如何处理这个同名文件。</p>
     </div>
-  );
+    <section className="terminal-transfer-conflict__file" aria-label="同名文件">
+      <span className="terminal-transfer-conflict__file-mark"><Icon name="fileTerminal" height="20" width="20" /></span>
+      <span className="terminal-transfer-conflict__file-copy">
+        <span className="terminal-transfer-conflict__file-label">本地文件</span>
+        <code title={conflict.fileName}>{conflict.fileName}</code>
+      </span>
+      <span className="terminal-transfer-conflict__file-size">{formatFileSize(conflict.fileSize)}</span>
+    </section>
+    <div className="terminal-transfer-conflict__protection">
+      <span className="terminal-transfer-conflict__protection-mark"><Icon name="shield" height="18" width="18" /></span>
+      <div>
+        <strong>覆盖保护</strong>
+        <p>下载会先写入临时文件，完整成功后才替换本地文件。</p>
+      </div>
+    </div>
+  </Dialog>;
 }
 
 function formatFileSize(bytes: number): string {

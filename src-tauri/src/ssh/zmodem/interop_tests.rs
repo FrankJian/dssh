@@ -195,3 +195,153 @@ async fn lrzsz_pty_upload_returns_to_shell_without_enter() {
         );
     }
 }
+
+/// Real sender coverage for the borrowed download writes and cursor-based wire queue.
+#[tokio::test]
+#[ignore = "requires DSSH_TEST_SZ pointing to a real lrzsz sender"]
+async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
+    use super::{ZmodemDownloadProbe, flush_receiver_output};
+    use crate::ssh::zmodem_io::{BUFFER_BYTES, WireBuffer};
+    use tokio::io::AsyncWriteExt;
+    use zmodem2::Receiver;
+
+    let sz = std::env::var("DSSH_TEST_SZ").expect("set DSSH_TEST_SZ to lsz/sz");
+    for (read_size, size) in [(32768, 2 * 1024 * 1024 + 17), (1, 1024), (1, 0)] {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("dssh-sz-test-{}-{unique}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let payload: Vec<_> = (0..size).map(|index| (index % 256) as u8).collect();
+        fs::write(directory.join("payload.bin"), &payload).unwrap();
+        let destination = directory.join("received.bin");
+        let pty = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "stty -iexten; \"$1\" -b payload.bin; rc=$?; printf '\\r\\nDSSH_SZ_EXIT_%s\\r\\n' \"$rc\"", "sz-test", &sz]);
+        command.cwd(&directory);
+        let mut peer = Peer {
+            child: pty.slave.spawn_command(command).unwrap(),
+            directory,
+        };
+        drop(pty.slave);
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let mut writer = pty.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut bytes = vec![0; read_size];
+            while let Ok(len) = reader.read(&mut bytes) {
+                if len == 0 || tx.send(bytes[..len].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut probe = ZmodemDownloadProbe::default();
+        let mut receiver: Option<Receiver> = None;
+        let mut queued = WireBuffer::default();
+        let mut file: Option<tokio::io::BufWriter<tokio::fs::File>> = None;
+        let mut filter = ZmodemFinishFilter::default();
+        let mut terminal = Vec::new();
+        let mut completed = false;
+        let mut transferred = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline, "sz did not finish");
+            if completed
+                && terminal
+                    .windows(b"DSSH_SZ_EXIT_0".len())
+                    .any(|part| part == b"DSSH_SZ_EXIT_0")
+            {
+                break;
+            }
+            if !completed && let Some(receiver) = receiver.as_mut() {
+                match receiver.poll() {
+                    Action::WriteWire(bytes) => {
+                        let len = bytes.len();
+                        writer.write_all(bytes).unwrap();
+                        receiver.wire_written(len);
+                        continue;
+                    }
+                    Action::Event(Event::FileStarted(info)) => {
+                        assert_eq!(info.name, b"payload.bin");
+                        assert_eq!(info.size.unwrap().get() as usize, payload.len());
+                        file = Some(tokio::io::BufWriter::with_capacity(
+                            BUFFER_BYTES,
+                            tokio::fs::File::create(&destination).await.unwrap(),
+                        ));
+                        receiver.accept_file_at(0).unwrap();
+                        continue;
+                    }
+                    Action::WriteFile(bytes) => {
+                        let len = bytes.len();
+                        file.as_mut().unwrap().write_all(bytes).await.unwrap();
+                        transferred += len;
+                        receiver.file_written(len).unwrap();
+                        continue;
+                    }
+                    Action::Event(Event::FileCompleted) => {
+                        let mut file = file.take().unwrap();
+                        file.flush().await.unwrap();
+                        file.get_ref().sync_all().await.unwrap();
+                        continue;
+                    }
+                    Action::Event(Event::SessionCompleted) => {
+                        flush_receiver_output(receiver, |bytes| {
+                            std::future::ready(writer.write_all(&bytes))
+                        })
+                        .await
+                        .unwrap();
+                        filter.finish_download_transfer();
+                        terminal.extend(filter.feed(queued.as_slice()));
+                        queued.consume(queued.len());
+                        completed = true;
+                        continue;
+                    }
+                    Action::Idle => {
+                        if !queued.is_empty() {
+                            let len = receiver.submit_wire(queued.as_slice()).unwrap();
+                            queued.consume(len);
+                            if len > 0 {
+                                continue;
+                            }
+                        }
+                    }
+                    other => panic!("unexpected download action: {other:?}"),
+                }
+            }
+            let packet = rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("sz stopped responding");
+            if completed {
+                terminal.extend(filter.feed(&packet));
+            } else if receiver.is_some() {
+                queued.extend_from_slice(&packet);
+            } else {
+                let output = probe.feed(&packet);
+                terminal.extend(output.text);
+                if let Some(detection) = output.detection {
+                    let mut active = Receiver::with_flow_control(0, true).unwrap();
+                    active.set_manual_file_accept(true);
+                    receiver = Some(active);
+                    queued.extend_from_slice(&detection.trailing);
+                    filter.begin_transfer();
+                }
+            }
+        }
+        assert!(peer.child.wait().unwrap().success());
+        assert_eq!(transferred, payload.len());
+        assert_eq!(fs::read(&destination).unwrap(), payload);
+        let visible = std::str::from_utf8(&terminal).unwrap();
+        assert!(!visible.contains("**\u{18}B"));
+        reader_thread.join().unwrap();
+        eprintln!("lrzsz sz: {size} bytes, packets <= {read_size}, binary matched, shell returned");
+    }
+}

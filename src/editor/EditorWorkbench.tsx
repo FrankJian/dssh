@@ -151,7 +151,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const [problems, setProblems] = useState(false);
   const treeRef = useRef<EditorFileTreeHandle>(null);
   const fileManagementRef = useRef<EditorFileManagementHandle>(null);
-  const [revealPath, setRevealPath] = useState<string | null>(null);
+  const [revealPath, setRevealPath] = useState<{ path: string; focus: boolean } | null>(null);
   const [savedTreeUpdate, setSavedTreeUpdate] = useState<{ revision: number; path: string } | null>(null);
   const appliedTreeSave = useRef(0);
 
@@ -326,13 +326,20 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const initialRevealed = useRef(false);
   useEffect(() => {
     if (!initialRevealed.current && workspace.rootPath && workspace.initialFile && currentPath === workspace.initialFile && allowed.current) {
-      initialRevealed.current = true; setRevealPath(currentPath);
+      initialRevealed.current = true; setRevealPath({ path: currentPath, focus: true });
     }
   }, [workspace.rootPath, workspace.initialFile, currentPath]);
   useEffect(() => {
-    if (revealPath && sidebar && !searchPanel && active && allowed.current) { void treeRef.current?.reveal(revealPath); setRevealPath(null); }
+    if (!revealPath || !sidebar || searchPanel || !active || !allowed.current) return;
+    const request = revealPath;
+    const frame = requestAnimationFrame(() => {
+      if (!mounted.current) return;
+      void treeRef.current?.reveal(request.path, { focus: request.focus });
+      setRevealPath(current => current === request ? null : current);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [revealPath, sidebar, searchPanel, active, locked, frozen]);
-  function revealInTree(path: string) { setSidebar(true); setSearchPanel(false); setRevealPath(path); }
+  function revealInTree(path: string, focus = true) { setSidebar(true); setSearchPanel(false); setRevealPath({ path, focus }); }
   function newFile() { if (mutationBusyRef.current) return; const document = actions.newFile(); show(document.id, true); }
   async function chooseFile() {
     if (mutationBusyRef.current) return;
@@ -383,7 +390,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     thaw: () => { setFrozen(false); allowed.current = !locked; },
     dirty: () => registry.list().some(isDocumentDirty), newFile,
     save: () => !handoffPending && document ? actions.save(document.id) : Promise.resolve(false),
-    saveAll: () => handoffPending ? Promise.resolve([]) : actions.saveAll(), open: async (path) => { await openFile(path, true); if (workspace.rootPath && allowed.current) setRevealPath(path); },
+    saveAll: () => handoffPending ? Promise.resolve([]) : actions.saveAll(), open: async (path) => { await openFile(path, true); if (workspace.rootPath && allowed.current) setRevealPath({ path, focus: true }); },
   }));
 
   function snapshotReferences(includeDiscarded = false): EditorLayoutReference | null {
@@ -821,7 +828,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         <IconButton label="在独立窗口打开编辑器" disabled={!onDetach || locked || frozen || handoffPending || mutationBusy} onClick={onDetach}><Icon name="undock" /></IconButton>
       </div>
     </header>}
-      <EditorFileManagement showTrigger={false} ref={fileManagementRef} onOpen={(path) => run(openFile(path, true))} onCreated={(path, directory) => { revealInTree(path); if (!directory) run(openFile(path, true)); }} workspace={workspace} registry={registry} actions={actions} api={fileOperationsApi} selected={treeSelection} enabled={active && !locked && !frozen && !handoffPending} commitClose={commitDocumentClose} onChanged={() => { setTreeRevision((value) => value + 1); setTreeSelection([]); }} onBusy={(busy) => { mutationBusyRef.current = busy; setMutationBusy(busy); }} />
+      <EditorFileManagement showTrigger={false} ref={fileManagementRef} onOpen={(path) => run(openFile(path, true))} onSetRoot={(path) => onOpenFolder(path)} onCreated={(path, directory) => { revealInTree(path); if (!directory) run(openFile(path, true)); }} onRenamed={revealInTree} onBeginCreate={(kind, parentPath) => treeRef.current?.beginCreate(kind, parentPath)} onBeginRename={(path, name, directory) => treeRef.current?.beginRename(path, name, directory)} workspace={workspace} registry={registry} actions={actions} api={fileOperationsApi} selected={treeSelection} enabled={active && !locked && !frozen && !handoffPending} commitClose={commitDocumentClose} onChanged={() => { setTreeRevision((value) => value + 1); setTreeSelection([]); }} onBusy={(busy) => { mutationBusyRef.current = busy; setMutationBusy(busy); }} />
     {error ? <div role="alert" className="editor-error">{error}<IconButton label="关闭错误提示" onClick={() => setError(null)}><Icon name="close" /></IconButton></div> : null}
     {externalNotice && document ? <div role="status" className="editor-external-notice"><span>{externalNotice.message}</span>
       <Button variant="ghost" disabled={locked || frozen} onClick={() => run(actions.reload(document.id))}>重新加载</Button>
@@ -829,7 +836,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
       <IconButton label="稍后处理文件变化" onClick={() => external.clear(document.id)}><Icon name="close" /></IconButton>
     </div> : null}
     <div className="editor-workbench__body">
-      <EditorSidebar visible={sidebar} disabled={!sidebar || !active || locked || frozen || handoffPending || mutationBusy} onCollapse={() => { setSidebar(false); (documentRoot.querySelector<HTMLButtonElement>("[data-sidebar-details-toggle]") ?? sidebarMenuRef.current)?.focus({ preventScroll: true }); }}>{searchPanel ? <EditorSearchPanel registry={registry} provider={provider} api={scanApi} enabled={sidebar && active && !locked && !frozen && !mutationBusy} onClose={() => setSearchPanel(false)} onOpen={(path, line, column, original) => run(actions.open(path).then((file) => { if (file) { if (file.model.getValue() !== original) throw new Error("搜索结果已过期，请重新搜索。"); goToDocument(file.id, line, column); } }))} /> : <aside className="editor-sidebar" aria-label="编辑器侧栏"><EditorFileTree enabled={sidebar && active && !locked && !frozen && !handoffPending && !mutationBusy} onContextMenu={(entries, anchor) => fileManagementRef.current?.context(entries, anchor)} onCreate={(kind, entries) => fileManagementRef.current?.create(kind, entries)} ref={treeRef} refreshRevision={treeRevision} onSelect={setTreeSelection} provider={provider} activePath={currentPath} onOpen={(path, fixed) => run(openFile(path, fixed))} /></aside>}</EditorSidebar>
+      <EditorSidebar visible={sidebar} disabled={!sidebar || !active || locked || frozen || handoffPending || mutationBusy} onCollapse={() => { setSidebar(false); (documentRoot.querySelector<HTMLButtonElement>("[data-sidebar-details-toggle]") ?? sidebarMenuRef.current)?.focus({ preventScroll: true }); }}>{searchPanel ? <EditorSearchPanel registry={registry} provider={provider} api={scanApi} enabled={sidebar && active && !locked && !frozen && !mutationBusy} onClose={() => setSearchPanel(false)} onOpen={(path, line, column, original) => run(actions.open(path).then((file) => { if (file) { if (file.model.getValue() !== original) throw new Error("搜索结果已过期，请重新搜索。"); goToDocument(file.id, line, column); revealInTree(file.identity?.path ?? path, false); } }))} /> : <aside className="editor-sidebar" aria-label="编辑器侧栏"><EditorFileTree enabled={sidebar && active && !locked && !frozen && !handoffPending && !mutationBusy} onContextMenu={(entries, anchor, target) => fileManagementRef.current?.context(entries, anchor, target)} create={(kind, parentPath, name) => fileManagementRef.current?.createAt(kind, parentPath, name) ?? Promise.resolve({ ok: false, message: "文件创建服务不可用。" })} rename={(path, name) => fileManagementRef.current?.renameAt(path, name) ?? Promise.resolve({ ok: false, message: "重命名服务不可用。" })} ref={treeRef} refreshRevision={treeRevision} onSelect={setTreeSelection} provider={provider} activePath={currentPath} onOpen={(path, fixed) => run(openFile(path, fixed))} onOpenFolder={chooseFolder} onSetRoot={onOpenFolder} /></aside>}</EditorSidebar>
       <div className="editor-workbench__editors">{imagePath ? <><header className="editor-comparison__toolbar"><span title={imagePath}>{imagePath}</span><IconButton label="关闭图片预览" onClick={() => setImagePath(null)}><Icon name="close" /></IconButton></header><EditorImagePreview path={imagePath} provider={provider} enabled={active && !locked && !frozen && !handoffPending} /></> : comparison ? <><header className="editor-comparison__toolbar"><span>差异比较</span><Button variant="ghost" onClick={() => diffRef.current?.goToDiff("previous")}>上一个差异</Button><Button variant="ghost" onClick={() => diffRef.current?.goToDiff("next")}>下一个差异</Button><Button variant="ghost" onClick={() => setInlineDiff((value) => !value)}>{inlineDiff ? "并排" : "内联"}</Button><IconButton label="关闭差异比较" onClick={() => { diffRef.current = null; setComparison(null); }}><Icon name="close" /></IconButton></header><div className="editor-comparison"><MonacoComparisonView original={comparison.original} modified={comparison.modified} language={languages[comparison.id] ?? languageForPath(registry.get(comparison.id)?.identity?.path ?? "")} inline={inlineDiff} onMount={(instance) => { diffRef.current = instance; }} /></div></> : <EditorMarkdownPane previews={markdownPreviews} disabled={!active || locked || frozen || !!handoffPending} enabled={active && !locked && !frozen && !handoffPending} onFocus={() => { previewFocused.current = true; }} onClose={closeMarkdownPreview}>{renderLayout(layout)}</EditorMarkdownPane>}{problems ? <EditorProblems monaco={runtime.monaco} registry={registry} onOpen={goToDocument} onClose={() => setProblems(false)} /> : null}</div>
     </div>
     <footer className="editor-statusbar">
