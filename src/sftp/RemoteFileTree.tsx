@@ -1,3 +1,4 @@
+import { FileTransferProgress } from "./FileTransferProgress";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isMacOS } from "../platform";
 import { useConfirmation } from "../ui/useConfirmation";
@@ -302,8 +303,9 @@ export function RemoteFileTree({
       setTransferStatus((current) => current
         ? {
             ...current,
+            name: progress.name,
             transferred: progress.transferred,
-            total: progress.total ?? current.total,
+            total: progress.total,
           }
         : current);
     });
@@ -1158,42 +1160,22 @@ export function RemoteFileTree({
           取消选择
         </button>
       </div>
+      {transferStatus ? (
+        <FileTransferProgress
+          {...transferStatus}
+          onCancel={() => {
+            const operationId = transferOperationIdRef.current;
+            if (operationId) {
+              void sftpCancelOperation(operationId).catch((error: unknown) => {
+                setTransferError(error instanceof Error ? error.message : "取消传输失败。");
+              });
+            }
+          }}
+        />
+      ) : null}
       <div className="remote-file-tree__body" ref={treeBodyRef} role="tree">
         {transferError ? <p className="remote-file-tree__empty remote-file-tree__error">{transferError}</p> : null}
         {actionError ? <p className="remote-file-tree__empty remote-file-tree__error">{actionError}</p> : null}
-        {transferStatus ? (
-          <div className="remote-file-tree__transfer-status">
-            <span>
-              {transferStatus.direction === "upload"
-                ? "正在上传"
-                : transferStatus.direction === "delete"
-                  ? "正在删除"
-                  : "正在下载"}
-              ：{transferStatus.name}
-            </span>
-            <span>
-              {formatSize(transferStatus.transferred)}
-              {transferStatus.total === null ? "" : ` / ${formatSize(transferStatus.total)}`}
-            </span>
-            {transferStatus.total !== null && transferStatus.total > 0 ? (
-              <div className="remote-file-tree__progress-track" aria-hidden="true">
-                <div
-                  className="remote-file-tree__progress-value"
-                  style={{ width: `${Math.min(100, (transferStatus.transferred / transferStatus.total) * 100)}%` }}
-                />
-              </div>
-            ) : null}
-            {transferStatus.direction === "delete" && transferOperationIdRef.current ? (
-              <button
-                className="remote-file-tree__cancel-operation"
-                onClick={() => void sftpCancelOperation(transferOperationIdRef.current!)}
-                type="button"
-              >
-                取消删除
-              </button>
-            ) : null}
-          </div>
-        ) : null}
         {transferSummary ? (
           <p className="remote-file-tree__transfer-summary">
             {transferSummary.failed > 0

@@ -4080,48 +4080,6 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   color: var(--danger);
 }
 
-.remote-file-tree__transfer-status {
-  display: grid;
-  gap: 5px;
-  margin: 0;
-  padding: 8px 12px 2px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.remote-file-tree__transfer-status > span {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.remote-file-tree__progress-track {
-  height: 3px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: var(--bg-hover);
-}
-
-.remote-file-tree__progress-value {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-}
-
-.remote-file-tree__cancel-operation {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--danger);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.remote-file-tree__cancel-operation:hover {
-  text-decoration: underline;
-}
-
 .remote-file-tree__transfer-summary {
   margin: 0;
   padding: 8px 12px 2px;
@@ -4879,17 +4837,18 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 }
 
 .terminal-view .xterm-viewport {
-  position: relative;
-  z-index: 1;
   border-radius: 0;
   background: transparent !important;
 }
 
-.terminal-view .xterm .xterm-viewport,
-.terminal-color-preview__surface .xterm .xterm-viewport {
-  /* xterm 6 owns its scrollbar inside xterm-scrollable-element. A native
-     scrollbar here reserves a second gutter and exposes the OS white track. */
+.terminal-view .xterm:has(> .xterm-scrollable-element) > .xterm-viewport,
+.terminal-color-preview__surface .xterm:has(> .xterm-scrollable-element) > .xterm-viewport {
+  /* xterm 6 scrolls inside its new scrollable element. The legacy sibling is
+     only a decoration host: never let it cover the DOM renderer's wheel/hover
+     targets, or expose a second native scrollbar. Older engines retain their
+     native viewport scrolling when the new scrollable element is absent. */
   overflow: hidden;
+  pointer-events: none;
 }
 
 .terminal-view .xterm-viewport::-webkit-scrollbar {
@@ -8316,7 +8275,6 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 }
 
 .sftp-dual-browser__error,
-.sftp-dual-browser__progress,
 .sftp-dual-browser__summary {
   grid-column: 1 / -1;
 }
@@ -8338,55 +8296,8 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   font-size: 12px;
 }
 
-.sftp-dual-browser__progress {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 12px;
-  padding: 7px 12px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-panel-muted);
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-.sftp-dual-browser__progress > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sftp-dual-browser__progress-track {
-  grid-column: 1 / -1;
-  height: 3px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: var(--bg-hover);
-}
-
-.sftp-dual-browser__progress-value {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-}
-
-.sftp-dual-browser__cancel {
-  grid-column: 1 / -1;
-  justify-self: end;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.sftp-dual-browser__cancel:hover {
-  background: var(--bg-hover);
-  color: var(--danger);
-}
-
 .sftp-dual-browser__files {
+  grid-row: 1;
   display: grid;
   grid-column: 1 / -1;
   min-width: 0;
@@ -8870,8 +8781,9 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   cursor: pointer;
 }
 .sftp-dual-browser__editor {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1 / 2 / -1;
+  position: relative;
+  min-width: 0;
   z-index: 2;
   display: flex;
   min-height: 0;
@@ -9119,9 +9031,6 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   box-sizing: border-box;
 }
 
-.sftp-dual-browser__progress-track { width: 100%; height: 4px; border: 0; accent-color: var(--accent); }
-.sftp-dual-browser__progress-track::-webkit-progress-bar { background: var(--bg-hover); }
-.sftp-dual-browser__progress-track::-webkit-progress-value { background: var(--accent); }
 
 .file-list {
   display: grid;
@@ -12277,3 +12186,50 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .monaco-editor .find-widget .matchesCount { color: var(--text-muted); font-size: 12px; }
 
 .monaco-editor .editor-widget.find-widget.no-results .matchesCount { color: var(--text-muted); }
+
+/* Transfer controls occupy their own row, outside scroll areas and editor layers. */
+.file-transfer-progress {
+  grid-column: 1 / -1;
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-base);
+  font-size: 12px;
+  min-width: 0;
+}
+.file-transfer-progress__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-transfer-progress__details {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.file-transfer-progress progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  accent-color: var(--accent);
+  background: var(--bg-hover);
+}
+.file-transfer-progress progress::-webkit-progress-bar { background: var(--bg-hover); }
+.file-transfer-progress progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); }
+.file-transfer-progress progress::-moz-progress-bar { background: var(--accent); }
+.remote-file-tree > .file-transfer-progress { margin: var(--space-2); }

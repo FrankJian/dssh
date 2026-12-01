@@ -50,9 +50,9 @@ export function TerminalTransferNotice({ transfers, onCancel }: TerminalTransfer
             ) : null}
             {transfer.state === "transferring" ? (
               <>
-                <progress max={100} value={percentage} />
+                <progress aria-label="当前终端文件传输进度" max={100} value={transfer.total && transfer.total > 0 ? percentage : undefined} />
                 <div className="terminal-transfer-notice__progress-label">
-                  {percentage}% · {formatBytes(transfer.transferred)}
+                  {transfer.total && transfer.total > 0 ? `${percentage}% · ` : ""}{formatBytes(transfer.transferred)}
                   {transfer.total === undefined ? "" : ` / ${formatBytes(transfer.total)}`}
                 </div>
               </>

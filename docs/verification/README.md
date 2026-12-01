@@ -22,6 +22,8 @@
 
 ## 验收记录
 
+- [大文件传输与视口内进度](large-file-transfers.md)
+
 - [外部依赖更新（2026-11-28）](dependency-refresh-2026-11.md)
 
 [返回文档导航](../README.md)

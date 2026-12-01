@@ -1,3 +1,4 @@
+import { FileTransferProgress } from "./FileTransferProgress";
 import {
   useCallback,
   useEffect,
@@ -65,7 +66,6 @@ import { LocalFileTree } from "./LocalFileTree";
 import { RemoteFileTree } from "./RemoteFileTree";
 import type { EditorOptions } from "../settings/settings";
 import {
-  formatSize,
   visibleEntries,
   rangeSelection,
   visitDirectory,
@@ -1467,38 +1467,6 @@ export function FileBrowser({
             )}
           </div>
         ) : null}
-        {transfer ? (
-          <div className="sftp-dual-browser__progress">
-            <span>
-              {{ upload: "上传", download: "下载", copy: "复制" }[transfer.direction]}{" "}
-              {transfer.name}
-            </span>
-            <span>
-              {transfer.totalFiles === null
-                ? "正在统计文件…"
-                : `文件 ${Math.min(transfer.completedFiles + 1, transfer.totalFiles)} / ${transfer.totalFiles}`}
-            </span>
-            <span>
-              {formatSize(transfer.transferred)}
-              {transfer.total === null
-                ? ""
-                : ` / ${formatSize(transfer.total)}`}
-            </span>
-            <progress
-              className="sftp-dual-browser__progress-track"
-              aria-label="当前文件传输进度"
-              max={transfer.total ?? undefined}
-              value={transfer.total === null ? undefined : transfer.transferred}
-            />
-            <button
-              className="sftp-dual-browser__cancel"
-              onClick={cancelTransfer}
-              type="button"
-            >
-              取消传输
-            </button>
-          </div>
-        ) : null}
         {transferSummary ? (
           <p role="status" className="sftp-dual-browser__summary">
             {transferSummary.cancelled ? "传输已取消：" : "传输完成："}
@@ -1509,6 +1477,13 @@ export function FileBrowser({
         ) : null}
 
       </div>
+      {transfer ? (
+        <FileTransferProgress
+          {...transfer}
+          detail={transfer.totalFiles === null ? "正在统计文件…" : `文件 ${Math.min(transfer.completedFiles + 1, transfer.totalFiles)} / ${transfer.totalFiles}`}
+          onCancel={cancelTransfer}
+        />
+      ) : null}
       {(["remote", "local"] as const).map((side) => {
         const treePath = fileList?.side === side ? fileList.path : undefined;
         const editor = editors[side];

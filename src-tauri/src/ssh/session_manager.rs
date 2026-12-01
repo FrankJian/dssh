@@ -21,12 +21,16 @@ use russh::{
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     fs::{File, OpenOptions},
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
     net::TcpStream,
     sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
 };
 
-use super::{output_delivery::OutputDelivery, retained_output::RetainedOutput};
+use super::{
+    output_delivery::OutputDelivery,
+    retained_output::RetainedOutput,
+    zmodem_io::{self, UploadReader},
+};
 use crate::{
     error::{AppError, AppResult},
     models::{
@@ -1296,7 +1300,7 @@ struct ZmodemFile {
     name: String,
     size: u64,
     modified: Option<SystemTime>,
-    file: File,
+    file: UploadReader,
     transferred: u64,
 }
 
@@ -1344,9 +1348,34 @@ impl ActiveZmodem {
 struct ZmodemDownloadFile {
     name: String,
     size: u64,
-    file: File,
+    file: BufWriter<File>,
     transferred: u64,
     staged: Option<StagedZmodemOverwrite>,
+}
+
+impl ZmodemDownloadFile {
+    async fn finish(mut self) -> AppResult<u64> {
+        if self.transferred != self.size {
+            return Err(AppError::new(
+                "zmodem_protocol_error",
+                format!("下载文件大小不完整：{}", self.name),
+            ));
+        }
+        self.file
+            .flush()
+            .await
+            .map_err(|error| AppError::new("zmodem_file_write_error", error.to_string()))?;
+        self.file
+            .get_ref()
+            .sync_all()
+            .await
+            .map_err(|error| AppError::new("zmodem_file_write_error", error.to_string()))?;
+        drop(self.file);
+        if let Some(mut staged) = self.staged.take() {
+            finish_staged_zmodem_overwrite(&mut staged).await?;
+        }
+        Ok(self.transferred)
+    }
 }
 
 struct StagedZmodemOverwrite {
@@ -2539,12 +2568,13 @@ async fn prepare_zmodem_files(paths: Vec<String>) -> AppResult<(VecDeque<ZmodemF
             .metadata()
             .await
             .map_err(|error| AppError::new("zmodem_file_open_error", error.to_string()))?;
-        if !metadata.is_file() || metadata.len() > u64::from(u32::MAX) {
+        if !metadata.is_file() {
             return Err(AppError::new(
                 "zmodem_file_size_unsupported",
-                "ZMODEM 首版只支持普通文件，且单个文件不能超过 4 GiB。",
+                "ZMODEM 只支持普通文件。",
             ));
         }
+        zmodem_io::protocol_size(metadata.len())?;
         total = total.checked_add(metadata.len()).ok_or_else(|| {
             AppError::new(
                 "zmodem_file_size_unsupported",
@@ -2555,7 +2585,7 @@ async fn prepare_zmodem_files(paths: Vec<String>) -> AppResult<(VecDeque<ZmodemF
             name,
             size: metadata.len(),
             modified: metadata.modified().ok(),
-            file,
+            file: UploadReader::new(file, metadata.len(), metadata.modified().ok()),
             transferred: 0,
         });
     }
@@ -2718,8 +2748,7 @@ fn start_next_zmodem_file(transfer: &mut ActiveZmodem) -> AppResult<()> {
         transfer.current = None;
         return Ok(());
     };
-    let size = u32::try_from(file.size)
-        .map_err(|error| AppError::new("zmodem_file_size_unsupported", error.to_string()))?;
+    let size = zmodem_io::protocol_size(file.size)?;
     let mut info = ZmodemFileInfo::new(file.name.as_bytes(), Some(Position::new(size)));
     if let Some(modified) = file.modified
         && let Ok(seconds) = modified.duration_since(UNIX_EPOCH)
@@ -2754,43 +2783,9 @@ async fn pump_zmodem_transfer(
                 let file = transfer.current.as_mut().ok_or_else(|| {
                     AppError::new("zmodem_protocol_error", "ZMODEM 请求了未选择的文件。")
                 })?;
-                let metadata =
-                    file.file.metadata().await.map_err(|error| {
-                        AppError::new("zmodem_file_read_error", error.to_string())
-                    })?;
-                if metadata.len() != file.size
-                    || file
-                        .modified
-                        .is_some_and(|modified| metadata.modified().ok() != Some(modified))
-                {
-                    return Err(AppError::new(
-                        "zmodem_file_changed",
-                        format!("文件在传输过程中发生变化：{}", file.name),
-                    ));
-                }
                 let offset = u64::from(offset.get());
-                if offset > file.size {
-                    return Err(AppError::new(
-                        "zmodem_protocol_error",
-                        "远端请求的文件偏移超出文件大小。",
-                    ));
-                }
-                file.file
-                    .seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|error| AppError::new("zmodem_file_read_error", error.to_string()))?;
-                let mut bytes = vec![0; max_len.min(16 * 1024)];
-                let read =
-                    file.file.read(&mut bytes).await.map_err(|error| {
-                        AppError::new("zmodem_file_read_error", error.to_string())
-                    })?;
-                if read == 0 && offset < file.size {
-                    return Err(AppError::new(
-                        "zmodem_file_read_error",
-                        format!("读取文件时意外到达末尾：{}", file.name),
-                    ));
-                }
-                bytes.truncate(read);
+                let bytes = file.file.read_at(offset, max_len).await?;
+                let read = bytes.len();
                 if read > 0 {
                     transfer.sender.submit_file(&bytes).map_err(|error| {
                         AppError::new("zmodem_protocol_error", error.to_string())
@@ -2817,7 +2812,8 @@ async fn pump_zmodem_transfer(
                 }
             }
             ZmodemAction::Event(ZmodemEvent::FileCompleted) => {
-                if let Some(file) = transfer.current.take() {
+                if let Some(mut file) = transfer.current.take() {
+                    file.file.validate().await?;
                     if file.transferred < file.size {
                         transfer.files_without_sent_data += 1;
                     }
@@ -2937,7 +2933,7 @@ async fn resolve_zmodem_download_conflict(
         transfer.current = Some(ZmodemDownloadFile {
             name: conflict.name.clone(),
             size: conflict.size,
-            file,
+            file: BufWriter::with_capacity(zmodem_io::BUFFER_BYTES, file),
             transferred: 0,
             staged: Some(staged),
         });
@@ -3090,7 +3086,7 @@ async fn pump_zmodem_download(
                         transfer.current = Some(ZmodemDownloadFile {
                             name: name.clone(),
                             size,
-                            file,
+                            file: BufWriter::with_capacity(zmodem_io::BUFFER_BYTES, file),
                             transferred: 0,
                             staged: None,
                         });
@@ -3179,23 +3175,10 @@ async fn pump_zmodem_download(
                 transfer.last_activity = Instant::now();
             }
             ZmodemDownloadAction::FileCompleted => {
-                if let Some(mut file) = transfer.current.take() {
-                    if file.transferred != file.size {
-                        return Err(AppError::new(
-                            "zmodem_protocol_error",
-                            format!("下载文件大小不完整：{}", file.name),
-                        ));
-                    }
-                    if let Some(mut staged) = file.staged.take() {
-                        let sync_result = file.file.sync_all().await;
-                        drop(file.file);
-                        sync_result.map_err(|error| {
-                            AppError::new("zmodem_file_write_error", error.to_string())
-                        })?;
-                        finish_staged_zmodem_overwrite(&mut staged).await?;
-                    }
-                    transfer.completed_bytes =
-                        transfer.completed_bytes.saturating_add(file.transferred);
+                if let Some(file) = transfer.current.take() {
+                    transfer.completed_bytes = transfer
+                        .completed_bytes
+                        .saturating_add(file.finish().await?);
                 }
                 transfer.completed_files += 1;
                 transfer.last_activity = Instant::now();
@@ -5380,13 +5363,18 @@ mod tests {
             original_permissions: metadata.permissions(),
         };
 
-        let (mut file, mut staged) = stage_zmodem_overwrite(&conflict).await.unwrap();
+        let (file, staged) = stage_zmodem_overwrite(&conflict).await.unwrap();
         let stage_path = staged.path.clone().unwrap();
-        file.write_all(b"new content").await.unwrap();
-        file.sync_all().await.unwrap();
+        let mut download = ZmodemDownloadFile {
+            name: conflict.name,
+            size: 11,
+            file: tokio::io::BufWriter::with_capacity(super::zmodem_io::BUFFER_BYTES, file),
+            transferred: 11,
+            staged: Some(staged),
+        };
+        download.file.write_all(b"new content").await.unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), b"old content");
-        drop(file);
-        finish_staged_zmodem_overwrite(&mut staged).await.unwrap();
+        assert_eq!(download.finish().await.unwrap(), 11);
         assert_eq!(std::fs::read(&destination).unwrap(), b"new content");
         assert!(!stage_path.exists());
         #[cfg(unix)]
@@ -5403,6 +5391,85 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sz_completion_flushes_short_tail_before_committing() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("tail.bin");
+        let payload = vec![42; super::zmodem_io::BUFFER_BYTES + 17];
+        let mut download = ZmodemDownloadFile {
+            name: "tail.bin".into(),
+            size: payload.len() as u64,
+            file: tokio::io::BufWriter::with_capacity(
+                super::zmodem_io::BUFFER_BYTES,
+                tokio::fs::File::create(&destination).await.unwrap(),
+            ),
+            transferred: payload.len() as u64,
+            staged: None,
+        };
+        for bytes in payload.chunks(1024) {
+            download.file.write_all(bytes).await.unwrap();
+        }
+        assert_eq!(download.finish().await.unwrap(), payload.len() as u64);
+        assert_eq!(tokio::fs::read(destination).await.unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn sz_flush_failure_preserves_the_original_and_removes_the_stage() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("payload.txt");
+        tokio::fs::write(&destination, b"old content")
+            .await
+            .unwrap();
+        let metadata = tokio::fs::metadata(&destination).await.unwrap();
+        let conflict = ZmodemPendingConflict {
+            name: "payload.txt".into(),
+            size: 11,
+            destination: destination.clone(),
+            original_size: metadata.len(),
+            original_modified: metadata.modified().ok(),
+            original_permissions: metadata.permissions(),
+        };
+        let (file, staged) = stage_zmodem_overwrite(&conflict).await.unwrap();
+        let stage_path = staged.path.clone().unwrap();
+        drop(file);
+        // A read-only handle makes the buffered tail fail at flush, not at write_all.
+        let mut download = ZmodemDownloadFile {
+            name: conflict.name,
+            size: 11,
+            transferred: 11,
+            staged: Some(staged),
+            file: tokio::io::BufWriter::with_capacity(
+                super::zmodem_io::BUFFER_BYTES,
+                tokio::fs::File::open(&stage_path).await.unwrap(),
+            ),
+        };
+        download.file.write_all(b"new content").await.unwrap();
+        assert_eq!(
+            download.finish().await.unwrap_err().code,
+            "zmodem_file_write_error"
+        );
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"old content");
+        assert!(!stage_path.exists());
+    }
+
+    // Unix set_len leaves holes; avoid allocating multi-GiB fixtures on Windows.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rz_selection_has_no_three_gib_cap_and_checks_wire_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large.bin");
+        let file = tokio::fs::File::create(&path).await.unwrap();
+        file.set_len(3 * 1024 * 1024 * 1024 + 1).await.unwrap();
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let (files, total) = super::prepare_zmodem_files(paths.clone()).await.unwrap();
+        assert_eq!(total, 3 * 1024 * 1024 * 1024 + 1);
+        assert_eq!(files.len(), 1);
+        drop(files);
+        file.set_len(u64::from(u32::MAX) + 1).await.unwrap();
+        let error = super::prepare_zmodem_files(paths).await.err().unwrap();
+        assert_eq!(error.code, "zmodem_file_size_unsupported");
     }
 
     #[tokio::test]
@@ -5427,7 +5494,7 @@ mod tests {
         drop(ZmodemDownloadFile {
             name: conflict.name,
             size: conflict.size,
-            file,
+            file: tokio::io::BufWriter::with_capacity(super::zmodem_io::BUFFER_BYTES, file),
             transferred: 10,
             staged: Some(staged),
         });

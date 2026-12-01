@@ -1,5 +1,20 @@
 # 终端多配色方案与自定义颜色
 
+## 2026-12-01：滚轮和滑块指针回归
+
+在 `tests/startup/index.html?scroll` 使用真实 xterm 6 引擎、200 行合成输出复现：引擎 CSS 后加载并切换到 DOM 渲染器时，应用给旧 `.xterm-viewport` 的 z-index: 1 让透明空层盖住正文。`elementFromPoint(500, 400)` 命中旧 viewport；真实滚轮后滑块 y=613 不变，内部滚动层收不到悬停，自动隐藏的滑块也无法被唤出。之前只检查单一渲染状态不足以覆盖该问题。
+
+此次移除旧 viewport 的应用定位/层级覆盖；仅当 xterm 6 新滚动容器存在时，旧层使用 `overflow: hidden; pointer-events: none`。较旧 DOM 结构不被一并禁止原生滚动；设置预览共享此规则。未改动滚动历史配置、终端输入或输出流控。
+
+验证结果：
+
+- Chromium：DOM 模式命中目标变为 `.xterm-screen`；滚轮后滑块从 y=613 到 606；真实拖动后到 276。把应用样式重新加载到引擎样式之后，滚轮仍正常。
+- macOS WKWebView：使用临时隔离原生窗口承载同一页面；GPU/DOM 模式均观察到真实滚轮上下移动。DOM 滑块从 y=523 到 461，拖动从 461 到 259；反向滚动从 259 到 299。点击终端后输入 `ok` 可到达模拟输入处理器。
+- 480×640：深浅与自定义紫色配色截图检查，无水平溢出；滑块真实拖动从 y=556 到 341，Shift+PageUp 继续回看。viewport 的 offsetWidth/clientWidth 同为 432，没有重新出现原生白色槽位。
+- 类型检查、生产构建和 `test:startup` 通过（3 项加载恢复测试；静态首屏资源边界检查通过）。生产构建仍有既有大 chunk 提示。CSS/测试夹具改动不涉及 Rust。
+
+这些是浏览器及原生 WKWebView 隔离验证，不是完整安装包验收。Windows WebView2、真实 SSH/TUI 鼠标协议及物理多指触控手势尚未实机复验；此次未更改 TUI 自有鼠标协议或系统手势设置。
+
 ## 2026-11-29：重复滚动条白色槽位
 
 `fix-terminal-scrollbar-gutter` 修复 xterm 6 自绘滚动条外层仍强制 `overflow-y: scroll` 的旧样式。隔离浏览器中原 viewport 的 offsetWidth=1232、clientWidth=1221，产生额外 11px 原生槽位；修复后两者均为 1232，外层 overflow=hidden。选择器优先级高于按需加载的 xterm CSS，避免加载顺序覆盖修复。

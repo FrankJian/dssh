@@ -9,6 +9,7 @@ mod retained_output;
 pub mod session_manager;
 mod shell_integration;
 pub(crate) mod zmodem;
+mod zmodem_io;
 
 pub use auth_prompts::{SSH_AUTH_PROMPT_EVENT, SshAuthPromptManager};
 pub use command::{CommandOutput, run_ssh_command};
