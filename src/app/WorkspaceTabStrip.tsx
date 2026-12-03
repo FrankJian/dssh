@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { IconName } from "../ui/Icon";
 import { Icon } from "../ui/Icon";
@@ -7,6 +7,7 @@ import { useWorkspaceTabDrag } from "./useWorkspaceTabDrag";
 import { useWorkspaceConnectionBackgrounds } from "./useWorkspaceConnectionBackgrounds";
 import { useWorkspaceTabMotion } from "./useWorkspaceTabMotion";
 import { handleMenuNavigation } from "../ui/menuNavigation";
+import { getWorkspaceTabWidth, subscribeWorkspaceTabWidth } from "../settings/workspaceTabWidthStore";
 
 export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor";
 
@@ -105,6 +106,7 @@ export function WorkspaceTabStrip({
   onReorder,
   onRegroup,
 }: WorkspaceTabStripProps) {
+  const tabWidth = useSyncExternalStore(subscribeWorkspaceTabWidth, getWorkspaceTabWidth);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [contextMenu, setContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
@@ -117,11 +119,13 @@ export function WorkspaceTabStrip({
     setManuallyReordered(true);
     onReorder?.(source, target, side);
   }, [onReorder]);
-  const drag = useWorkspaceTabDrag(stripRef, tabs.map((tab) => tab.id), onReorder ? reorder : undefined);
+  const drag = useWorkspaceTabDrag(stripRef, tabs.map((tab) => tab.id), onReorder ? reorder : undefined, tabWidth);
+  const sshConnectionKeys = tabs.filter(tab => tab.kind === "ssh" && tab.connectionKey).map(tab => tab.connectionKey);
+  const groupingEnabled = new Set(sshConnectionKeys).size < sshConnectionKeys.length;
   const flowTabs = tabs.filter(tab => tab.id !== drag.draggedId || drag.target?.id === drag.draggedId);
   const previewKey = `${drag.draggedId ?? ""}:${drag.target?.id ?? ""}:${drag.target?.side ?? ""}`;
   const orderKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.connectionKey])) + previewKey;
-  const connectionBackgrounds = useWorkspaceConnectionBackgrounds(stripRef, orderKey, Boolean(drag.draggedId));
+  const connectionBackgrounds = useWorkspaceConnectionBackgrounds(stripRef, orderKey, Boolean(drag.draggedId), groupingEnabled);
   useWorkspaceTabMotion(stripRef, orderKey, Boolean(drag.draggedId));
   const [scrollState, setScrollState] = useState({ overflow: false, left: false, right: false });
   const groupedOrder = onRegroup ? groupWorkspaceTabs(tabs) : [];
@@ -267,7 +271,7 @@ export function WorkspaceTabStrip({
   }
 
   return (
-    <div className="workspace-tabs" data-tauri-drag-region>
+    <div className="workspace-tabs" data-tauri-drag-region style={{ "--workspace-tab-width": `${tabWidth}px` } as CSSProperties}>
       {scrollState.overflow ? <button
         aria-label="向左滚动标签"
         className="workspace-tabs__scroll"
@@ -301,7 +305,7 @@ export function WorkspaceTabStrip({
           title={tab.description ?? (tab.sourceLabel ? `${tab.sourceLabel} · ${tab.title}` : tab.title)}
           className={`tab ${tab.active ? "is-active" : ""} ${
             drag.target?.id === tab.id ? "is-drop-target" : ""
-          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
+          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${groupingEnabled && tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
             .replace(/\s+/g, " ")
             .trim()}
           draggable={false}

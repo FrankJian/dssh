@@ -21,7 +21,7 @@ test('native editor chrome moves commands to titlebar and routes live owner menu
       controlCenterDelta: controls && titlebar ? Math.abs((controls.top + controls.bottom - titlebar.top - titlebar.bottom) / 2) : Infinity,
     };
   });
-  expect(chromeLayout.tabWidths).toEqual([120, 120, 120, 120]);
+  expect(chromeLayout.tabWidths).toEqual([150, 150, 150, 150]);
   expect(chromeLayout.inlineStart).toBeLessThan(chromeLayout.inlineEnd);
   expect(chromeLayout.actionGap).toBeGreaterThanOrEqual(23);
   expect(chromeLayout.actionGap).toBeLessThanOrEqual(32);
@@ -80,17 +80,17 @@ test('workspace tabs stay equal across wide and narrow windows and during rename
   await expect(page.getByRole('toolbar', { name: '编辑器标题栏操作' })).toBeVisible();
   const short = page.getByRole('tab', { name: 'project', exact: true });
   const long = page.getByRole('tab', { name: 'staging-observability-archive-01.example.test' });
-  expect((await short.boundingBox()).width).toBe(120);
+  expect((await short.boundingBox()).width).toBe(150);
   await expect(long.locator('.tab__title')).toHaveClass(/is-overflowing/);
-  expect((await long.boundingBox()).width).toBe(120);
+  expect((await long.boundingBox()).width).toBe(150);
   await short.click({ button: 'right' });
   await page.getByText('修改标签名称', { exact: true }).click();
   await expect(page.getByRole('textbox', { name: '标签名称' })).toBeFocused();
-  expect((await short.boundingBox()).width).toBe(120);
+  expect((await short.boundingBox()).width).toBe(150);
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 2560, height: 900 });
-  expect((await short.boundingBox()).width).toBe(120);
-  expect((await long.boundingBox()).width).toBe(120);
+  expect((await short.boundingBox()).width).toBe(150);
+  expect((await long.boundingBox()).width).toBe(150);
   await page.setViewportSize({ width: 360, height: 800 });
   await expect(page.getByRole('button', { name: '向右滚动标签', exact: true })).toBeVisible();
   const layout = await page.evaluate(() => {
@@ -104,7 +104,7 @@ test('workspace tabs stay equal across wide and narrow windows and during rename
       arrowFits: Boolean(rightArrow && workspace && rightArrow.right <= workspace.right + 0.5),
     };
   });
-  expect(layout.tabWidths).toEqual([120, 120, 120, 120]);
+  expect(layout.tabWidths).toEqual([150, 150, 150, 150]);
   expect(layout.actionGap).toBeGreaterThanOrEqual(23);
   expect(layout.actionGap).toBeLessThanOrEqual(32);
   expect(layout.arrowFits).toBe(true);
@@ -125,7 +125,7 @@ test('grouped workspace keyboard, rename and close-side actions follow displayed
   await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
   const input = page.getByRole('textbox', { name: '标签名称' });
   await expect(input).toBeFocused(); await expect(tab('A1')).toHaveAttribute('draggable', 'false');
-  expect((await tab('A1').boundingBox()).width).toBe(120);
+  expect((await tab('A1').boundingBox()).width).toBe(150);
   await input.fill('production'); await input.press('Enter');
   await expect(tab('A1')).toHaveAccessibleName(/production，server · A@example.test:22/);
   await expect(tab('A1')).toHaveAttribute('data-connection-key', 'ssh:A');

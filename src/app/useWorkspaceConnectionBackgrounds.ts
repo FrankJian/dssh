@@ -11,9 +11,13 @@ interface ConnectionBackground {
 }
 
 /** A shared paint layer keeps each tab under its original keyed parent. */
-export function useWorkspaceConnectionBackgrounds(stripRef: RefObject<HTMLDivElement | null>, layoutKey: string, dragging = false) {
+export function useWorkspaceConnectionBackgrounds(stripRef: RefObject<HTMLDivElement | null>, layoutKey: string, dragging = false, enabled = true) {
   const [groups, setGroups] = useState<ConnectionBackground[]>([]);
   useLayoutEffect(() => {
+    if (!enabled) {
+      setGroups(current => current.length ? [] : current);
+      return;
+    }
     const strip = stripRef.current;
     // Keep the full pre-drag segment, including its edge tabs, until commit.
     if (!strip || dragging) return;
@@ -40,6 +44,6 @@ export function useWorkspaceConnectionBackgrounds(stripRef: RefObject<HTMLDivEle
     observer.observe(strip);
     for (const tab of strip.querySelectorAll('[role="tab"]')) observer.observe(tab);
     return () => observer.disconnect();
-  }, [stripRef, layoutKey, dragging]);
-  return groups;
+  }, [stripRef, layoutKey, dragging, enabled]);
+  return enabled ? groups : [];
 }

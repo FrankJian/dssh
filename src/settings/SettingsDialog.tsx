@@ -6,6 +6,7 @@ import { useDialogFocus } from "../ui/useDialogFocus";
 import { NavigationIconSettings } from "./NavigationIconSettings";
 import { SettingsSwitch } from "../ui/SettingsSwitch";
 import { BrowserLinkSettings } from "./BrowserLinkSettings";
+import { WorkspaceTabSettings } from "./WorkspaceTabSettings";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiSettingsSection } from "../ai/AiSettingsSection";
@@ -578,6 +579,7 @@ export function SettingsDialog({
                   />
                 </div>
 
+                <WorkspaceTabSettings />
                 <div className="settings-section__head">
                   <h3>左侧导航栏</h3>
                 </div>

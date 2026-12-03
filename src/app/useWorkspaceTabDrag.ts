@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { overlapsTabMajority, type TabDropSide } from "./workspaceTabOrder";
 
 interface DropTarget { id: string; side: TabDropSide; left: number; top: number; height: number; spaceWidth: number; spaceMargin?: number }
@@ -20,6 +20,7 @@ export function useWorkspaceTabDrag(
   stripRef: RefObject<HTMLDivElement | null>,
   ids: string[],
   onReorder?: (source: string, target: string, side: TabDropSide) => void,
+  tabWidth?: number,
 ) {
   const latest = useRef({ ids, onReorder });
   latest.current = { ids, onReorder };
@@ -45,6 +46,8 @@ export function useWorkspaceTabDrag(
     setTarget(null);
     stopScroll();
   }, [stopScroll]);
+
+  useLayoutEffect(() => { clear(); }, [tabWidth, clear]);
 
   const locateTarget = useCallback((x: number, y: number): DropTarget | null => {
     const strip = stripRef.current;

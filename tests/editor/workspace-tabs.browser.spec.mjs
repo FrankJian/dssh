@@ -4,6 +4,129 @@ const tab = (page, id) => page.locator(`[data-tab-id="${id}"]`);
 const order = page => tabs(page).evaluateAll(items => items.map(item => item.dataset.tabId));
 const open = async page => { await page.goto('/tests/editor/workspace-tabs.html'); await expect(tabs(page)).toHaveCount(4); };
 
+test('connection grouping only appears while a connection has multiple terminal tabs', async ({ page }) => {
+  await open(page);
+  const groups = page.locator('[data-connection-group]');
+  const expectPlain = async () => {
+    await expect(groups).toHaveCount(0);
+    await expect(page.locator('.tab--connection-start')).toHaveCount(0);
+    expect(await tabs(page).evaluateAll(items => items.every(el => getComputedStyle(el).marginLeft === '0px'))).toBe(true);
+  };
+  await expectPlain();
+  await tab(page, 'B1').click();
+  await page.getByRole('textbox', { name: '保留的工作区内容' }).fill('grouping keeps this content');
+  await move(page, 'B1', 'browser', 'after');
+  await expectPlain();
+  const plainOrder = await order(page);
+  for (const phase of ['plain', 'grouped', 'restored']) {
+    if (phase === 'grouped') {
+      await page.setViewportSize({ width: 1280, height: 300 });
+      await page.evaluate(() => window.tabFixture.add('A'));
+      await expect(groups).toHaveCount(2);
+      await move(page, 'A2', 'browser', 'after');
+      await expect(page.locator('[data-connection-group="ssh:A"]')).toHaveCount(2);
+    } else if (phase === 'restored') {
+      await page.evaluate(() => window.tabFixture.close(['A2']));
+      await expectPlain();
+      expect(await order(page)).toEqual(plainOrder);
+    }
+    for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+      await page.setViewportSize({ width, height: 300 });
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.tabFixture.palette(theme === 'light' ? '#db923d' : null); }, theme);
+      await tab(page, 'A1').focus();
+      await page.screenshot({ path: `/tmp/duo-workspace-tabs-conditional-${phase}-${theme}.png`, animations: 'disabled' });
+    }
+  }
+  await expect(tab(page, 'B1')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('textbox', { name: '保留的工作区内容' })).toHaveValue('grouping keeps this content');
+});
+
+test('default tab width fits a full IPv4 address beside its icon across themes and viewports', async ({ page }) => {
+  await open(page);
+  await tab(page, 'A1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
+  await page.getByRole('textbox', { name: '标签名称' }).fill('118.31.169.169');
+  await page.getByRole('textbox', { name: '标签名称' }).press('Enter');
+  for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+    await page.setViewportSize({ width, height: 300 });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.tabFixture.palette(theme === 'light' ? '#db923d' : null); }, theme);
+    await tab(page, 'A1').hover();
+    await expect(tab(page, 'A1').locator('.tab__title')).not.toHaveClass(/is-overflowing/);
+    const layout = await tab(page, 'A1').evaluate(el => {
+      const title = el.querySelector('.tab__title');
+      const icon = el.querySelector('.tab__kind-icon').getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(title.querySelector('.tab__title-text'));
+      const label = range.getBoundingClientRect();
+      const close = el.querySelector('.tab__close').getBoundingClientRect();
+      return { width: el.getBoundingClientRect().width, fits: title.scrollWidth <= title.clientWidth,
+        separated: icon.right <= label.left && label.right <= close.left };
+    });
+    expect(layout).toEqual({ width: 150, fits: true, separated: true });
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-ip-${theme}.png` });
+  }
+});
+
+test('width settings apply across windows, persist, validate drafts and restore defaults', async ({ page, context }) => {
+  await open(page);
+  const settingsPage = await context.newPage();
+  await settingsPage.goto('/tests/sidebar/index.html?color=%23db923d');
+  await settingsPage.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = settingsPage.getByRole('dialog', { name: '设置', exact: true });
+  const input = dialog.getByRole('spinbutton', { name: '标签宽度', exact: true });
+  const reset = dialog.getByRole('button', { name: '恢复默认标签宽度（150px）', exact: true });
+  await expect(input).toHaveValue('150');
+  await expect(reset).toBeDisabled();
+  await input.fill('240'); await input.press('Enter');
+  await expect.poll(() => tabs(page).evaluateAll(items => items.map(el => el.offsetWidth))).toEqual([240, 240, 240, 240]);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('dssh.workspace.tabWidth'))).toBe('240');
+  await input.fill('999'); await input.press('Enter');
+  await expect(input).toHaveAttribute('aria-invalid', 'true');
+  await expect(dialog.getByRole('alert')).toContainText('120～320');
+  await expect(input).toHaveValue('999');
+  expect(await tab(page, 'A1').evaluate(el => el.offsetWidth)).toBe(240);
+  await input.press('Escape');
+  await expect(input).toHaveValue('240');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await dialog.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await settingsPage.reload();
+  await settingsPage.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(input).toHaveValue('240');
+  await page.reload(); await expect(tabs(page)).toHaveCount(4);
+  await expect.poll(() => tab(page, 'A1').evaluate(el => el.offsetWidth)).toBe(240);
+  for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+    await settingsPage.setViewportSize({ width, height: 800 });
+    await settingsPage.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await input.focus();
+    expect(await dialog.locator('.settings-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const heading = await dialog.getByRole('heading', { name: '工作区标签', exact: true }).boundingBox();
+    const resetBounds = await reset.boundingBox();
+    expect(Math.abs(heading.y + heading.height / 2 - resetBounds.y - resetBounds.height / 2)).toBeLessThan(1);
+    await dialog.screenshot({ path: `/tmp/duo-workspace-tabs-width-settings-${theme}.png`, animations: 'disabled' });
+  }
+  await reset.click();
+  await expect(input).toHaveValue('150');
+  await expect.poll(() => tab(page, 'A1').evaluate(el => el.offsetWidth)).toBe(150);
+  await settingsPage.close();
+});
+
+test('custom widths retain drag geometry and a width update cancels an in-flight drag', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 500 }); await open(page);
+  await page.evaluate(async () => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(320));
+  await expect.poll(() => tabs(page).evaluateAll(items => items.map(el => el.offsetWidth))).toEqual([320, 320, 320, 320]);
+  const original = await order(page);
+  const bounds = await tab(page, 'A1').boundingBox();
+  await start(page, 'A1'); await page.mouse.move(bounds.x + 60, bounds.y + bounds.height / 2);
+  await expect(tab(page, 'A1')).toHaveCSS('position', 'absolute');
+  await page.evaluate(async () => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(120));
+  await expect(page.locator('.is-dragging, .tab-strip__drag-space')).toHaveCount(0);
+  await page.mouse.up();
+  expect(await order(page)).toEqual(original);
+  await expect.poll(() => tabs(page).evaluateAll(items => items.map(el => el.offsetWidth))).toEqual([120, 120, 120, 120]);
+  await move(page, 'A1', 'browser', 'after');
+  await expect.poll(() => order(page)).toEqual(['B1', 'editor', 'browser', 'A1']);
+});
+
 // Exercise the same pointer path in Chromium/WebKit; no HTML drag events are needed.
 async function start(page, source) {
   await expect.poll(() => tabs(page).evaluateAll(items => items.flatMap(el => el.getAnimations()).filter(a => a.playState === 'running').length)).toBe(0);
@@ -34,7 +157,7 @@ test('new siblings insert together, segment boundaries follow user order and equ
   await expect(tab(page, 'A2')).toHaveClass(/tab--connection-start/);
   await page.evaluate(() => window.tabFixture.add('A'));
   await expect.poll(() => order(page)).toEqual(['A1', 'B1', 'A2', 'A3', 'editor', 'browser']);
-  for (const width of await tabs(page).evaluateAll(items => items.map(item => item.getBoundingClientRect().width))) expect(width).toBeCloseTo(120, 2);
+  for (const width of await tabs(page).evaluateAll(items => items.map(item => item.getBoundingClientRect().width))) expect(width).toBeCloseTo(150, 2);
 });
 
 test('before/after feedback and first/last moves preserve active tab, focus and content', async ({ page }) => {
@@ -148,7 +271,7 @@ test('visual matrix keeps shared group surfaces, focus, scroll and action space 
         const group = getComputedStyle(document.querySelector('[data-connection-group="ssh:A"]'));
         return { widths: [...document.querySelectorAll('[data-tab-id]')].map(el => el.getBoundingClientRect().width), actionGap: action.left - strip.right, group: [group.borderRadius, group.backgroundColor, group.boxShadow, group.pointerEvents], overflow: document.documentElement.scrollWidth > innerWidth, reduced: matchMedia('(prefers-reduced-transparency: reduce)').matches };
       });
-      for (const width of layout.widths) expect(width).toBeCloseTo(120, 2);
+      for (const width of layout.widths) expect(width).toBeCloseTo(150, 2);
       expect(layout.actionGap).toBeGreaterThanOrEqual(23);
       expect(layout.overflow).toBe(false); expect(layout.reduced).toBe(true);
       expect(layout.group[0]).toBe('10px'); expect(layout.group[1]).not.toBe('rgba(0, 0, 0, 0)');
@@ -182,7 +305,7 @@ test('a single rounded surface wraps each contiguous connection segment and foll
   await open(page);
   const groups = page.locator('[data-connection-group]');
   const a = page.locator('[data-connection-group="ssh:A"]');
-  await expect(groups).toHaveCount(2);
+  await expect(groups).toHaveCount(0);
   await page.evaluate(() => window.tabFixture.add('A'));
   await expect(a).toHaveAttribute('data-first-tab', 'A1');
   await expect(a).toHaveAttribute('data-last-tab', 'A2');
@@ -202,13 +325,16 @@ test('a single rounded surface wraps each contiguous connection segment and foll
   await expect(a).toHaveCount(1); await expect(groups).toHaveCount(2);
   await enclosed('A1', 'A2', a);
   await page.evaluate(() => window.tabFixture.close(['A2']));
+  await expect(groups).toHaveCount(0);
+  await expect(page.locator('.tab--connection-start')).toHaveCount(0);
+  await page.evaluate(() => window.tabFixture.add('B'));
   await enclosed('A1', 'A1', a);
   await page.setViewportSize({ width: 360, height: 300 });
   await page.locator('.tab-strip').evaluate(el => { el.scrollLeft = 60; });
   await enclosed('A1', 'A1', a);
   await page.evaluate(() => window.tabFixture.close(['A1']));
   await expect(a).toHaveCount(0); await expect(groups).toHaveCount(1);
-  await expect(page.getByRole('tab')).toHaveCount(3);
+  await expect(page.getByRole('tab')).toHaveCount(4);
 });
 
 test('sorting survives blocked native HTML drag events and keeps native titlebar mouse handling separate', async ({ page }) => {
@@ -265,7 +391,7 @@ test('the dragged tab follows the pointer while other tabs preview their new pos
   expect(await order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
   await expect(page.locator('.tab-strip__drop-marker')).toHaveCount(0);
   await expect(tab(page, 'A1')).toHaveCSS('border-left-width', '2px');
-  expect((await tab(page, 'A1').boundingBox()).width).toBeCloseTo(120, 1);
+  expect((await tab(page, 'A1').boundingBox()).width).toBeCloseTo(150, 1);
   await page.screenshot({ path: '/tmp/duo-workspace-tabs-floating-dark.png' });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; window.tabFixture.palette('#db923d'); });
   await page.waitForTimeout(200);
@@ -294,7 +420,8 @@ test('floating position compensates edge scrolling and does not enlarge the scro
   await page.mouse.move(viewport.x + viewport.width - 2, viewport.y + viewport.height / 2, { steps: 6 });
   await expect.poll(() => page.locator('.tab-strip').evaluate(el => el.scrollLeft)).toBeGreaterThan(100);
   const left = (await tab(page, 'A1').boundingBox()).x;
-  expect(left).toBeCloseTo(viewport.x + viewport.width - 122, 1);
+  const draggedWidth = (await tab(page, 'A1').boundingBox()).width;
+  expect(left).toBeCloseTo(viewport.x + viewport.width - draggedWidth - 2, 1);
   expect(await page.locator('.tab-strip').evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width);
   await page.waitForTimeout(100);
   expect((await tab(page, 'A1').boundingBox()).x).toBeCloseTo(left, 1);
@@ -341,7 +468,7 @@ test('rightward majority overlap also reflows live and cancellation restores eve
   expect(await tab(page, 'B1').evaluate(el => el.offsetLeft)).toBe(original.find(t => t.id === 'B1').left);
   await page.waitForTimeout(170);
   const targetBox = await tab(page, 'editor').boundingBox();
-  const half = targetBox.x - 60 + 40;
+  const half = targetBox.x - targetBox.width / 2 + 40;
   await page.mouse.move(half, targetBox.y + targetBox.height / 2);
   await expect(page.locator('.tab-strip__drag-space')).toHaveAttribute('data-drop-id', 'A1');
   await page.mouse.move(half + 2, targetBox.y + targetBox.height / 2);
@@ -390,7 +517,7 @@ test('connection backgrounds keep their complete bounds when a middle tab displa
     await page.keyboard.press('Escape'); await page.mouse.up();
     await expect.poll(bounds).toEqual(original);
   }
-  await move(page, 'A2', 'browser', 'after');
+  await move(page, 'A2', 'editor', 'after');
   await expect(page.locator('[data-connection-group="ssh:A"]')).toHaveCount(2);
   await expect.poll(() => backgrounds.evaluateAll(items => items.every(el => !el.closest('.is-reordering')))).toBe(true);
 });
