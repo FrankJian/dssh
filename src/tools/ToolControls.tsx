@@ -25,7 +25,12 @@ export function ToolAction({ label, icon, ...props }: Omit<ComponentProps<typeof
 }
 
 export function ToolNote({ children }: { children: string }) {
-  return <div className="tool-form__note"><ToolAction variant="ghost" label={children} icon="info" /></div>;
+  return (
+    <details className="tool-form__note">
+      <summary aria-label="使用说明" title="使用说明"><Icon name="info" /></summary>
+      <p>{children}</p>
+    </details>
+  );
 }
 
 export function ToolSelect({ label, value, options, onChange, searchable }: {

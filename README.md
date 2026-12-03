@@ -22,7 +22,7 @@ SFTP 可从左侧独立入口打开，支持复用 SSH 配置、保存独立 SFT
 - **按键重连**：SSH 会话意外断开后保留标签页与终端输出，聚焦终端后按键重新连接。主动退出 Shell 会关闭对应终端
 - **共享连接池**：同一连接配置的终端、SFTP、端口转发、主机工具与 AI exec 复用 SSH transport，并使用彼此独立的 channel；transport 故障可统一恢复
 - **主机密钥 TOFU 校验**：首次连接确认指纹并记住，指纹变更时拒绝并告警
-- 多会话终端、内置本地终端（PowerShell / bash 等），基于 xterm.js（ANSI 颜色、UTF-8 / 中文、复制粘贴、自适应尺寸、`Ctrl`+滚轮 与 `Ctrl` ± / 0 调整字号、可选 WebGL 渲染）
+- 多会话终端、内置本地终端（Windows 默认 CMD，macOS / Linux 使用系统 shell），基于 xterm.js（ANSI 颜色、UTF-8 / 中文、复制粘贴、自适应尺寸、`Ctrl`+滚轮 与 `Ctrl` ± / 0 调整字号、可选 WebGL 渲染）
 
 **终端与工作区**
 - **全局历史命令补全**：默认关闭，可在「设置 → 终端」开启。单行命令在终端正常回显后，按回车立即记录，不判断执行结果；密码提示、隐藏或掩码输入不记录，历史在本机跨服务器共享。设置中可查看已存数量、调整上限或清空历史，清空后继续记录。未选择历史项时 Tab 保持系统补全，用上下键选中历史项后再按 Tab 填入。密码记录修复会一次性清除旧版未验证的历史，保留开关和条数设置。
@@ -127,6 +127,14 @@ pnpm tauri dev
 | `cd src-tauri && cargo fmt` | 格式化 Rust 代码 |
 | `cd src-tauri && cargo clippy --all-targets -- -D warnings` | Lint（与 CI 一致） |
 | `cd src-tauri && cargo test` | 运行 Rust 测试 |
+
+## Windows 本地终端
+
+新建或重连的本地终端默认使用 CMD（优先读取 `COMSPEC`，未设置时使用 `cmd.exe`），可按 CMD 的语法运行 `npm`、`pnpm` 等命令。已有终端保持原 shell；从默认 PowerShell 的旧版本升级后，请新建本地终端以使用 CMD。
+
+需要其他 shell 时，在启动 Duo SSH 前设置环境变量 `DSHELL`，值为可执行程序名或完整路径，例如 `powershell.exe` 或 `C:\Program Files\PowerShell\7\pwsh.exe`。路径含空格时也只填写路径本身，不在值中附加引号或启动参数；设置后完全退出并重新启动应用。应用仅向 PowerShell / pwsh 传入 `-NoLogo`，不修改系统脚本执行策略。
+
+若使用 PowerShell 时出现“无法加载文件，因为在此系统上禁止运行脚本”，且报错指向 `npm.ps1`，可主动运行 `npm.cmd`（例如 `npm.cmd --version` 或 `npm.cmd install`），或先输入 `cmd` 再运行原命令。命令仍不可用时，请检查 PATH 与工具安装环境是否和外部 CMD 一致。
 
 ## 打包（生成安装包 / 可执行文件）
 

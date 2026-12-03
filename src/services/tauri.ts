@@ -1,5 +1,14 @@
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 
+export class CommandError extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+    this.name = "CommandError";
+  }
+}
+
 /**
  * Backend commands reject with a serialized `AppError` (`{ code, message }`)
  * rather than a JS `Error`, so `error instanceof Error` checks in the UI would
@@ -10,7 +19,11 @@ export async function invokeCommand<T>(command: string, args?: InvokeArgs): Prom
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    throw new Error(extractErrorMessage(error));
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    throw new CommandError(
+      extractErrorMessage(error),
+      typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : undefined,
+    );
   }
 }
 

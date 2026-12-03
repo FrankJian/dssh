@@ -1,8 +1,7 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
-import { Button } from "../ui/Button";
 import { Breadcrumbs } from "../ui/Breadcrumbs";
 import { WorkspaceToolbar } from "../ui/WorkspaceToolbar";
 import { toast } from "../ui/ToastHost";
@@ -19,6 +18,8 @@ import {
 import { ArtifactoryDetails } from "./ArtifactoryDetails";
 import { ArtifactoryPropertyDialog } from "./ArtifactoryPropertyDialog";
 import { ArtifactoryTransferQueue } from "./ArtifactoryTransferQueue";
+import { ArtifactoryProfileEditor } from "./ArtifactoryProfileEditor";
+import { ErrorDetails } from "../ui/ErrorDetails";
 import "./artifactory.css";
 
 function message(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
@@ -32,11 +33,6 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
   const [profiles, setProfiles] = useState<ArtifactoryProfile[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [editor, setEditor] = useState<ArtifactoryProfile | "new" | null>(null);
-  const [name, setName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [tokenVisible, setTokenVisible] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [repos, setRepos] = useState<ArtifactoryRepository[]>([]);
   const [repo, setRepo] = useState<string | null>(null);
   const [path, setPath] = useState("");
@@ -49,6 +45,7 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
   const [queueOpen, setQueueOpen] = useState(false);
   const [propertyEditor, setPropertyEditor] = useState<{ key: string; values: string[] } | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [profileVersion, setProfileVersion] = useState(0);
   const repoRequestId = useRef(0);
   const folderRequestId = useRef(0);
@@ -80,7 +77,7 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
   useEffect(() => { void listArtifactoryProfiles().then(setProfiles).catch((reason) => setError(message(reason))); }, []);
   useEffect(() => {
     const id = ++repoRequestId.current;
-    setRepos([]); setRepo(null); setChildren([]); setSelected(null); setDetails(null); setError(null);
+    setRepos([]); setRepo(null); setChildren([]); setSelected(null); setDetails(null); setError(null); setPickerError(null);
     if (!active) return;
     setBusy(true);
     void artifactoryRepositories(active).then((items) => { if (id === repoRequestId.current) setRepos(items); })
@@ -114,23 +111,12 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
   const visibleRepos = useMemo(() => repos.filter((item) => item.key.toLowerCase().includes(filter.toLowerCase())), [repos, filter]);
   const sortedChildren = useMemo(() => [...children].sort((a, b) => Number(b.folder) - Number(a.folder) || nameOf(a).localeCompare(nameOf(b))), [children]);
 
-  function edit(profile: ArtifactoryProfile | "new") {
-    setEditor(profile);
-    setName(profile === "new" ? "" : profile.name);
-    setBaseUrl(profile === "new" ? "" : profile.baseUrl);
-    setToken("");
-    setTokenVisible(false);
-  }
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      const saved = await saveArtifactoryProfile({ id: editor === "new" ? undefined : editor?.id, name, baseUrl, token: token || undefined });
-      setProfiles(await listArtifactoryProfiles());
-      setEditor(null); setActive(saved.id); setProfileVersion((version) => version + 1);
-      toast("Artifactory 连接已保存。", "success");
-    } catch (reason) { toast(message(reason), "error"); }
-    finally { setSaving(false); }
+  async function saveProfile(request: Parameters<typeof saveArtifactoryProfile>[0]) {
+    const saved = await saveArtifactoryProfile(request);
+    setProfiles((items) => items.some((item) => item.id === saved.id)
+      ? items.map((item) => item.id === saved.id ? saved : item) : [...items, saved]);
+    setEditor(null); selectProfile(saved.id); setProfileVersion((version) => version + 1);
+    toast("Artifactory 连接已保存。", "success");
   }
   async function remove(profile: ArtifactoryProfile) {
     if (!await requestConfirmation({ title: "删除 Artifactory 连接？", message: `删除连接“${profile.name}”？仓库文件不会被删除。`, confirmLabel: "删除连接", destructive: true })) return;
@@ -141,26 +127,41 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
     } catch (reason) { toast(message(reason), "error"); }
   }
   function enterRepo(key: string) { setRepo(key); setPath(""); }
+  function selectProfile(id: string) {
+    if (id === active) return;
+    setActive(id); setRepo(null); setPath("");
+  }
   function enterFolder(child: ArtifactoryChild) { setPath(`${path}${nameOf(child)}/`); }
   function parent() { setPath((value) => value.replace(/[^/]+\/$/, "")); }
   async function refresh() {
     if (!active || !repo) return;
+    const id = ++folderRequestId.current;
     setBusy(true);
     setError(null);
-    try { setChildren((await artifactoryListFolder(active, repo, path)).children ?? []); }
-    catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    try {
+      const folder = await artifactoryListFolder(active, repo, path);
+      if (id === folderRequestId.current) setChildren(folder.children ?? []);
+    }
+    catch (reason) { if (id === folderRequestId.current) setError(message(reason)); }
+    finally { if (id === folderRequestId.current) setBusy(false); }
   }
   async function retryRepositories() {
     if (!active) return;
+    const id = ++repoRequestId.current;
     setBusy(true); setError(null);
-    try { setRepos(await artifactoryRepositories(active)); }
-    catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    try {
+      const items = await artifactoryRepositories(active);
+      if (id === repoRequestId.current) setRepos(items);
+    }
+    catch (reason) { if (id === repoRequestId.current) setError(message(reason)); }
+    finally { if (id === repoRequestId.current) setBusy(false); }
   }
   async function upload() {
     if (!active || !repo) return;
-    const selection = await open({ multiple: true, title: "选择上传到 Artifactory 的文件" });
+    setPickerError(null);
+    let selection: string | string[] | null;
+    try { selection = await open({ multiple: true, title: "选择上传到 Artifactory 的文件" }); }
+    catch { setPickerError("无法打开上传文件选择窗口，请重试。"); return; }
     if (!selection) return;
     const paths = Array.isArray(selection) ? selection : [selection];
     for (const localPath of paths) {
@@ -180,7 +181,10 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
     if (isFolder && !canArchive) { toast("目录归档下载仅支持本地或缓存仓库，且服务器需启用 Folder Download。", "error"); return; }
     const targetPath = currentDirectory ? path.replace(/\/$/, "") : `${path}${nameOf(target!)}`;
     const filename = currentDirectory ? (path.split("/").filter(Boolean).slice(-1)[0] ?? repo) : nameOf(target!);
-    const destination = await save({ defaultPath: isFolder ? `${filename}.zip` : filename, title: isFolder ? "保存目录 ZIP" : "保存 Artifactory 文件" });
+    setPickerError(null);
+    let destination: string | null;
+    try { destination = await save({ defaultPath: isFolder ? `${filename}.zip` : filename, title: isFolder ? "保存目录 ZIP" : "保存 Artifactory 文件" }); }
+    catch { setPickerError("无法打开下载保存窗口，请重试。"); return; }
     if (!destination) return;
     try { await enqueueArtifactoryTransfer({ profileId: active, repo, path: targetPath, localPath: destination, kind: isFolder ? "archive" : "download" }); setQueueOpen(true); }
     catch (reason) { toast(message(reason), "error"); }
@@ -210,11 +214,11 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
 
   return <div className="artifactory-surface"><section data-sidebar-visible={sidebarVisible} className="artifactory-workspace sidebar-motion" aria-label="Artifactory 工作台">
     <aside inert={!sidebarVisible} aria-hidden={!sidebarVisible} className="artifactory-sidebar sidebar-motion-content" aria-label="Artifactory 连接与仓库">
-      <div className="artifactory-sidebar__head"><span><Icon name="database" />Artifactory</span><button aria-label="添加 Artifactory 连接" onClick={() => edit("new")} title="添加连接" type="button"><Icon name="plus" /></button></div>
+      <div className="artifactory-sidebar__head"><span><Icon name="database" />Artifactory</span><button aria-label="添加 Artifactory 连接" onClick={() => setEditor("new")} title="添加连接" type="button"><Icon name="plus" /></button></div>
       <div className="artifactory-sidebar__section">连接</div>
       {profiles.map((profile) => <div className={`artifactory-profile${active === profile.id ? " is-active" : ""}`} key={profile.id}>
-        <button className="artifactory-profile__open" onClick={() => setActive(profile.id)} type="button"><Icon name="database" /><span>{profile.name}<small>{profile.baseUrl}</small></span></button>
-        <button aria-label={`编辑 ${profile.name}`} onClick={() => edit(profile)} title="编辑" type="button"><Icon name="edit" /></button>
+        <button className="artifactory-profile__open" onClick={() => selectProfile(profile.id)} type="button"><Icon name="database" /><span>{profile.name}<small>{profile.baseUrl}</small></span></button>
+        <button aria-label={`编辑 ${profile.name}`} onClick={() => setEditor(profile)} title="编辑" type="button"><Icon name="edit" /></button>
         <button aria-label={`删除 ${profile.name}`} onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); void remove(profile); }} title="删除" type="button"><Icon name="trash" /></button>
       </div>)}
       {!profiles.length && <p className="artifactory-sidebar__empty">暂无连接</p>}
@@ -229,14 +233,15 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
       }>
           {repo && <>
             <IconButton disabled={busy} onClick={() => void refresh()} label="刷新目录"><Icon name="refresh" width="16" height="16" /></IconButton>
-            <Button onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); void upload(); }} variant="ghost"><Icon name="upload" width="16" height="16" />上传</Button>
-            <Button disabled={!selected || (selected.folder && !canArchive)} onClick={() => void download()} variant="ghost"><Icon name="download" width="16" height="16" />下载</Button>
-            <IconButton disabled={!canArchive} onClick={() => void download(null, true)} label={canArchive ? "下载当前目录为 ZIP" : "仅本地或缓存仓库支持目录 ZIP"}><Icon name="fileArchive" width="16" height="16" /></IconButton>
+            <IconButton onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); void upload(); }} label="上传文件"><Icon name="upload" width="16" height="16" /></IconButton>
+            {selected && (!selected.folder || canArchive) ? <IconButton onClick={() => void download()} label="下载所选项目"><Icon name="download" width="16" height="16" /></IconButton> : null}
+            {canArchive ? <IconButton onClick={() => void download(null, true)} label="下载当前目录为 ZIP"><Icon name="fileArchive" width="16" height="16" /></IconButton> : null}
           </>}
-          <Button aria-expanded={queueOpen} onClick={() => setQueueOpen((value) => !value)} variant="ghost"><Icon name="stackedHexagon" width="16" height="16" />传输{activeTaskCount > 0 ? ` ${activeTaskCount}` : ""}</Button>
+          <IconButton className="artifactory-transfer-toggle" aria-expanded={queueOpen} label={activeTaskCount ? `传输列表（${activeTaskCount} 项进行中）` : "传输列表"} onClick={() => setQueueOpen((value) => !value)}><Icon name="stackedHexagon" width="16" height="16" />{activeTaskCount > 0 ? <span aria-hidden="true">{activeTaskCount}</span> : null}</IconButton>
       </WorkspaceToolbar>
       {error && <div className="artifactory-error" role="alert">{error}<button onClick={() => { if (repo) void refresh(); else void retryRepositories(); }} type="button">重试</button></div>}
-      {!active ? <div className="artifactory-welcome"><div className="artifactory-welcome__icon"><Icon name="database" /></div><div className="artifactory-welcome__body"><span className="artifactory-welcome__eyebrow">开始使用</span><h2>添加 Artifactory 连接</h2><p>输入 JFrog Platform 地址和 Access Token，即可浏览仓库、查看文件属性并上传或下载构件。</p><button onClick={() => edit("new")} type="button"><Icon name="plus" />添加连接</button></div></div>
+      {pickerError ? <div className="artifactory-error" role="alert">{pickerError}<ErrorDetails code="file_picker_failed" /></div> : null}
+      {!active ? <div className="artifactory-welcome"><div className="artifactory-welcome__icon"><Icon name="database" /></div><div className="artifactory-welcome__body"><span className="artifactory-welcome__eyebrow">开始使用</span><h2>添加 Artifactory 连接</h2><p>输入 JFrog Platform 地址和 Access Token，即可浏览仓库、查看文件属性并上传或下载构件。</p><button onClick={() => setEditor("new")} type="button"><Icon name="plus" />添加连接</button></div></div>
         : !repo ? <div className="artifactory-welcome"><div className="artifactory-welcome__icon"><Icon name="folder" /></div><div className="artifactory-welcome__body"><span className="artifactory-welcome__eyebrow">{currentProfile?.name}</span><h2>{busy ? "正在读取仓库" : "选择一个仓库"}</h2><p>{busy ? "仓库列表加载中…" : "在左侧选择仓库，浏览其中的目录和文件。"}</p></div></div>
         : <div className="artifactory-content"><div className="artifactory-browser">
           <Breadcrumbs label="仓库路径" items={[
@@ -276,56 +281,7 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
       onSave={changeProperty}
       onDelete={removeProperty}
     />}
-    {editor && (
-      <div className="profile-editor-backdrop" role="presentation">
-        <form
-          aria-label={editor === "new" ? "添加 Artifactory 连接" : "编辑 Artifactory 连接"}
-          aria-modal="true"
-          className="profile-editor artifactory-editor is-glass-overlay"
-          onKeyDown={(event) => { if (event.key === "Escape") setEditor(null); }}
-          onSubmit={(event) => void submit(event)}
-          role="dialog"
-        >
-          <header className="artifactory-editor__header">
-            <div className="artifactory-editor__title">
-              <span className="artifactory-editor__mark"><Icon name="database" /></span>
-              <div>
-                <h2>{editor === "new" ? "添加 Artifactory 连接" : "编辑 Artifactory 连接"}</h2>
-                <p>使用 JFrog Access Token 访问构件仓库</p>
-              </div>
-            </div>
-            <button aria-label="关闭对话框" className="artifactory-editor__close" onClick={() => setEditor(null)} type="button"><Icon name="close" /></button>
-          </header>
-          <div className="artifactory-editor__body">
-            <div className="artifactory-editor__section-title">连接信息</div>
-            <label className="artifactory-editor__field">
-              <span>连接名称</span>
-              <input autoFocus onChange={(event) => setName(event.target.value)} placeholder="例如：生产构件库" required value={name} />
-            </label>
-            <label className="artifactory-editor__field">
-              <span>JFrog Platform URL</span>
-              <input onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.jfrog.io" required type="url" value={baseUrl} />
-              <small>填写平台地址，也可使用以 /artifactory 结尾的地址。</small>
-            </label>
-            <div className="artifactory-editor__field">
-              <label htmlFor="artifactory-access-token">Access Token</label>
-              <span className="artifactory-editor__secret">
-                <input autoComplete="off" id="artifactory-access-token" onChange={(event) => setToken(event.target.value)} placeholder={editor === "new" ? "输入 Access Token" : "留空则保留原 Token"} required={editor === "new"} type={tokenVisible ? "text" : "password"} value={token} />
-                <button aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"} onClick={() => setTokenVisible((value) => !value)} type="button">{tokenVisible ? "隐藏" : "显示"}</button>
-              </span>
-            </div>
-            {baseUrl.trim().toLowerCase().startsWith("http://") && <p className="artifactory-editor__warning">HTTP 不加密，请仅在可信网络中使用。</p>}
-          </div>
-          <footer className="profile-editor__footer artifactory-editor__footer">
-            <span>Token 不会显示在连接列表中</span>
-            <div>
-              <button className="button button--ghost" disabled={saving} onClick={() => setEditor(null)} type="button">取消</button>
-              <button className="button button--primary" disabled={saving} type="submit">{saving ? "保存中…" : "保存连接"}</button>
-            </div>
-          </footer>
-        </form>
-      </div>
-    )}
+    {editor && <ArtifactoryProfileEditor profile={editor === "new" ? null : editor} onSave={saveProfile} onClose={() => setEditor(null)} />}
     {confirmationDialog}
   </section></div>;
 }

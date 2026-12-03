@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CommandError } from "../services/tauri.ts";
+import { fileFailure } from "./fileFailure.ts";
 import {
   nativeDropClientPoint,
   nativeUploadEntries,
@@ -101,14 +103,23 @@ test("two different source paths with the same destination name cannot silently 
         entries: [entry(`${parent}/config.json`)],
       }),
     ),
-    /同名/,
+    error => {
+      assert.ok(error instanceof CommandError);
+      const failure = fileFailure(error, "fallback", "file_transfer_failed");
+      assert.equal(failure.code, "file_drop_duplicate_name");
+      assert.match(failure.summary, /同名/);
+      return true;
+    },
   );
 });
 test("missing paths, filesystem roots and relative payloads fail before any upload", async () => {
   const list = async (path) => ({ path, entries: [] });
   await assert.rejects(
     nativeUploadEntries(["/Finder/missing.txt"], list),
-    /移动或删除/,
+    error => {
+      assert.equal(fileFailure(error, "fallback", "file_transfer_failed").code, "file_drop_missing");
+      return true;
+    },
   );
   for (const path of [
     "/",

@@ -1,11 +1,6 @@
 import { FileTransferProgress } from "./FileTransferProgress";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { isMacOS } from "../platform";
 import { useConfirmation } from "../ui/useConfirmation";
-import { nativeDropClientPoint } from "./nativeFileDrop";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   createSftpOperationId,
   onSftpTransferProgress,
@@ -14,15 +9,12 @@ import {
   sftpCreateFile,
   sftpDeletePreview,
   sftpDeleteRecursive,
-  sftpDownload,
-  sftpDownloadDir,
   sftpFileInfo,
   sftpHome,
   sftpList,
   sftpMoveEntries,
   sftpRename,
   sftpSetPermissions,
-  sftpUpload,
   type SftpEntry,
 } from "../services/sftpService";
 import { Icon } from "../ui/Icon";
@@ -30,6 +22,13 @@ import { handleMenuNavigation, dismissMenu } from "../ui/menuNavigation";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
 import { FileEntryIcon } from "./FileEntryIcon";
+import { useFileTreeDirectories } from "./useFileTreeDirectories";
+import { FileTreeFailure } from "./FileTreeFailure";
+import { fileFailure, isFileCancellation, type FileFailure } from "./fileFailure";
+import { validFileName as validEntryName } from "./fileNames";
+import { useFileTreeTransfers } from "./useFileTreeTransfers";
+import { useNativeFileDrop } from "./useNativeFileDrop";
+import { topLevelSelection } from "./recursiveSearch";
 
 interface RemoteFileTreeProps {
   activeFilePath: string | null;
@@ -39,13 +38,6 @@ interface RemoteFileTreeProps {
   onOpenFile: (entry: SftpEntry, rootPath: string) => void;
   profileId: string;
   onClose: () => void;
-}
-
-interface DirectoryState {
-  entries: SftpEntry[] | null;
-  error: string | null;
-  expanded: boolean;
-  loading: boolean;
 }
 
 interface InlineAction {
@@ -72,11 +64,21 @@ interface TransferSummary {
   completed: number;
   failed: number;
   total: number;
+  cancelled?: boolean;
+}
+
+interface MutationTask {
+  rootPath: string;
+  navigation: number;
+  operationId: string | null;
+  cancelled: boolean;
+  cancelling: boolean;
 }
 
 interface PointerDragState {
   active: boolean;
   name: string;
+  path: string;
   pointerId: number;
   startX: number;
   startY: number;
@@ -90,6 +92,8 @@ interface PointerDragPreview {
 }
 
 interface DeleteConfirmation {
+  rootPath: string;
+  navigation: number;
   entries: SftpEntry[];
   files: number;
   directories: number;
@@ -106,10 +110,6 @@ function pathName(path: string): string {
   return trimmed.slice(trimmed.lastIndexOf("/") + 1) || "/";
 }
 
-function localBaseName(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
-}
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes} B`;
@@ -122,10 +122,6 @@ function formatSize(bytes: number): string {
     unit += 1;
   }
   return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${units[unit]}`;
-}
-
-function joinRemotePath(directory: string, name: string): string {
-  return directory === "/" ? `/${name}` : `${directory.replace(/\/+$/, "")}/${name}`;
 }
 
 function parentRemotePath(path: string): string {
@@ -141,17 +137,16 @@ function isNestedRemotePath(path: string, parent: string): boolean {
   return path.startsWith(`${parent.replace(/\/+$/, "")}/`);
 }
 
-function validEntryName(name: string): boolean {
-  const trimmed = name.trim();
-  return Boolean(trimmed && ![".", ".."].includes(trimmed) && !/[\\/\0]/.test(trimmed));
-}
-
 /**
  * Compact, lazy remote directory tree used beside an active SSH terminal. It
  * deliberately reuses the existing SFTP service, so it retains the same TOFU
  * host-key validation and one-per-host SFTP connection behaviour as FileBrowser.
  */
-export function RemoteFileTree({
+export function RemoteFileTree(props: RemoteFileTreeProps) {
+  return <RemoteFileTreeContent key={props.profileId} {...props} />;
+}
+
+function RemoteFileTreeContent({
   activeFilePath,
   initialRootPath,
   onFileRemoved,
@@ -160,91 +155,93 @@ export function RemoteFileTree({
   profileId,
   onClose,
 }: RemoteFileTreeProps) {
-  const [rootPath, setRootPath] = useState("");
-  const [pathInput, setPathInput] = useState(initialRootPath ?? "");
-  const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
-  const [rootError, setRootError] = useState<string | null>(null);
-  const [transferError, setTransferError] = useState<string | null>(null);
-  const [isTransferring, setIsTransferring] = useState(false);
+  const home = useCallback(() => sftpHome(profileId), [profileId]);
+  const list = useCallback((path: string) => sftpList(profileId, path), [profileId]);
+  const { rootPath, pathInput, setPathInput, directories, rootError, rootLoading,
+    loadRoot: loadTreeRoot, refreshDirectory, toggleDirectory, retryRoot, retryDirectory, getNavigationVersion } = useFileTreeDirectories({
+    identity: profileId, initialRootPath, home, list,
+    failureSummary: "读取服务器目录失败，请检查路径、访问权限和连接后重试。",
+  });
   const [transferStatus, setTransferStatus] = useState<TransferStatus | null>(null);
   const [transferSummary, setTransferSummary] = useState<TransferSummary | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const [remoteDropTargetPath, setRemoteDropTargetPath] = useState<string | null>(null);
   const [pointerDragPreview, setPointerDragPreview] = useState<PointerDragPreview | null>(null);
   const [isMutating, setIsMutating] = useState(false);
+  const fileTransfers = useFileTreeTransfers({ profileId, disabled: isMutating, refresh: refreshDirectory });
+  const { busy: isTransferring, uploadFiles, downloadEntries } = fileTransfers;
+  useEffect(() => { if (isTransferring) setTransferSummary(null); }, [isTransferring]);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
   const [inlineAction, setInlineAction] = useState<InlineAction | null>(null);
   const [inlineName, setInlineName] = useState("");
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<FileFailure | string | null>(null);
   const [contextMenu, setContextMenu] = useState<ExplorerContextMenu | null>(null);
+  useEffect(() => {
+    setSelectedPaths(new Set());
+    setSelectionAnchor(null);
+    setContextMenu(null);
+    setInlineAction(null);
+  }, [profileId, rootPath]);
   const [deleteConfirmation, setDeleteConfirmation] = useState<DeleteConfirmation | null>(null);
-  const [propertiesEntry, setPropertiesEntry] = useState<SftpEntry | null>(null);
-  const rootLoadIdRef = useRef(0);
+  const [propertiesEntry, setPropertiesEntry] = useState<{ entry: SftpEntry; profileId: string } | null>(null);
+  useEffect(() => setPropertiesEntry(null), [profileId]);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const treeBodyRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLElement | null>(null);
   function closeContextMenu() { dismissMenu(() => setContextMenu(null), contextMenu ? contextTriggerRef.current : null); }
-  const transferOperationIdRef = useRef<string | null>(null);
+  const mutationTaskRef = useRef<MutationTask | null>(null);
+  const mounted = useRef(true);
+  const currentRoot = useRef(rootPath);
+  currentRoot.current = rootPath;
   const remoteDragPathsRef = useRef<string[] | null>(null);
   const remoteDropTargetRef = useRef<string | null>(null);
-  const nativeDropTargetRef = useRef<string | null>(null);
   const pointerDragRef = useRef<PointerDragState | null>(null);
   const suppressClickRef = useRef(false);
-  const nativeCoordinateScaleRef = useRef({
-    size: { width: window.innerWidth, height: window.innerHeight },
-    nativeToPhysicalScale: 1,
-  });
-  const transferStateRef = useRef({ isTransferring, profileId, rootPath });
-  transferStateRef.current = { isTransferring, profileId, rootPath };
-
-  const loadRoot = useCallback(
-    async (requestedPath?: string) => {
-      const loadId = ++rootLoadIdRef.current;
-      setRootError(null);
-      setActionError(null);
-      setDirectories({});
-      try {
-        const target = requestedPath?.trim() ? requestedPath : await sftpHome(profileId);
-        const listing = await sftpList(profileId, target);
-        if (loadId !== rootLoadIdRef.current) {
-          return;
-        }
-        setRootPath(listing.path);
-        setPathInput(listing.path);
-        setDirectories({
-          [listing.path]: {
-            entries: listing.entries,
-            error: null,
-            expanded: true,
-            loading: false,
-          },
-        });
-      } catch (error) {
-        if (loadId !== rootLoadIdRef.current) {
-          return;
-        }
-        setRootPath("");
-        setRootError(error instanceof Error ? error.message : "读取远程目录失败。");
-      }
-    },
-    [profileId],
-  );
-
   useEffect(() => {
-    void loadRoot(initialRootPath);
-  }, [initialRootPath, loadRoot]);
-
+    mounted.current = true;
+    return () => { mounted.current = false; mutationTaskRef.current = null; };
+  }, []);
+  function isCurrentMutation(task: MutationTask) {
+    return mounted.current && mutationTaskRef.current === task && currentRoot.current === task.rootPath
+      && getNavigationVersion() === task.navigation;
+  }
+  function beginMutation(): MutationTask | null {
+    if (!mounted.current || !rootPath) return null;
+    if (mutationTaskRef.current && isCurrentMutation(mutationTaskRef.current)) return null;
+    const task = { rootPath, navigation: getNavigationVersion(), operationId: null, cancelled: false, cancelling: false };
+    mutationTaskRef.current = task;
+    setIsMutating(true);
+    setActionError(null);
+    setTransferStatus(null);
+    setTransferSummary(null);
+    return task;
+  }
+  function finishMutation(task: MutationTask) {
+    if (mutationTaskRef.current !== task) return;
+    mutationTaskRef.current = null;
+    setIsMutating(false);
+  }
+  const navigationVersion = getNavigationVersion();
   useEffect(() => {
-    if (!actionError) {
-      return;
-    }
-    const timeout = window.setTimeout(() => setActionError(null), 6000);
-    return () => window.clearTimeout(timeout);
-  }, [actionError]);
+    setDeleteConfirmation(confirmation => confirmation && (confirmation.rootPath !== rootPath || confirmation.navigation !== navigationVersion) ? null : confirmation);
+    setTransferSummary(null);
+    setActionError(null);
+    setContextMenu(null);
+    setInlineAction(null);
+    const task = mutationTaskRef.current;
+    if (!task || isCurrentMutation(task)) return;
+    mutationTaskRef.current = null;
+    setIsMutating(false);
+    setTransferStatus(null);
+    setDeleteConfirmation(null);
+  }, [rootPath, navigationVersion]);
+
+  const loadRoot = useCallback(async (requestedPath?: string) => {
+    setActionError(null);
+    await loadTreeRoot(requestedPath);
+  }, [loadTreeRoot]);
 
   useEffect(() => {
     inlineInputRef.current?.focus();
@@ -296,7 +293,8 @@ export function RemoteFileTree({
     const unlisten = onSftpTransferProgress((progress) => {
       if (
         progress.profileId !== profileId
-        || progress.operationId !== transferOperationIdRef.current
+        || !mutationTaskRef.current || !isCurrentMutation(mutationTaskRef.current)
+        || progress.operationId !== mutationTaskRef.current.operationId
       ) {
         return;
       }
@@ -313,65 +311,6 @@ export function RemoteFileTree({
       void unlisten.then((fn) => fn());
     };
   }, [profileId]);
-
-  const refreshDirectory = useCallback(
-    async (path: string) => {
-      if (path === rootPath) {
-        await loadRoot(path);
-        return;
-      }
-      const listing = await sftpList(profileId, path);
-      setDirectories((items) => ({
-        ...items,
-        [listing.path]: {
-          entries: listing.entries,
-          error: null,
-          expanded: items[listing.path]?.expanded ?? true,
-          loading: false,
-        },
-      }));
-    },
-    [loadRoot, profileId, rootPath],
-  );
-
-  const toggleDirectory = useCallback(
-    async (path: string) => {
-      const current = directories[path];
-      if (current?.loading) {
-        return;
-      }
-      if (current?.entries) {
-        setDirectories((items) => ({
-          ...items,
-          [path]: { ...items[path], expanded: !items[path].expanded },
-        }));
-        return;
-      }
-
-      setDirectories((items) => ({
-        ...items,
-        [path]: { entries: null, error: null, expanded: true, loading: true },
-      }));
-      try {
-        const listing = await sftpList(profileId, path);
-        setDirectories((items) => ({
-          ...items,
-          [path]: { entries: listing.entries, error: null, expanded: true, loading: false },
-        }));
-      } catch (error) {
-        setDirectories((items) => ({
-          ...items,
-          [path]: {
-            entries: null,
-            error: error instanceof Error ? error.message : "读取目录失败。",
-            expanded: true,
-            loading: false,
-          },
-        }));
-      }
-    },
-    [directories, profileId],
-  );
 
   function visibleEntries(): SftpEntry[] {
     const entries: SftpEntry[] = [];
@@ -434,100 +373,7 @@ export function RemoteFileTree({
     return entries.length === 1 && entries[0].isDir ? entries[0].path : rootPath;
   }
 
-  async function downloadEntry(entry: SftpEntry) {
-    if (isTransferring) {
-      return;
-    }
-    try {
-      const destination = entry.isDir
-        ? await save({
-            defaultPath: `${entry.name}.tar.gz`,
-            filters: [{ extensions: ["tar.gz", "tgz"], name: "Gzip 压缩包" }],
-          })
-        : await save({ defaultPath: entry.name });
-      if (!destination) {
-        return;
-      }
-      setIsTransferring(true);
-      setTransferError(null);
-      setTransferSummary(null);
-      const operationId = createSftpOperationId("download");
-      transferOperationIdRef.current = operationId;
-      setTransferStatus({
-        direction: "download",
-        name: entry.isDir ? `${entry.name}.tar.gz` : entry.name,
-        transferred: 0,
-        total: null,
-      });
-      if (entry.isDir) {
-        await sftpDownloadDir(profileId, entry.path, destination, operationId);
-      } else {
-        await sftpDownload(profileId, entry.path, destination, operationId);
-      }
-      setTransferSummary({ completed: 1, failed: 0, total: 1 });
-    } catch (error) {
-      setTransferError(error instanceof Error ? error.message : "下载远程文件失败。");
-    } finally {
-      transferOperationIdRef.current = null;
-      setTransferStatus(null);
-      setIsTransferring(false);
-    }
-  }
-
-  const uploadFiles = useCallback(async (files: string[], targetDirectory: string) => {
-    if (!targetDirectory || files.length === 0 || transferStateRef.current.isTransferring) {
-      return;
-    }
-    setIsTransferring(true);
-    setTransferError(null);
-    setTransferSummary(null);
-    let completed = 0;
-    let failed = 0;
-    let firstError: string | null = null;
-    try {
-      for (const file of files) {
-        const operationId = createSftpOperationId("upload");
-        transferOperationIdRef.current = operationId;
-        setTransferStatus({
-          direction: "upload",
-          name: localBaseName(file),
-          transferred: 0,
-          total: null,
-        });
-        try {
-          await sftpUpload(profileId, file, joinRemotePath(targetDirectory, localBaseName(file)), operationId);
-          completed += 1;
-        } catch (error) {
-          failed += 1;
-          firstError ??= error instanceof Error ? error.message : "上传文件失败。";
-        }
-      }
-      if (firstError) {
-        setTransferError(firstError);
-      }
-      try {
-        await refreshDirectory(targetDirectory);
-      } catch (error) {
-        setTransferError(error instanceof Error ? error.message : "上传完成后刷新目录失败。");
-      }
-    } finally {
-      transferOperationIdRef.current = null;
-      setTransferStatus(null);
-      setTransferSummary({ completed, failed, total: files.length });
-      setIsTransferring(false);
-    }
-  }, [profileId, refreshDirectory]);
-
-  async function selectAndUploadFiles() {
-    if (!rootPath || isTransferring) {
-      return;
-    }
-    const selected = await open({ multiple: true, title: "选择要上传的文件" });
-    if (!selected) {
-      return;
-    }
-    await uploadFiles(Array.isArray(selected) ? selected : [selected], rootPath);
-  }
+  const downloadEntry = (entry: SftpEntry) => downloadEntries([entry]);
 
   function directoryAtClientPoint(clientX: number, clientY: number): string | null {
     const body = treeBodyRef.current;
@@ -538,86 +384,23 @@ export function RemoteFileTree({
     if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) {
       return null;
     }
-    const directory = document
-      .elementFromPoint(clientX, clientY)
-      ?.closest<HTMLElement>("[data-remote-directory]");
+    const element = document.elementFromPoint(clientX, clientY);
+    if (!element || !body.contains(element)) return null;
+    const directory = element.closest<HTMLElement>("[data-remote-directory]");
     if (directory && body.contains(directory)) {
       return directory.dataset.remoteDirectory ?? rootPath;
     }
     return rootPath || null;
   }
 
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    function targetDirectory(position: { x: number; y: number }) {
-      const { size, nativeToPhysicalScale } = nativeCoordinateScaleRef.current;
-      const point = nativeDropClientPoint(
-        position,
-        size,
-        { width: window.innerWidth, height: window.innerHeight },
-        nativeToPhysicalScale,
-      );
-      return point ? directoryAtClientPoint(point.x, point.y) : null;
-    }
-
-    async function updateCoordinateScale() {
-      const nativeWindow = getCurrentWindow();
-      const [size, nativeToPhysicalScale] = await Promise.all([
-        nativeWindow.innerSize(),
-        isMacOS ? nativeWindow.scaleFactor() : Promise.resolve(1),
-      ]);
-      nativeCoordinateScaleRef.current = { size, nativeToPhysicalScale };
-    }
-
-    void updateCoordinateScale();
-    window.addEventListener("resize", updateCoordinateScale);
-
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        const payload = event.payload;
-        if (payload.type === "enter" || payload.type === "over") {
-          const target = targetDirectory(payload.position);
-          nativeDropTargetRef.current = target;
-          setIsDragOver(Boolean(target));
-          setDropTargetPath(target);
-          return;
-        }
-        if (payload.type === "leave") {
-          nativeDropTargetRef.current = null;
-          setIsDragOver(false);
-          setDropTargetPath(null);
-          return;
-        }
-        if (payload.type === "drop") {
-          const target = targetDirectory(payload.position) ?? nativeDropTargetRef.current;
-          nativeDropTargetRef.current = null;
-          setIsDragOver(false);
-          setDropTargetPath(null);
-          if (
-            target
-            && payload.paths.length > 0
-            && !transferStateRef.current.isTransferring
-          ) {
-            void uploadFiles(payload.paths, target);
-          }
-        }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      });
-
-    return () => {
-      disposed = true;
-      window.removeEventListener("resize", updateCoordinateScale);
-      unlisten?.();
-    };
-  }, [rootPath, uploadFiles]);
+  const { isOver: isDragOver, target: dropTargetPath } = useNativeFileDrop({
+    root: panelRef,
+    targetKey: JSON.stringify([profileId, rootPath]),
+    disabled: !rootPath || isTransferring || isMutating || Boolean(inlineAction || deleteConfirmation || propertiesEntry),
+    resolveTarget: point => directoryAtClientPoint(point.x, point.y),
+    onDrop: (paths, target) => { if (target) void uploadFiles(paths, target); },
+    onError: fileTransfers.reportError,
+  });
 
   function beginInlineAction(action: InlineAction) {
     closeContextMenu();
@@ -636,13 +419,14 @@ export function RemoteFileTree({
       return;
     }
 
-    setIsMutating(true);
-    setActionError(null);
+    const task = beginMutation();
+    if (!task) return;
     try {
       if (inlineAction.kind === "createDirectory") {
         await sftpCreateDir(profileId, inlineAction.parentPath, name);
       } else if (inlineAction.kind === "createFile") {
         const path = await sftpCreateFile(profileId, inlineAction.parentPath, name);
+        if (!isCurrentMutation(task)) return;
         onOpenFile({
           isDir: false,
           isSymlink: false,
@@ -653,28 +437,33 @@ export function RemoteFileTree({
         }, rootPath);
       } else if (inlineAction.entry) {
         const path = await sftpRename(profileId, inlineAction.entry.path, name);
-        onFileRenamed(inlineAction.entry.path, path);
+        if (mounted.current) onFileRenamed(inlineAction.entry.path, path);
       }
-      await refreshDirectory(inlineAction.parentPath);
+      if (!isCurrentMutation(task)) return;
       setInlineAction(null);
       setInlineName("");
+      await refreshDirectory(inlineAction.parentPath);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "远程文件操作失败。");
+      if (isCurrentMutation(task)) setActionError(fileFailure(error, "服务器文件操作失败，请检查名称、访问权限和连接后重试。", "file_action_failed"));
     } finally {
-      setIsMutating(false);
+      finishMutation(task);
     }
   }
 
   async function requestDelete(entries: SftpEntry[]) {
-    if (entries.length === 0 || isMutating) {
+    const targets = topLevelSelection(entries, "remote");
+    if (targets.length === 0 || isMutating) {
       return;
     }
-    setIsMutating(true);
-    setActionError(null);
+    const task = beginMutation();
+    if (!task) return;
     try {
-      const previews = await Promise.all(entries.map((entry) => sftpDeletePreview(profileId, entry.path)));
+      const previews = await Promise.all(targets.map((entry) => sftpDeletePreview(profileId, entry.path)));
+      if (!isCurrentMutation(task)) return;
       setDeleteConfirmation({
-        entries,
+        rootPath: task.rootPath,
+        navigation: task.navigation,
+        entries: targets,
         files: previews.reduce((total, preview) => total + preview.files, 0),
         directories: previews.reduce((total, preview) => total + preview.directories, 0),
         symlinks: previews.reduce((total, preview) => total + preview.symlinks, 0),
@@ -682,9 +471,9 @@ export function RemoteFileTree({
         truncated: previews.some((preview) => preview.truncated) || previews.flatMap((preview) => preview.paths).length > 100,
       });
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "无法预览删除范围。");
+      if (isCurrentMutation(task)) setActionError(fileFailure(error, "无法预览删除范围，请检查文件访问权限和连接后重试。", "file_delete_preview_failed"));
     } finally {
-      setIsMutating(false);
+      finishMutation(task);
     }
   }
 
@@ -692,69 +481,82 @@ export function RemoteFileTree({
     if (!deleteConfirmation || isMutating) {
       return;
     }
-    setIsMutating(true);
-    setActionError(null);
-    let deleted = 0;
+    const confirmation = deleteConfirmation;
+    if (confirmation.rootPath !== rootPath || confirmation.navigation !== getNavigationVersion()) {
+      setDeleteConfirmation(null);
+      return;
+    }
+    const task = beginMutation();
+    if (!task) return;
+    setDeleteConfirmation(null);
+    let completed = 0;
     let failed = 0;
     try {
-      for (const entry of deleteConfirmation.entries) {
+      for (const entry of confirmation.entries) {
+        if (!isCurrentMutation(task) || task.cancelled) break;
         const operationId = createSftpOperationId("delete");
-        transferOperationIdRef.current = operationId;
+        task.operationId = operationId;
         setTransferStatus({ direction: "delete", name: entry.name, transferred: 0, total: null });
         try {
           const result = await sftpDeleteRecursive(profileId, entry.path, operationId);
-          deleted += result.deleted;
+          if (!result.cancelled && mounted.current) onFileRemoved(entry.path);
+          if (!isCurrentMutation(task)) return;
           if (result.cancelled) {
+            task.cancelled = true;
             setActionError("删除已取消，未处理的项目将保留。");
             break;
           }
-          onFileRemoved(entry.path);
+          completed++;
         } catch (error) {
+          if (!isCurrentMutation(task)) return;
+          if (isFileCancellation(error)) {
+            task.cancelled = true;
+            setActionError("删除已取消，未处理的项目将保留。");
+            break;
+          }
           failed += 1;
-          setActionError(error instanceof Error ? error.message : "删除远程文件失败。");
-        }
+          setActionError(fileFailure(error, "删除服务器文件失败，请检查访问权限和连接后重试。", "file_delete_failed"));
+        } finally { task.operationId = null; }
       }
     } finally {
-      transferOperationIdRef.current = null;
-      setTransferStatus(null);
-      setTransferSummary({ completed: deleted, failed, total: deleteConfirmation.entries.length });
-      setSelectedPaths(new Set());
-      setDeleteConfirmation(null);
-      await loadRoot(rootPath);
-      setIsMutating(false);
+      if (isCurrentMutation(task)) {
+        setTransferStatus(null);
+        setTransferSummary({ completed, failed, total: confirmation.entries.length,
+          cancelled: task.cancelled && completed + failed < confirmation.entries.length });
+        setSelectedPaths(new Set());
+        await refreshDirectory(task.rootPath);
+      }
+      finishMutation(task);
     }
   }
 
   async function moveSelectedEntries(targetDirectory: string, paths = remoteDragPathsRef.current ?? []) {
     const visibleByPath = new Map(visibleEntries().map((entry) => [entry.path, entry]));
-    const entries = paths
-      .flatMap((path) => {
+    const entries = topLevelSelection(paths.flatMap((path) => {
         const entry = visibleByPath.get(path);
         return entry ? [entry] : [];
-      })
-      .filter((entry, _index, all) =>
-      !all.some((other) => other.path !== entry.path && isNestedRemotePath(entry.path, other.path)),
-    );
+      }), "remote");
     if (entries.length === 0 || entries.every((entry) => entry.path === targetDirectory) || isMutating) {
       return;
     }
-    setIsMutating(true);
-    setActionError(null);
+    const task = beginMutation();
+    if (!task) return;
     try {
       const destinations = await sftpMoveEntries(profileId, entries.map((entry) => entry.path), targetDirectory);
-      entries.forEach((entry, index) => {
+      if (mounted.current) entries.forEach((entry, index) => {
         const destination = destinations[index];
         if (destination) {
           onFileRenamed(entry.path, destination);
         }
       });
+      if (!isCurrentMutation(task)) return;
       setSelectedPaths(new Set(destinations));
-      await loadRoot(rootPath);
+      await refreshDirectory(task.rootPath);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "移动远程文件失败。");
+      if (isCurrentMutation(task)) setActionError(fileFailure(error, "移动服务器文件失败，请检查目标目录、同名项目和访问权限后重试。", "file_move_failed"));
     } finally {
-      remoteDragPathsRef.current = null;
-      setIsMutating(false);
+      if (mutationTaskRef.current === task) remoteDragPathsRef.current = null;
+      finishMutation(task);
     }
   }
 
@@ -792,16 +594,13 @@ export function RemoteFileTree({
     }
     setActionError(null);
     const paths = selectedPaths.has(entry.path) ? [...selectedPaths] : [entry.path];
-    if (!selectedPaths.has(entry.path)) {
-      setSelectedPaths(new Set(paths));
-      setSelectionAnchor(entry.path);
-    }
     remoteDragPathsRef.current = paths;
     remoteDropTargetRef.current = null;
     setRemoteDropTargetPath(null);
     pointerDragRef.current = {
       active: false,
       name: entry.name,
+      path: entry.path,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
@@ -830,6 +629,8 @@ export function RemoteFileTree({
         }
         drag.active = true;
         suppressClickRef.current = true;
+        setSelectedPaths(new Set(paths));
+        setSelectionAnchor(drag.path);
       }
       event.preventDefault();
       const target = directoryAtClientPoint(event.clientX, event.clientY);
@@ -954,7 +755,7 @@ export function RemoteFileTree({
                   return;
                 }
                 selectEntry(event, entry);
-                if (!event.metaKey && !event.ctrlKey) {
+                if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
                   onOpenFile(entry, rootPath);
                 }
               }}
@@ -971,7 +772,7 @@ export function RemoteFileTree({
             <button
               aria-label={`下载 ${entry.name}`}
               className="remote-file-tree__transfer"
-              disabled={isTransferring}
+              disabled={isTransferring || isMutating}
               onClick={() => void downloadEntry(entry)}
               title="下载"
               type="button"
@@ -998,7 +799,7 @@ export function RemoteFileTree({
                   return;
                 }
                 selectEntry(event, entry);
-                void toggleDirectory(entry.path);
+                if (!event.metaKey && !event.ctrlKey && !event.shiftKey) void toggleDirectory(entry.path);
               }}
               onContextMenu={(event) => openContextMenu(event, entry)}
               onPointerDown={(event) => beginPointerDrag(event, entry)}
@@ -1016,7 +817,7 @@ export function RemoteFileTree({
             <button
               aria-label={`打包下载 ${entry.name}`}
               className="remote-file-tree__transfer"
-              disabled={isTransferring}
+              disabled={isTransferring || isMutating}
               onClick={() => void downloadEntry(entry)}
               title="打包下载"
               type="button"
@@ -1025,7 +826,7 @@ export function RemoteFileTree({
             </button>
           </div>
           {expanded && state?.entries ? renderEntries(state.entries, depth + 1) : null}
-          {expanded && state?.error ? <p className="remote-file-tree__error">{state.error}</p> : null}
+          {expanded && state?.error ? <FileTreeFailure failure={state.error} onRetry={() => void retryDirectory(entry.path)} /> : null}
         </div>
       );
     });
@@ -1034,6 +835,7 @@ export function RemoteFileTree({
   const root = rootPath ? directories[rootPath] : null;
   const creationParentPath = selectedDirectoryPath();
   const isCreatingInSelectedDirectory = creationParentPath !== rootPath;
+  const deleteProgress = transferStatus && mutationTaskRef.current && isCurrentMutation(mutationTaskRef.current) ? transferStatus : null;
 
   return (
     <aside
@@ -1096,8 +898,8 @@ export function RemoteFileTree({
         <button
           aria-label="上传文件到当前根目录"
           className="remote-file-tree__refresh"
-          disabled={!rootPath || isTransferring}
-          onClick={() => void selectAndUploadFiles()}
+          disabled={!rootPath || isTransferring || isMutating}
+          onClick={() => void fileTransfers.selectAndUploadFiles(rootPath)}
           title="上传文件"
           type="button"
         >
@@ -1138,12 +940,7 @@ export function RemoteFileTree({
         <button
           disabled={selectedPaths.size === 0 || isTransferring || isMutating}
           onClick={() => {
-            const entries = selectedEntries();
-            void (async () => {
-              for (const entry of entries) {
-                await downloadEntry(entry);
-              }
-            })();
+            void downloadEntries(selectedEntries());
           }}
           type="button"
         >
@@ -1160,30 +957,41 @@ export function RemoteFileTree({
           取消选择
         </button>
       </div>
-      {transferStatus ? (
+      {deleteProgress || fileTransfers.status ? (
         <FileTransferProgress
-          {...transferStatus}
+          {...(deleteProgress ?? fileTransfers.status!)}
           onCancel={() => {
-            const operationId = transferOperationIdRef.current;
-            if (operationId) {
+            if (!deleteProgress) { fileTransfers.cancel(); return; }
+            const task = mutationTaskRef.current;
+            if (!task || !isCurrentMutation(task)) return;
+            task.cancelled = true;
+            const operationId = task.operationId;
+            if (operationId && !task.cancelling) {
+              task.cancelling = true;
               void sftpCancelOperation(operationId).catch((error: unknown) => {
-                setTransferError(error instanceof Error ? error.message : "取消传输失败。");
-              });
+                if (isCurrentMutation(task) && operationId === task.operationId) setActionError(fileFailure(error, "取消请求未完成，请查看删除结果；后续项目不会继续删除。", "file_delete_cancel_failed"));
+              }).finally(() => { task.cancelling = false; });
             }
           }}
         />
       ) : null}
       <div className="remote-file-tree__body" ref={treeBodyRef} role="tree">
-        {transferError ? <p className="remote-file-tree__empty remote-file-tree__error">{transferError}</p> : null}
-        {actionError ? <p className="remote-file-tree__empty remote-file-tree__error">{actionError}</p> : null}
+        {fileTransfers.error ? <FileTreeFailure failure={fileTransfers.error} onDismiss={fileTransfers.clearError} /> : null}
+        {actionError ? <FileTreeFailure failure={actionError} onDismiss={() => setActionError(null)} /> : null}
         {transferSummary ? (
           <p className="remote-file-tree__transfer-summary">
             {transferSummary.failed > 0
-              ? `传输完成：${transferSummary.completed}/${transferSummary.total} 成功，${transferSummary.failed} 失败。`
-              : `传输完成：${transferSummary.completed}/${transferSummary.total}。`}
+              ? `删除${transferSummary.cancelled ? "已取消" : "完成"}：${transferSummary.completed}/${transferSummary.total} 成功，${transferSummary.failed} 失败。`
+              : `删除${transferSummary.cancelled ? "已取消" : "完成"}：${transferSummary.completed}/${transferSummary.total}。`}
           </p>
         ) : null}
+        {fileTransfers.summary && !transferSummary && !transferStatus ? <p className="remote-file-tree__transfer-summary">
+          {fileTransfers.summary.cancelled ? "传输已取消" : fileTransfers.summary.stopped ? "传输已停止" : "传输完成"}：{fileTransfers.summary.completed}/{fileTransfers.summary.total}
+          {fileTransfers.summary.failed ? `，失败 ${fileTransfers.summary.failed}` : ""}。
+        </p> : null}
         {renderInlineAction()}
+        {rootLoading ? <p className="remote-file-tree__empty" role="status">正在读取文件列表…</p> : null}
+        {rootError ? <FileTreeFailure failure={rootError} onRetry={() => void retryRoot()} /> : null}
         {root?.entries ? (
           <>
             <button
@@ -1203,11 +1011,7 @@ export function RemoteFileTree({
             </button>
             {root.expanded ? renderEntries(root.entries, 1) : null}
           </>
-        ) : rootError ? (
-          <p className="remote-file-tree__empty remote-file-tree__error">{rootError}</p>
-        ) : (
-          <p className="remote-file-tree__empty">正在读取文件列表…</p>
-        )}
+        ) : null}
       </div>
       {contextMenu ? (
         <div
@@ -1273,7 +1077,7 @@ export function RemoteFileTree({
           ) : null}
           <button
             className="context-menu__item"
-            disabled={isTransferring}
+            disabled={isTransferring || isMutating}
             onClick={() => {
               const entry = contextMenu.entry;
               closeContextMenu();
@@ -1304,7 +1108,7 @@ export function RemoteFileTree({
             onClick={() => {
               const entry = contextMenu.entry;
               closeContextMenu();
-              setPropertiesEntry(entry);
+              setPropertiesEntry({ entry, profileId });
             }}
             role="menuitem"
             type="button"
@@ -1329,8 +1133,8 @@ export function RemoteFileTree({
         </div>
       ) : null}
       {deleteConfirmation ? (
-        <Dialog title="确认删除远程文件" busy={isMutating} onClose={() => setDeleteConfirmation(null)} footer={<>
-          <Button disabled={isMutating} onClick={() => setDeleteConfirmation(null)} variant="ghost">取消</Button>
+        <Dialog title="确认删除远程文件" busy={isMutating} initialFocusSelector="[data-file-delete-cancel]" onClose={() => setDeleteConfirmation(null)} footer={<>
+          <Button data-file-delete-cancel disabled={isMutating} onClick={() => setDeleteConfirmation(null)} variant="ghost">取消</Button>
           <Button disabled={isMutating} onClick={() => void confirmDelete()} variant="danger">{isMutating ? "正在删除…" : "删除"}</Button>
         </>}>
           <p>将删除 {deleteConfirmation.files} 个文件、{deleteConfirmation.directories} 个目录和 {deleteConfirmation.symlinks} 个符号链接。此操作无法恢复。</p>
@@ -1339,12 +1143,13 @@ export function RemoteFileTree({
           </pre> : null}
         </Dialog>
       ) : null}
-      {propertiesEntry ? (
+      {propertiesEntry && propertiesEntry.profileId === profileId ? (
         <FilePropertiesDialog
-          entry={propertiesEntry}
-          onClose={() => setPropertiesEntry(null)}
-          onSaved={() => void refreshDirectory(parentRemotePath(propertiesEntry.path))}
-          profileId={profileId}
+          key={`${propertiesEntry.profileId}:${propertiesEntry.entry.path}`}
+          entry={propertiesEntry.entry}
+          onClose={() => setPropertiesEntry(current => current === propertiesEntry ? null : current)}
+          onSaved={() => void refreshDirectory(parentRemotePath(propertiesEntry.entry.path))}
+          profileId={propertiesEntry.profileId}
         />
       ) : null}
     </aside>
@@ -1362,8 +1167,15 @@ function FilePropertiesDialog({ entry, onClose, onSaved, profileId }: FileProper
   const { requestConfirmation, confirmationDialog } = useConfirmation();
   const [info, setInfo] = useState<Awaited<ReturnType<typeof sftpFileInfo>> | null>(null);
   const [permissions, setPermissions] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FileFailure | string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
+  const mounted = useRef(true);
+  const permissionRequest = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1378,33 +1190,33 @@ function FilePropertiesDialog({ entry, onClose, onSaved, profileId }: FileProper
       })
       .catch((reason: unknown) => {
         if (!cancelled) {
-          setError(reason instanceof Error ? reason.message : "无法读取文件属性。");
+          setError(fileFailure(reason, "无法读取文件属性，请检查访问权限和连接后重试。", "file_properties_read_failed"));
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [entry.path, profileId]);
+  }, [entry.path, profileId, readAttempt]);
 
   async function savePermissions() {
-    if (saving) return;
+    if (permissionRequest.current || !info || info.permissions === null) return;
     if (!/^[0-7]{3,4}$/.test(permissions)) {
       setError("请输入 3 或 4 位八进制权限，例如 644 或 0755。");
       return;
     }
-    if (!await requestConfirmation({ title: "修改文件权限？", message: `确认将“${entry.name}”的权限修改为 ${permissions}？`, confirmLabel: "修改权限" })) {
-      return;
-    }
-    setSaving(true);
-    setError(null);
+    const requestedPermissions = permissions;
+    permissionRequest.current = true;
     try {
-      await sftpSetPermissions(profileId, entry.path, Number.parseInt(permissions, 8));
-      onSaved();
-      onClose();
+      if (!await requestConfirmation({ title: "修改文件权限？", message: `确认将“${entry.name}”的权限修改为 ${requestedPermissions}？`, confirmLabel: "修改权限" }) || !mounted.current) return;
+      setSaving(true);
+      setError(null);
+      await sftpSetPermissions(profileId, entry.path, Number.parseInt(requestedPermissions, 8));
+      if (mounted.current) { onSaved(); onClose(); }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "修改权限失败。");
+      if (mounted.current) setError(fileFailure(reason, "修改权限失败，请检查账号权限和连接后重试。", "file_permissions_save_failed"));
     } finally {
-      setSaving(false);
+      permissionRequest.current = false;
+      if (mounted.current) setSaving(false);
     }
   }
 
@@ -1416,7 +1228,7 @@ function FilePropertiesDialog({ entry, onClose, onSaved, profileId }: FileProper
         {saving ? "正在保存…" : "保存权限"}
       </Button>
     </>}>
-      {error ? <p className="app-dialog__error" role="alert">{error}</p> : null}
+      {error ? <FileTreeFailure failure={error} retryLabel="重试读取属性" onRetry={!info ? () => setReadAttempt(value => value + 1) : undefined} /> : null}
       {info ? <>
         <dl className="app-dialog__details">
           {[
@@ -1426,7 +1238,7 @@ function FilePropertiesDialog({ entry, onClose, onSaved, profileId }: FileProper
           ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
         <label className="field"><span>权限（八进制）</span><input aria-label="八进制权限" disabled={saving || info.permissions === null}
-          onChange={(event) => setPermissions(event.currentTarget.value)} value={permissions} /></label>
+          onChange={(event) => { setPermissions(event.currentTarget.value); setError(null); }} value={permissions} /></label>
         {info.permissions === null ? <p>此服务器未返回 POSIX 权限。</p> : null}
       </> : !error ? <p role="status">正在读取属性…</p> : null}
       {confirmationDialog}

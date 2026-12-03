@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { sshCredentialsChanged } from "../services/sshCredentialService";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SshProfile } from "../models";
 import {
   createSshProfile,
@@ -16,6 +16,7 @@ import {
   updateProfileRequestFromDraft,
 } from "./profileStore";
 import type { ProfileDraft } from "./profileTypes";
+import { reconcileRecords } from "../models/recordSnapshot.ts";
 
 function matchesProfile(profile: SshProfile, query: string) {
   const normalizedQuery = query.trim().toLowerCase();
@@ -42,32 +43,49 @@ export function useProfiles() {
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const reloadRevision = useRef(0);
+  const hasLoadedSnapshot = useRef(false);
+  const mounted = useRef(true);
+
+  function invalidateReloads() {
+    reloadRevision.current++;
+    setIsLoading(false);
+    // A mutation can finish before the initial list. Replace that stale read
+    // with a fresh snapshot so unrelated saved profiles are not omitted.
+    if (mounted.current && !hasLoadedSnapshot.current) void reloadProfiles();
+  }
 
   const reloadProfiles = useCallback(async () => {
+    const revision = ++reloadRevision.current;
     setIsLoading(true);
     setErrorMessage(null);
 
     try {
       const loadedProfiles = await listSshProfiles();
-      setProfiles(loadedProfiles);
+      if (revision !== reloadRevision.current) return;
+      hasLoadedSnapshot.current = true;
+      setProfiles(current => reconcileRecords(current, loadedProfiles));
       setSelectedProfileId((currentSelectedId) =>
         currentSelectedId && loadedProfiles.some((profile) => profile.id === currentSelectedId)
           ? currentSelectedId
           : (loadedProfiles[0]?.id ?? null),
       );
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Failed to load SSH profiles.");
+      if (revision === reloadRevision.current) setErrorMessage(error instanceof Error ? error.message : "加载 SSH 连接失败，请重试。");
     } finally {
-      setIsLoading(false);
+      if (revision === reloadRevision.current) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     void reloadProfiles();
     const refresh = () => { void reloadProfiles(); };
     window.addEventListener("focus", refresh);
     const unlisten = listen(sshCredentialsChanged, refresh).catch(() => undefined);
     return () => {
+      mounted.current = false;
+      reloadRevision.current++;
       window.removeEventListener("focus", refresh);
       void unlisten.then((dispose) => dispose?.()).catch(() => undefined);
     };
@@ -96,6 +114,7 @@ export function useProfiles() {
   async function createProfile(draft: ProfileDraft, sourceId?: string) {
     const request = createProfileRequestFromDraft(draft);
     const profile = await (sourceId ? cloneSshProfile(sourceId, request) : createSshProfile(request));
+    invalidateReloads();
     setProfiles((currentProfiles) => [profile, ...currentProfiles]);
     setSelectedProfileId(profile.id);
   }
@@ -109,6 +128,7 @@ export function useProfiles() {
     const updatedProfile = await updateSshProfile(
       updateProfileRequestFromDraft(profileId, draft),
     );
+    invalidateReloads();
     setProfiles((currentProfiles) =>
       currentProfiles.map((profile) =>
         profile.id === profileId ? updatedProfile : profile,
@@ -119,6 +139,7 @@ export function useProfiles() {
 
   async function deleteProfile(profileId: string) {
     await deleteSshProfile(profileId);
+    invalidateReloads();
     setProfiles((currentProfiles) => {
       const nextProfiles = currentProfiles.filter((profile) => profile.id !== profileId);
       setSelectedProfileId((currentSelectedId) =>
@@ -135,6 +156,7 @@ export function useProfiles() {
     }
 
     const updatedProfile = await setSshProfileFavorite(profileId, !existingProfile.favorite);
+    invalidateReloads();
     setProfiles((currentProfiles) =>
       currentProfiles.map((profile) =>
         profile.id === profileId ? updatedProfile : profile,
@@ -144,7 +166,8 @@ export function useProfiles() {
 
   async function renameTag(oldTag: string, newTag: string) {
     const updatedProfiles = await renameSshTag(oldTag, newTag);
-    setProfiles(updatedProfiles);
+    invalidateReloads();
+    setProfiles(current => reconcileRecords(current, updatedProfiles));
   }
 
   return {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   sftpLocalCreateDir,
   sftpLocalCreateFile,
@@ -14,10 +14,13 @@ import { createPortal } from "react-dom";
 import { dismissMenu, handleMenuNavigation } from "../ui/menuNavigation";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
-import { toast } from "../ui/ToastHost";
 import { Icon } from "../ui/Icon";
 import { FileEntryIcon } from "./FileEntryIcon";
 import { SelectMenu } from "../ui/SelectMenu";
+import { useFileTreeDirectories } from "./useFileTreeDirectories";
+import { FileTreeFailure } from "./FileTreeFailure";
+import { fileFailure, type FileFailure } from "./fileFailure";
+import { validFileName } from "./fileNames";
 
 interface LocalFileTreeProps {
   activeFilePath: string | null;
@@ -26,13 +29,6 @@ interface LocalFileTreeProps {
   onFileRemoved?: (path: string) => void;
   onFileRenamed?: (oldPath: string, newPath: string) => void;
   onOpenFile: (entry: LocalFileEntry, rootPath: string) => void;
-}
-
-interface DirectoryState {
-  entries: LocalFileEntry[] | null;
-  error: string | null;
-  expanded: boolean;
-  loading: boolean;
 }
 
 interface ContextMenu {
@@ -62,11 +58,12 @@ export function LocalFileTree({
   onFileRenamed,
   onOpenFile,
 }: LocalFileTreeProps) {
-  const [rootPath, setRootPath] = useState("");
-  const [pathInput, setPathInput] = useState(initialRootPath ?? "");
+  const { rootPath, pathInput, setPathInput, directories, rootError, rootLoading,
+    loadRoot, refreshDirectory, toggleDirectory, retryRoot, retryDirectory } = useFileTreeDirectories({
+    identity: "local", initialRootPath, home: sftpLocalHome, list: sftpLocalList,
+    failureSummary: "读取本机目录失败，请检查路径和访问权限后重试。",
+  });
   const [roots, setRoots] = useState<LocalRoot[]>([]);
-  const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
-  const [rootError, setRootError] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -74,30 +71,11 @@ export function LocalFileTree({
   const actionFormId = useId();
   const [action, setAction] = useState<EntryAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<FileFailure | string | null>(null);
+  const [moveError, setMoveError] = useState<FileFailure | null>(null);
+  const mutationLock = useRef(false);
   const [draggedPath, setDraggedPath] = useState<string | null>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
-
-  const loadRoot = useCallback(async (requestedPath?: string) => {
-    setRootError(null);
-    setDirectories({});
-    try {
-      const target = requestedPath?.trim() ? requestedPath : await sftpLocalHome();
-      const listing = await sftpLocalList(target);
-      setRootPath(listing.path);
-      setPathInput(listing.path);
-      setDirectories({
-        [listing.path]: { entries: listing.entries, error: null, expanded: true, loading: false },
-      });
-    } catch (error) {
-      setRootPath("");
-      setRootError(error instanceof Error ? error.message : "读取本地目录失败。");
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadRoot(initialRootPath);
-  }, [initialRootPath, loadRoot]);
 
   useEffect(() => {
     void sftpLocalRoots().then(setRoots).catch(() => setRoots([]));
@@ -129,42 +107,6 @@ export function LocalFileTree({
     dismissMenu(() => setContextMenu(null), menuTriggerRef.current);
   }
 
-  async function loadDirectory(path: string) {
-    setDirectories((current) => ({
-      ...current,
-      [path]: { entries: current[path]?.entries ?? null, error: null, expanded: true, loading: true },
-    }));
-    try {
-      const listing = await sftpLocalList(path);
-      setDirectories((current) => ({
-        ...current,
-        [listing.path]: { entries: listing.entries, error: null, expanded: true, loading: false },
-      }));
-    } catch (error) {
-      setDirectories((current) => ({
-        ...current,
-        [path]: {
-          entries: null,
-          error: error instanceof Error ? error.message : "读取本地目录失败。",
-          expanded: true,
-          loading: false,
-        },
-      }));
-    }
-  }
-
-  async function toggleDirectory(path: string) {
-    const state = directories[path];
-    if (!state?.entries) {
-      await loadDirectory(path);
-      return;
-    }
-    setDirectories((current) => ({
-      ...current,
-      [path]: { ...current[path], expanded: !current[path].expanded },
-    }));
-  }
-
   function parentPath(path: string): string {
     const trimmed = path.replace(/[\\/]+$/, "");
     const separator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
@@ -186,26 +128,27 @@ export function LocalFileTree({
 
   async function refreshAfterAction() {
     if (rootPath) {
-      await loadRoot(rootPath);
+      await refreshDirectory(rootPath);
     }
   }
 
   function beginAction(kind: EntryAction["kind"]) {
     const entry = contextMenu?.entry;
-    if (!entry || ((kind === "rename" || kind === "delete") && entry.path === rootPath)) return;
+    if (!entry || mutationLock.current || ((kind === "rename" || kind === "delete") && entry.path === rootPath)) return;
     closeContextMenu();
     setActionError(null);
     setAction({ kind, entry, name: kind === "rename" ? entry.name : "" });
   }
 
   async function submitAction() {
-    if (!action || actionBusy) return;
+    if (!action || mutationLock.current) return;
     const { kind, entry } = action;
     const name = action.name.trim();
-    if (kind !== "delete" && !name) {
-      setActionError("请输入名称。");
+    if (kind !== "delete" && !validFileName(name)) {
+      setActionError("名称不能为空，且不能包含路径分隔符。");
       return;
     }
+    mutationLock.current = true;
     setActionBusy(true);
     setActionError(null);
     try {
@@ -229,19 +172,23 @@ export function LocalFileTree({
       const owner = menuTriggerRef.current;
       window.requestAnimationFrame(() => (owner?.isConnected ? owner : rootInputRef.current)?.focus({ preventScroll: true }));
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "本地文件操作失败。");
+      setActionError(fileFailure(error, "本机文件操作失败，请检查名称、访问权限和可用空间后重试。", "file_action_failed"));
     } finally {
+      mutationLock.current = false;
       setActionBusy(false);
     }
   }
 
   async function moveEntry(targetPath: string) {
+    if (mutationLock.current) return;
     if (!draggedPath || draggedPath === targetPath) {
       setDraggedPath(null);
       setDropTargetPath(null);
       return;
     }
     const nextPath = childPath(targetPath, pathName(draggedPath));
+    mutationLock.current = true;
+    setMoveError(null);
     setDraggedPath(null);
     setDropTargetPath(null);
     try {
@@ -249,7 +196,9 @@ export function LocalFileTree({
       onFileRenamed?.(draggedPath, nextPath);
       await refreshAfterAction();
     } catch (error) {
-      toast(error instanceof Error ? error.message : "移动本地文件失败。", "error");
+      setMoveError(fileFailure(error, "移动本机文件失败，请检查目标目录、同名项目和访问权限后重试。", "file_move_failed"));
+    } finally {
+      mutationLock.current = false;
     }
   }
 
@@ -270,19 +219,21 @@ export function LocalFileTree({
 
   function renderDirectory(path: string, depth: number): ReactNode {
     const state = directories[path];
-    if (!state?.expanded || !state.entries) {
+    if (!state?.expanded) return null;
+    if (!state.entries) {
       return state?.loading ? (
         <p className="remote-file-tree__loading" style={{ paddingLeft: `${12 + depth * 20}px` }}>读取中…</p>
       ) : state?.error ? (
-        <p className="remote-file-tree__error" style={{ paddingLeft: `${12 + depth * 20}px` }}>{state.error}</p>
+        <FileTreeFailure failure={state.error} onRetry={() => void retryDirectory(path)} />
       ) : null;
     }
-    return state.entries.map((entry) => {
+    return <>{state.error ? <FileTreeFailure failure={state.error} onRetry={() => void retryDirectory(path)} /> : null}{state.entries.map((entry) => {
       const childState = directories[entry.path];
       return (
         <div className="remote-file-tree__entry" key={entry.path}>
           <button
             className={`remote-file-tree__row remote-file-tree__row--${entry.isDir ? "directory" : "file"}`}
+            aria-expanded={entry.isDir ? Boolean(childState?.expanded) : undefined}
             data-active={entry.path === activeFilePath}
             data-local-drop-target={dropTargetPath === entry.path}
             draggable
@@ -318,7 +269,7 @@ export function LocalFileTree({
           {entry.isDir && childState?.expanded ? renderDirectory(entry.path, depth + 1) : null}
         </div>
       );
-    });
+    })}</>;
   }
 
   return (
@@ -360,10 +311,14 @@ export function LocalFileTree({
         </button>
       </header>
       <div className="remote-file-tree__body">
-        {rootError ? <p className="remote-file-tree__error">{rootError}</p> : rootPath ? (
+        {moveError ? <FileTreeFailure failure={moveError} onDismiss={() => setMoveError(null)} /> : null}
+        {rootLoading ? <p className="remote-file-tree__empty" role="status">正在读取文件列表…</p> : null}
+        {rootError ? <FileTreeFailure failure={rootError} onRetry={() => void retryRoot()} /> : null}
+        {rootPath ? (
           <>
             <button
               className="remote-file-tree__row remote-file-tree__row--root"
+              aria-expanded={Boolean(directories[rootPath]?.expanded)}
               data-local-drop-target={dropTargetPath === rootPath}
               onDragOver={(event) => handleDragOver(event, rootPath, true)}
               onClick={() => void toggleDirectory(rootPath)}
@@ -393,7 +348,7 @@ export function LocalFileTree({
             </button>
             {renderDirectory(rootPath, 1)}
           </>
-        ) : <p className="remote-file-tree__empty">输入路径后按回车打开本地目录。</p>}
+        ) : !rootLoading && !rootError ? <p className="remote-file-tree__empty">输入路径后按回车打开本地目录。</p> : null}
       </div>
       {contextMenu ? createPortal(
         <div
@@ -418,10 +373,10 @@ export function LocalFileTree({
       {action ? <Dialog
         title={action.kind === "file" ? "新建文件" : action.kind === "directory" ? "新建文件夹" : action.kind === "rename" ? "重命名" : "删除本地文件"}
         busy={actionBusy}
-        initialFocusSelector={action.kind === "delete" ? undefined : "input"}
+        initialFocusSelector={action.kind === "delete" ? "[data-file-delete-cancel]" : "input"}
         onClose={() => setAction(null)}
         footer={<>
-          <Button disabled={actionBusy} onClick={() => setAction(null)} variant="ghost">取消</Button>
+          <Button data-file-delete-cancel disabled={actionBusy} onClick={() => setAction(null)} variant="ghost">取消</Button>
           <Button disabled={actionBusy} variant={action.kind === "delete" ? "danger" : "primary"}
             type={action.kind === "delete" ? "button" : "submit"} form={actionFormId}
             onClick={action.kind === "delete" ? () => void submitAction() : undefined}>
@@ -433,7 +388,7 @@ export function LocalFileTree({
             <input disabled={actionBusy} value={action.name} onChange={(event) => { setAction({ ...action, name: event.currentTarget.value }); setActionError(null); }} />
           </label>
         </form>}
-        {actionError ? <p className="app-dialog__error" role="alert">{actionError}</p> : null}
+        {actionError ? <FileTreeFailure failure={actionError} /> : null}
       </Dialog> : null}
     </section>
   );

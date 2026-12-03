@@ -8,9 +8,10 @@ import { nativeDropClientPoint } from "./nativeFileDrop";
 interface NativeDropOptions {
   root: RefObject<HTMLElement | null>;
   disabled: boolean;
-  targetPath: string;
-  onDrop: (paths: string[]) => void;
-  onError: (message: string) => void;
+  targetKey: string;
+  resolveTarget?: (point: { x: number; y: number }) => string | null;
+  onDrop: (paths: string[], target?: string) => void;
+  onError: (reason: unknown, summary: string, code: string) => void;
 }
 
 /** Wry 0.55.1 wraps macOS NSPoint values as PhysicalPosition without converting
@@ -18,7 +19,7 @@ interface NativeDropOptions {
 export function useNativeFileDrop(options: NativeDropOptions) {
   const latest = useRef(options);
   latest.current = options;
-  const [isOver, setIsOver] = useState(false);
+  const [target, setTarget] = useState<string | null>(null);
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
@@ -37,7 +38,7 @@ export function useNativeFileDrop(options: NativeDropOptions) {
       );
     }
     function hit(position: { x: number; y: number }) {
-      if (!visible() || !size) return false;
+      if (!visible() || !size) return null;
       const point = nativeDropClientPoint(
         position,
         size,
@@ -47,15 +48,16 @@ export function useNativeFileDrop(options: NativeDropOptions) {
         },
         nativeToPhysicalScale,
       );
-      if (!point) return false;
+      if (!point) return null;
+      if (latest.current.resolveTarget) return latest.current.resolveTarget(point);
       const pane = document
         .elementFromPoint(point.x, point.y)
         ?.closest<HTMLElement>('[data-sftp-native-side="remote"]');
-      return Boolean(
+      return (
         pane &&
           latest.current.root.current?.contains(pane) &&
-          !pane.closest("[hidden], [inert]"),
-      );
+          !pane.closest("[hidden], [inert]")
+      ) ? "remote" : null;
     }
     async function measure() {
       const nativeWindow = getCurrentWindow();
@@ -71,7 +73,7 @@ export function useNativeFileDrop(options: NativeDropOptions) {
     function updateScale() {
       void measure()
         .then(() => {
-          if (!disposed) setIsOver(Boolean(hover && hit(hover)));
+          if (!disposed) setTarget(hover ? hit(hover) : null);
         })
         .catch(() => {
           /* Retry on the next native drop; report failures there. */
@@ -84,35 +86,36 @@ export function useNativeFileDrop(options: NativeDropOptions) {
         const payload = event.payload;
         if (payload.type === "leave") {
           hover = null;
-          setIsOver(false);
+          setTarget(null);
           return;
         }
         if (payload.type === "enter" || payload.type === "over") {
           hover = payload.position;
-          setIsOver(hit(payload.position));
+          setTarget(hit(payload.position));
           if (payload.type === "enter" && visible()) updateScale();
           return;
         }
         hover = null;
-        setIsOver(false);
+        setTarget(null);
         if (!visible() || !payload.paths.length) return;
-        const targetPath = latest.current.targetPath;
+        const targetKey = latest.current.targetKey;
         // Re-measure on release for windows moved between monitors with different DPI.
         void measure()
           .then(() => {
+            const destination = hit(payload.position);
             if (
               !disposed &&
-              targetPath === latest.current.targetPath &&
-              hit(payload.position)
+              targetKey === latest.current.targetKey &&
+              destination !== null
             )
-              latest.current.onDrop([...payload.paths]);
+              latest.current.onDrop([...payload.paths], destination);
           })
           .catch((reason: unknown) => {
-            if (!disposed)
+            if (visible() && targetKey === latest.current.targetKey)
               latest.current.onError(
-                reason instanceof Error
-                  ? reason.message
-                  : "无法定位拖入文件的目标位置。",
+                reason,
+                "无法定位拖入文件的目标位置，请重新拖入。",
+                "file_drop_position_failed",
               );
           });
       })
@@ -123,7 +126,9 @@ export function useNativeFileDrop(options: NativeDropOptions) {
       .catch((reason: unknown) => {
         if (!disposed)
           latest.current.onError(
-            reason instanceof Error ? reason.message : "无法启用系统文件拖入。",
+            reason,
+            "无法启用系统文件拖入，请使用上传按钮选择文件。",
+            "file_drop_listener_failed",
           );
       });
     return () => {
@@ -133,5 +138,5 @@ export function useNativeFileDrop(options: NativeDropOptions) {
       unlisten?.();
     };
   }, []);
-  return { isOver: isOver && !options.disabled };
+  return { isOver: target !== null && !options.disabled, target: options.disabled ? null : target };
 }

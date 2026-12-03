@@ -1,10 +1,12 @@
+import { ErrorDetails } from "../ui/ErrorDetails";
+import { IconButton } from "../ui/IconButton";
 import { ConnectionAddress } from "./ConnectionAddress";
 import { CONNECTION_TYPE_OPTIONS, connectionTypeForProfile, type ConnectionProfile } from "./connectionTypes";
 import { profileIconName, sftpConnectionIconName } from "./profileIcons";
 import { isJumpServerSource } from "../models/jumpserver";
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type { SshProfile, TerminalSession } from "../models";
-import type { SessionStatus } from "../models/terminal";
+import type { SessionStatus, SshSessionFailure } from "../models/terminal";
 import { Icon } from "../ui/Icon";
 import { SectionHeader } from "../ui/SectionHeader";
 import { paneSessionIds, type PaneLayout } from "../terminal/usePaneLayout";
@@ -24,6 +26,18 @@ export interface SessionNode {
   status: SessionStatus | null;
 }
 
+function SessionFailureNotice({ failure }: { failure: SshSessionFailure }) {
+  return (
+    <div className="session-failure">
+      <Icon name="info" width="14" height="14" />
+      <div>
+        <p>{failure.summary}</p>
+        <ErrorDetails key={failure.code} code={failure.code} />
+      </div>
+    </div>
+  );
+}
+
 const LOCAL_KEY = "local";
 const STATUS_LABELS: Record<SessionStatus, string> = {
   connecting: "正在连接", connected: "已连接", reconnecting: "正在重连",
@@ -36,7 +50,7 @@ function aggregateStatus(sessions: TerminalSession[]): SessionStatus {
   return sessions[0]?.status ?? "disconnected";
 }
 
-function buildNodes(sessions: TerminalSession[], profiles: SshProfile[], sftpTabs: SftpTab[]): SessionNode[] {
+function buildNodes(sessions: TerminalSession[], profilesById: ReadonlyMap<string, SshProfile>, sftpTabs: SftpTab[]): SessionNode[] {
   const byKey = new Map<string, { sessions: TerminalSession[]; sftpTabs: SftpTab[] }>();
   function groupFor(key: string) {
     let group = byKey.get(key);
@@ -65,7 +79,7 @@ function buildNodes(sessions: TerminalSession[], profiles: SshProfile[], sftpTab
         status: aggregateStatus(group.sessions),
       };
     }
-    const profile = profiles.find((p) => p.id === key) ?? null;
+    const profile = profilesById.get(key) ?? null;
     return {
       key,
       kind: "ssh",
@@ -136,7 +150,8 @@ export function SessionTree({
   onDisconnectNode,
   onOpenConnections,
 }: SessionTreeProps) {
-  const nodes = buildNodes(sessions, profiles, sftpTabs);
+  const profilesById = useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles]);
+  const nodes = useMemo(() => buildNodes(sessions, profilesById, sftpTabs), [sessions, profilesById, sftpTabs]);
   const hasSessions = nodes.length > 0 || Boolean(remoteDesktops);
   const [expandedNodes, setExpandedNodes] = useState(new Map<string, boolean>());
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
@@ -186,13 +201,14 @@ export function SessionTree({
       {remoteDesktops}
 
       {nodes.length > 0 ? (
-        <div className="session-tree" role="tree" aria-label="活动会话">
+        <section className="session-tree" aria-label="活动会话">
           <div className="session-tree__section-head"><span className="session-tree__eyebrow">活动会话</span><span className="session-tree__section-count">{nodes.length}</span></div>
           {nodes.map((node) => {
             const hasSftp = node.sftpTabs.length > 0;
             const hasTerminals = node.sessions.length > 0;
             const sshShortcutProfile = hasSftp && !node.sessions.some(isOpenSshTerminal) ? node.profile : null;
-            const collapsed = !(expandedNodes.get(node.key) ?? hasSftp);
+            const hasFailure = node.sessions.some((session) => session.failure);
+            const collapsed = !(expandedNodes.get(node.key) ?? (hasSftp || hasFailure));
             const terminalWindows = node.sessions.filter((session) => {
               const layout = paneLayoutBySession.get(session.id);
               return !layout || layout.tabSessionId === session.id;
@@ -236,57 +252,41 @@ export function SessionTree({
 
                 {collapsed ? null : (
                   <div className="session-node__children">
-                    {hasTerminals || sshShortcutProfile ? <div className="session-node__tools" role="group" aria-label={`${node.title} 的快捷操作`}>
-                      {sshShortcutProfile ? (
-                        <button
-                          className="session-child"
-                          onClick={() => onOpenSshTerminal(sshShortcutProfile)}
-                          type="button"
-                        >
-                          <Icon name="terminalTool" height="15" width="15" />
-                          <span>打开 SSH 终端</span>
-                        </button>
-                      ) : null}
-                      {hasTerminals ? <button
-                        className="session-child"
-                        onClick={() => onNewTerminal(node)}
-                        type="button"
-                      >
-                        <Icon name="plus" height="15" width="15" />
-                        <span>新建终端</span>
-                      </button> : null}
-                      {node.kind === "ssh" && node.profile && (!hasSftp || activeAssetProfileId === node.profile.id) ? (
-                        <button
-                          className="session-child"
-                          onClick={() => onOpenSftp(node.profile!)}
-                          type="button"
-                        >
-                          <Icon name="serverFolder" height="16" width="16" />
-                          <span>{activeAssetProfileId === node.profile.id ? "资产 SFTP" : "SFTP"}</span>
-                        </button>
-                      ) : null}
-                      {hasTerminals && node.kind === "ssh" && node.profile ? (
-                        <button
-                          className="session-child"
-                          onClick={() => onOpenForward(node)}
-                          type="button"
-                        >
-                          <Icon name="forward" height="15" width="15" />
-                          <span>端口转发</span>
-                        </button>
-                      ) : null}
-                      {hasTerminals && (node.kind === "local" || (node.kind === "ssh" && node.profile)) ? (
-                      <button
-                        className="session-child"
-                        onClick={() => onOpenFileList(node)}
-                        type="button"
-                      >
-                        <Icon name="tree" height="15" width="15" />
-                        <span>文件列表</span>
-                      </button>
-                      ) : null}
-
-                    </div> : null}
+                    {hasTerminals || sshShortcutProfile ? (
+                      <div className="session-node__tools" role="group" aria-label={`${node.title} 的快捷操作`}>
+                        {sshShortcutProfile ? (
+                          <IconButton label="打开 SSH 终端" onClick={() => onOpenSshTerminal(sshShortcutProfile)}>
+                            <Icon name="terminalTool" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                        {hasTerminals ? (
+                          <IconButton label="新建终端" onClick={() => onNewTerminal(node)}>
+                            <Icon name="plus" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                        {node.kind === "ssh" && node.profile && (!hasSftp || activeAssetProfileId === node.profile.id) ? (
+                          <IconButton label={activeAssetProfileId === node.profile.id ? "资产 SFTP" : "打开 SFTP"}
+                            onClick={() => onOpenSftp(node.profile!)}>
+                            <Icon name="serverFolder" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                        {hasTerminals && node.kind === "ssh" && node.profile ? (
+                          <IconButton label="端口转发" onClick={() => onOpenForward(node)}>
+                            <Icon name="forward" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                        {hasTerminals && (node.kind === "local" || node.profile) ? (
+                          <IconButton label="文件列表" onClick={() => onOpenFileList(node)}>
+                            <Icon name="tree" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                        {hasTerminals ? (
+                          <IconButton className="session-node__disconnect" label="关闭会话" onClick={() => onDisconnectNode(node)}>
+                            <Icon name="unplug" height="16" width="16" />
+                          </IconButton>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {node.sftpTabs.map((tab) => (
                       <div className={`session-terminal${tab.id === activeSftpId ? " is-active" : ""}`} key={tab.id}>
                         <button
@@ -310,7 +310,7 @@ export function SessionTree({
                         </button>
                       </div>
                     ))}
-                    {hasTerminals ? <div className="session-node__terminal-heading"><span>终端窗口</span><span>{terminalWindows.length}</span></div> : null}
+                    {hasSftp && hasTerminals ? <div className="session-node__terminal-heading">终端窗口</div> : null}
 
                     {terminalWindows.map((session, index) => {
                       const layout = paneLayoutBySession.get(session.id);
@@ -379,6 +379,7 @@ export function SessionTree({
                               <Icon name="close" height="13" width="13" />
                             </button>
                           </div>
+                          {!layout && session.failure ? <SessionFailureNotice failure={session.failure} /> : null}
                           {layout ? (
                             <div className="session-terminal__panes" role="group" aria-label={`${terminalName} 的窗格`}>
                               {paneIds.map((paneId, paneIndex) => {
@@ -388,7 +389,8 @@ export function SessionTree({
                                 const paneName = paneNames[paneId] ?? `Pane ${paneIndex + 1}`;
                                 const isRenamingPane = renamingPaneId === paneId;
                                 return (
-                                  <div className={`session-pane ${paneActive ? "is-active" : ""}`.trim()} key={paneId}>
+                                  <Fragment key={paneId}>
+                                  <div className={`session-pane ${paneActive ? "is-active" : ""}`.trim()}>
                                     {isRenamingPane ? (
                                       <form
                                         className="session-pane__rename-form"
@@ -447,6 +449,8 @@ export function SessionTree({
                                       <Icon name="close" height="12" width="12" />
                                     </button>
                                   </div>
+                                  {pane.failure ? <SessionFailureNotice failure={pane.failure} /> : null}
+                                  </Fragment>
                                 );
                               })}
                             </div>
@@ -455,20 +459,12 @@ export function SessionTree({
                       );
                     })}
 
-                    {hasTerminals ? <button
-                      className="session-child session-child--danger"
-                      onClick={() => onDisconnectNode(node)}
-                      type="button"
-                    >
-                      <Icon name="unplug" height="15" width="15" />
-                      <span>关闭会话</span>
-                    </button> : null}
                   </div>
                 )}
               </div>
             );
           })}
-        </div>
+        </section>
       ) : remoteDesktops ? null : (
         <div className="session-tree session-tree--empty">
           <div className="session-tree__empty-content">

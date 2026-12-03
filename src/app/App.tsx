@@ -124,6 +124,7 @@ import {
 } from "./shortcuts";
 import { useActionShortcuts } from "./useActionShortcuts";
 import { useWorkspace } from "./useWorkspace";
+import { reconcileWorkspaceTabOrder, terminalTabConnection } from "./workspaceTabOrder";
 import { UpdateNotification } from "./UpdateNotification";
 import { useDetachedWorkspaces } from "./useDetachedWorkspaces";
 import { workspaceSessionIds, type DetachedWorkbench } from "../models/workspace";
@@ -475,6 +476,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     focusSftpTab,
     focusTerminal,
     tabOrder,
+    syncTabOrder,
     reorderTab,
   } = useWorkspace(initialState.sftpTabs, initialState.tabOrder);
   const editorHandles = useRef(new Map<string, EditorWorkbenchHandle>());
@@ -827,6 +829,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       return (
         <div aria-hidden={!isActive} className="sftp-tab" hidden={!isActive} key={tab.id}>
           <FileBrowser
+            active={isActive}
             editorOptions={editorSettings.options}
             initialLocalPath={tab.localPath}
             initialRemotePath={tab.remotePath}
@@ -1595,6 +1598,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         icon: session.kind === "ssh"
           ? profileIconName(profiles.find((profile) => profile.id === session.profileId)?.icon)
           : ("terminalTool" as const),
+        ...terminalTabConnection(session, profiles.find((profile) => profile.id === session.profileId)),
         title: terminalTabTitle(session),
         renameValue: terminalName(session),
         active: !isEditorActive && !isBrowserActive && !isSftpActive && (session.id === activeSessionId || session.id === paneTabBySession.get(activeSessionId ?? "")),
@@ -1619,16 +1623,14 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     })),
   ];
 
-  // Apply the user's drag-reordering: explicitly ordered tabs first (in that
-  // order), then any new tabs in their natural order.
-  if (tabOrder.length > 0) {
-    const rank = new Map(tabOrder.map((id, index) => [id, index]));
-    workspaceTabs.sort((a, b) => {
-      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
-      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
-      return ra - rb;
-    });
-  }
+  const visibleTabOrder = reconcileWorkspaceTabOrder(tabOrder, workspaceTabs);
+  const tabRank = new Map(visibleTabOrder.map((id, index) => [id, index]));
+  workspaceTabs.sort((a, b) => tabRank.get(a.id)! - tabRank.get(b.id)!);
+  const visibleTabOrderKey = JSON.stringify(visibleTabOrder);
+  useLayoutEffect(() => {
+    // Do not discard restored terminal IDs before the initial session load.
+    if (isSessionsLoaded) syncTabOrder(visibleTabOrder);
+  }, [visibleTabOrderKey, isSessionsLoaded, syncTabOrder]);
 
   const tabFocusHistory = useRef<string[]>([]);
   const selectedTabId = activeEditorId ?? activeBrowserId ?? activeSftpId ?? workspaceTabs.find((tab) => tab.active)?.id ?? null;
@@ -2555,7 +2557,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         panelHeight={assistantDock.height}
         onPanelHeightChange={assistantDock.setHeight}
         titleBar={zenMode || terminalFullscreenPaneId ? null : (
-          <div className={`titlebar is-glass-chrome${isTauri() && isEditorActive && activeActivity === "sessions" ? " titlebar--editor" : ""}${isMacOS ? " titlebar--mac" : " titlebar--sidebar-aligned"}`}>
+          <div className={`titlebar is-glass-chrome${isTauri() && isEditorActive && activeActivity === "sessions" ? " titlebar--editor" : ""}${isMacOS ? " titlebar--mac" : " titlebar--sidebar-aligned"}`} data-tauri-drag-region>
             {isMacOS ? null : (
               <div className="titlebar__leading" data-tauri-drag-region>
                 <img alt="" className="titlebar__app-icon" data-tauri-drag-region src="/icon.png" />
@@ -2565,17 +2567,19 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
               <div className="titlebar__workspace">
                 <WorkspaceTabStrip
                   tabs={workspaceTabs}
+                  onRegroup={syncTabOrder}
                   onSelect={handleSelectTab}
                   onDuplicate={(tab) => void handleDuplicateTab(tab)}
                   onRename={handleRenameTab}
                   onClose={handleCloseTab}
                   onCloseMany={(tabs) => void handleCloseTabs(tabs)}
                   onDetach={(tab) => void handleDetachTab(tab)}
-                  onReorder={(draggedId, targetId) =>
+                  onReorder={(draggedId, targetId, side) =>
                     reorderTab(
                       draggedId,
                       targetId,
                       workspaceTabs.map((tab) => tab.id),
+                      side,
                     )
                   }
                 />

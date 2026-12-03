@@ -99,8 +99,8 @@ export function testSavedS3Profile(profileId: string) {
   return invokeCommand<void>("test_s3_profile", { profileId });
 }
 
-export function testS3Connection(request: CreateS3ProfileRequest) {
-  return invokeCommand<void>("test_s3_connection", { request });
+export function testS3Connection(request: CreateS3ProfileRequest, profileId?: string) {
+  return invokeCommand<void>("test_s3_connection", { request, profileId });
 }
 
 export function setS3ProfileFavorite(id: string, favorite: boolean) {

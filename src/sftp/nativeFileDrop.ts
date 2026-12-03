@@ -1,4 +1,5 @@
 import type { LocalFileEntry, LocalListing } from "../services/sftpService.ts";
+import { CommandError } from "../services/tauri.ts";
 
 export function nativeDropClientPoint(
   position: { x: number; y: number },
@@ -44,7 +45,7 @@ function normalized(path: string) {
 function location(path: string) {
   const windows = windowsPath(path);
   if (path.includes("\0") || (!windows && !path.startsWith("/")))
-    throw new Error("拖入的本机路径无效。");
+    throw new CommandError("拖入的本机路径无效。", "file_drop_invalid_path");
   const trimmed = windows
     ? path.replace(/[\\/]+$/, "")
     : path.replace(/\/+$/, "");
@@ -53,13 +54,13 @@ function location(path: string) {
     /^[a-z]:$/i.test(trimmed) ||
     (trimmed.startsWith("\\\\") && trimmed.slice(2).split(/[\\/]/).length <= 2)
   )
-    throw new Error("请拖入文件或文件夹，不能上传文件系统根目录。");
+    throw new CommandError("请拖入文件或文件夹，不能上传文件系统根目录。", "file_drop_root");
   const index = windows
     ? Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
     : trimmed.lastIndexOf("/");
   const name = trimmed.slice(index + 1);
   if (!name || name === "." || name === "..")
-    throw new Error("拖入的文件名无效。");
+    throw new CommandError("拖入的文件名无效。", "file_drop_invalid_path");
   const parent =
     index === 0
       ? "/"
@@ -90,7 +91,7 @@ export async function nativeUploadEntries(
         : item.name === name,
     );
     if (!entry)
-      throw new Error(`无法读取拖入的项目「${name}」，文件可能已移动或删除。`);
+      throw new CommandError("无法读取拖入的项目，文件可能已移动或删除。", "file_drop_missing");
     resolved.set(normalized(entry.path), entry);
   }
   const entries = [...resolved.values()].filter(
@@ -105,8 +106,9 @@ export async function nativeUploadEntries(
   const names = new Set<string>();
   for (const entry of entries) {
     if (names.has(entry.name))
-      throw new Error(
-        `拖入的项目中存在同名「${entry.name}」，请分批上传以避免互相覆盖。`,
+      throw new CommandError(
+        "拖入的项目中存在同名文件，请分批上传以避免互相覆盖。",
+        "file_drop_duplicate_name",
       );
     names.add(entry.name);
   }

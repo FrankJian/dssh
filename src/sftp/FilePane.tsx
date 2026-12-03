@@ -38,6 +38,7 @@ export interface FilePaneProps {
   sourceAction?: ReactNode;
   transferLabel?: string;
   transferDisabled?: boolean;
+  downloadAsDisabled?: boolean;
   connectionName?: string;
   connectionAddress?: string;
   scopedRemoteRoot?: boolean;
@@ -336,7 +337,7 @@ export function FilePane(p: FilePaneProps) {
       }>
           {p.sourceAction}
           {p.onOpenEditor ? <IconButton disabled={locked} label="在文本编辑器中打开" onClick={p.onOpenEditor}><Icon name="fileCode" /></IconButton> : null}
-          <IconButton disabled={locked} label={p.scopedRemoteRoot ? "返回授权目录" : "返回主目录"} onClick={p.onHome}>
+          <IconButton disabled={p.disabled || p.isLoading} label={p.scopedRemoteRoot ? "返回授权目录" : "返回主目录"} onClick={p.onHome}>
             <Icon name="house" />
           </IconButton>
           <IconButton
@@ -772,7 +773,7 @@ export function FilePane(p: FilePaneProps) {
           <div className="sftp-dual-browser__actions">
             <button
               type="button"
-              disabled={mutationsLocked || p.transferDisabled}
+              disabled={locked || p.transferDisabled}
               onClick={p.onTransfer}
             >
               <Icon
@@ -786,7 +787,7 @@ export function FilePane(p: FilePaneProps) {
               <button
                 className="sftp-dual-browser__download-as"
                 type="button"
-                disabled={mutationsLocked}
+                disabled={locked || p.downloadAsDisabled}
                 onClick={p.onDownloadAs}
               >
                 下载到…
@@ -865,7 +866,7 @@ export function FilePane(p: FilePaneProps) {
             ) : null}
             <button
               role="menuitem"
-              disabled={mutationsLocked || p.transferDisabled}
+              disabled={locked || p.transferDisabled || !selected.length}
               onClick={() => {
                 closeMenu();
                 p.onTransfer();
@@ -878,7 +879,7 @@ export function FilePane(p: FilePaneProps) {
             {p.onDownloadAs ? (
               <button
                 role="menuitem"
-                disabled={mutationsLocked || !selected.length}
+                disabled={locked || p.downloadAsDisabled || !selected.length}
                 onClick={() => {
                   closeMenu();
                   p.onDownloadAs?.();

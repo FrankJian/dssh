@@ -44,6 +44,7 @@ import type { ThemeMode } from "../theme/useTheme";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { SelectMenu } from "../ui/SelectMenu";
+import { ErrorDetails } from "../ui/ErrorDetails";
 import type { NavigationIconId } from "../app/ActivityBar";
 import {
   FONT_FAMILY_OPTIONS,
@@ -278,6 +279,8 @@ export function SettingsDialog({
   const [configMessage, setConfigMessage] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [isPickingBackground, setIsPickingBackground] = useState(false);
+  const [backgroundError, setBackgroundError] = useState(false);
   const [passwordMode, setPasswordMode] = useState<"export" | "import" | null>(null);
   const [pendingImportText, setPendingImportText] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -342,14 +345,20 @@ export function SettingsDialog({
   }, [category, loadYaml]);
 
   async function pickBackgroundImage() {
-    const selected = await open({
-      directory: false,
-      filters: [{ extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"], name: "图片" }],
-      multiple: false,
-      title: "选择终端背景图片",
-    });
-    if (typeof selected === "string") {
-      onTerminalBgImageChange(selected);
+    setBackgroundError(false);
+    setIsPickingBackground(true);
+    try {
+      const selected = await open({
+        directory: false,
+        filters: [{ extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"], name: "图片" }],
+        multiple: false,
+        title: "选择终端背景图片",
+      });
+      if (typeof selected === "string") onTerminalBgImageChange(selected);
+    } catch {
+      setBackgroundError(true);
+    } finally {
+      setIsPickingBackground(false);
     }
   }
 
@@ -765,10 +774,14 @@ export function SettingsDialog({
                       </label>
                     </div>
                     <div className="settings-bg__row">
-                      <Button onClick={() => void pickBackgroundImage()}>选择背景图</Button>
+                      <Button disabled={isPickingBackground} onClick={() => void pickBackgroundImage()}>选择背景图</Button>
                       <span className="settings-bg__path" title={terminalBgImage}>{terminalBgImage.split(/[\\/]/).pop() || "未设置图片"}</span>
                       <Button disabled={!terminalBgImage} onClick={() => onTerminalBgImageChange("")} variant="ghost">清除</Button>
                     </div>
+                    {backgroundError ? <div className="settings-config__error" role="alert">
+                      无法打开图片选择窗口，请重试。
+                      <ErrorDetails code="background_picker_failed" />
+                    </div> : null}
                     <label className="terminal-settings__toggle-row" title="背景图仅以磨砂形式显示；关闭此项或系统不支持时会隐藏图片。">
                       <span><strong>背景图磨砂</strong></span>
                       <SettingsSwitch aria-label="背景图磨砂" checked={terminalBgGlassEnabled} onChange={(event) => onTerminalBgGlassEnabledChange(event.currentTarget.checked)} />

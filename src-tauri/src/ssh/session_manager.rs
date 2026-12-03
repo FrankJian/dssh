@@ -36,9 +36,10 @@ use crate::{
     models::{
         ssh_profile::{AuthMethod, SshProfile, SshProxy},
         terminal::{
-            SessionStatus, TerminalOutputSubscription, TerminalSession, TerminalSessionKind,
-            TerminalSize, TerminalStatusEvent, TerminalStreamEvent, TerminalTransferConflictEvent,
-            TerminalTransferPromptEvent, TerminalTransferStatusEvent,
+            SessionStatus, SshSessionFailure, SshSessionFailureCode, TerminalOutputSubscription,
+            TerminalSession, TerminalSessionKind, TerminalSize, TerminalStatusEvent,
+            TerminalStreamEvent, TerminalTransferConflictEvent, TerminalTransferPromptEvent,
+            TerminalTransferStatusEvent,
         },
     },
     ssh::auth_prompts::{SshAuthPrompt, SshAuthPromptManager},
@@ -69,6 +70,7 @@ const LOCAL_INITIAL_RESIZE_POLL: Duration = Duration::from_millis(2);
 const INITIAL_PTY_FIT_TIMEOUT: Duration = Duration::from_millis(750);
 const ZMODEM_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 const ZMODEM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const ZMODEM_DOWNLOAD_HANDSHAKE_RETRY: Duration = Duration::from_secs(3);
 const ZMODEM_SHELL_RETURN_TIMEOUT: Duration = Duration::from_secs(5);
 const ZMODEM_SHELL_SETTLE: Duration = Duration::from_millis(300);
 const MAX_POST_TRANSFER_INPUT_BYTES: usize = 64 * 1024;
@@ -111,6 +113,7 @@ struct SessionHandle {
     output_delivery: Arc<Mutex<OutputDelivery>>,
     input_revision: u64,
     status: SessionStatus,
+    failure: Option<SshSessionFailure>,
     background: Option<BackgroundOwner>,
 }
 
@@ -209,6 +212,7 @@ impl SessionHandle {
             profile_id: self.profile_id.clone(),
             title: self.title.clone(),
             status: self.status.clone(),
+            failure: self.failure.clone(),
         }
     }
 
@@ -606,6 +610,7 @@ impl SessionManager {
                 output_delivery: Arc::default(),
                 input_revision: 0,
                 status: status.clone(),
+                failure: None,
                 background,
             },
         )?;
@@ -658,11 +663,15 @@ impl SessionManager {
             .await;
 
             if let Err(error) = result {
-                emit_status(
+                let failure = ssh_session_failure(&error);
+                publish_status(
                     &app_handle,
-                    &task_session_id,
-                    SessionStatus::Failed,
-                    Some(error.message),
+                    TerminalStatusEvent {
+                        session_id: task_session_id.clone(),
+                        status: SessionStatus::Failed,
+                        message: Some(failure.summary.clone()),
+                        failure: Some(failure),
+                    },
                 );
             }
 
@@ -675,6 +684,7 @@ impl SessionManager {
             profile_id,
             title,
             status,
+            failure: None,
         })
     }
 
@@ -718,6 +728,7 @@ impl SessionManager {
                 output_delivery: Arc::default(),
                 input_revision: 0,
                 status: status.clone(),
+                failure: None,
                 background: None,
             },
         )?;
@@ -755,6 +766,7 @@ impl SessionManager {
             profile_id: "local".to_string(),
             title,
             status,
+            failure: None,
         })
     }
 
@@ -1064,6 +1076,7 @@ impl SessionManager {
             return false;
         };
         session.status = event.status.clone();
+        session.failure.clone_from(&event.failure);
         session.output_changed.notify_waiters();
         if !session.hidden()
             && let Ok(mut delivery) = session.output_delivery.lock()
@@ -1439,6 +1452,8 @@ struct ActiveZmodemDownload {
     completed_bytes: u64,
     last_activity: Instant,
     selection_deadline: Instant,
+    handshake_retry_at: Option<Instant>,
+    timeout_message: Option<&'static str>,
     cancel_requested: bool,
     last_progress_event: Instant,
 }
@@ -1461,6 +1476,8 @@ impl ActiveZmodemDownload {
             completed_bytes: 0,
             last_activity: now,
             selection_deadline: now + ZMODEM_PROMPT_TIMEOUT,
+            handshake_retry_at: None,
+            timeout_message: None,
             cancel_requested: false,
             last_progress_event: now,
         }
@@ -1861,7 +1878,11 @@ async fn connect_and_run(
                             .selection_deadline
                             .saturating_duration_since(Instant::now())
                     } else {
-                        ZMODEM_IDLE_TIMEOUT.saturating_sub(active.last_activity.elapsed())
+                        let idle_wait =
+                            ZMODEM_IDLE_TIMEOUT.saturating_sub(active.last_activity.elapsed());
+                        active.handshake_retry_at.map_or(idle_wait, |retry_at| {
+                            idle_wait.min(retry_at.saturating_duration_since(Instant::now()))
+                        })
                     }
                 })
             })
@@ -1976,6 +1997,8 @@ async fn connect_and_run(
                                     active.destination_dir = Some(destination_dir);
                                     active.awaiting_selection = false;
                                     active.last_activity = Instant::now();
+                                    active.handshake_retry_at =
+                                        Some(active.last_activity + ZMODEM_DOWNLOAD_HANDSHAKE_RETRY);
                                     finish_filter.begin_transfer();
                                     emit_zmodem_download_status(
                                         app_handle, session_id, detection_id, "transferring", None,
@@ -2429,33 +2452,37 @@ async fn connect_and_run(
                         }
                         continue;
                     }
+                    if let Some(retry_at) = active.handshake_retry_at.take()
+                        && Instant::now() >= retry_at
+                        && let Some(receiver) = active.receiver.as_mut()
+                        && receiver.timeout().is_ok()
+                    {
+                        // The engine only re-sends ZRINIT while waiting for a header.
+                        continue;
+                    }
                     let detection_id = active.detection_id.clone();
-                    let message = if active.awaiting_selection {
-                        "保存位置选择超时，已取消本次请求。"
-                    } else {
-                        active.cancel_requested = true;
-                        active.pending_conflict = None;
-                        if let Some(receiver) = active.receiver.as_mut() {
-                            let _ = receiver.abort();
-                        }
-                        "传输无响应，已取消本次下载。"
-                    };
                     if active.awaiting_selection {
                         if abort_unconfirmed_zmodem(&writer).await.is_err() {
                             break ConnOutcome::Dropped;
                         }
                         emit_zmodem_download_status(
                             app_handle, session_id, detection_id, "cancelled", None, None,
-                            None, 0, None, Some(message.to_string()),
+                            None, 0, None, Some("保存位置选择超时，已取消本次请求。".to_string()),
                         );
                         download = None;
                         input_gate = Some(ZmodemInputGate::new(ZmodemFinishKind::Upload));
                         probe.suppress_until_cancel();
                         download_probe.suppress_until_cancel();
                     } else {
-                        // The next loop iteration sends the protocol cancel
-                        // sequence and receives the sender's Aborted event.
-                        active.last_activity = Instant::now();
+                        active.cancel_requested = true;
+                        active.timeout_message = Some(if active.file_count == 0 {
+                            "等待远端发送文件信息超时，下载未开始。"
+                        } else {
+                            "远端文件传输无响应，下载已停止。"
+                        });
+                        if let Some(receiver) = active.receiver.as_mut() {
+                            let _ = receiver.abort();
+                        }
                     }
                 } else if let Some(gate) = input_gate.as_mut()
                     && !gate.ready()
@@ -3060,6 +3087,7 @@ async fn pump_zmodem_download(
                 }
             }
             ZmodemDownloadAction::FileStarted { name, size } => {
+                transfer.handshake_retry_at = None;
                 let name = zmodem_download_file_name(&name)?;
                 let size = u64::from(size.ok_or_else(|| {
                     AppError::new(
@@ -3219,12 +3247,21 @@ async fn pump_zmodem_download(
                 return Ok(TransferPump::Completed);
             }
             ZmodemDownloadAction::Aborted => {
+                let (state, message) = if let Some(message) = transfer.timeout_message {
+                    ("failed", message)
+                } else if transfer.cancel_requested {
+                    ("cancelled", "已取消下载。本地可能保留部分文件。")
+                } else if transfer.file_count == 0 {
+                    ("cancelled", "远端在发送文件信息前取消了下载。")
+                } else {
+                    ("cancelled", "远端中止了下载。本地可能保留部分文件。")
+                };
                 transfer.cancel_requested = true;
                 emit_zmodem_download_status(
                     app_handle,
                     session_id,
                     transfer.detection_id.clone(),
-                    "cancelled",
+                    state,
                     transfer.current.as_ref().map(|file| file.name.clone()),
                     transfer
                         .current
@@ -3234,8 +3271,8 @@ async fn pump_zmodem_download(
                     transfer.completed_bytes.saturating_add(
                         transfer.current.as_ref().map_or(0, |file| file.transferred),
                     ),
-                    Some(transfer.total),
-                    Some("文件下载已取消；本地可能保留部分文件。".to_string()),
+                    (transfer.file_count > 0).then_some(transfer.total),
+                    Some(message.to_string()),
                 );
                 return Ok(TransferPump::Completed);
             }
@@ -3247,7 +3284,14 @@ async fn pump_zmodem_download(
                         .expect("receiver exists while downloading")
                         .submit_wire(transfer.buffered_wire.as_slice())
                         .map_err(|error| {
-                            AppError::new("zmodem_protocol_error", error.to_string())
+                            if matches!(error, zmodem2::Error::MalformedFileSize) {
+                                AppError::new(
+                                    "zmodem_file_size_unsupported",
+                                    "远端文件大小无效或超出 ZMODEM 的 4 GiB 范围，请使用 SFTP。",
+                                )
+                            } else {
+                                AppError::new("zmodem_protocol_error", error.to_string())
+                            }
                         })?;
                     if consumed > 0 {
                         transfer.buffered_wire.consume(consumed);
@@ -4082,11 +4126,49 @@ fn emit_status(
     status: SessionStatus,
     message: Option<String>,
 ) {
-    let event = TerminalStatusEvent {
-        session_id: session_id.to_string(),
-        status,
-        message,
+    publish_status(
+        app_handle,
+        TerminalStatusEvent {
+            session_id: session_id.to_string(),
+            status,
+            message,
+            failure: None,
+        },
+    );
+}
+
+fn ssh_session_failure(error: &AppError) -> SshSessionFailure {
+    use SshSessionFailureCode::*;
+    let message = error.message.to_ascii_lowercase();
+    let (code, summary) = match error.code.as_str() {
+        "auth_error" => (
+            Authentication,
+            "SSH 认证失败，请检查用户名、凭据和服务器允许的认证方式。",
+        ),
+        "proxy_error" => (Proxy, "无法通过代理连接 SSH，请检查代理地址、端口及认证。"),
+        _ if message.contains("connection refused") => (
+            ConnectionRefused,
+            "SSH 端口拒绝连接，请确认端口和服务器的 SSH 服务。",
+        ),
+        _ if message.contains("timed out") || message.contains("timeout") => {
+            (Timeout, "SSH 连接超时，请检查网络、VPN 和服务器防火墙。")
+        }
+        _ if message.contains("unknown server key") || message.contains("host key changed") => {
+            (HostIdentity, "服务器身份未通过验证，请核对主机密钥提示。")
+        }
+        _ if error.message.contains("(os error 65)") && cfg!(target_os = "macos") => (
+            Session,
+            "无法到达 SSH 主机，请检查网络、VPN 和 Duo SSH 的本地网络权限。",
+        ),
+        _ => (Session, "无法建立 SSH 会话，请检查连接地址和网络后重试。"),
     };
+    SshSessionFailure {
+        code,
+        summary: summary.into(),
+    }
+}
+
+fn publish_status(app_handle: &AppHandle, event: TerminalStatusEvent) {
     if app_handle
         .try_state::<crate::app::AppState>()
         .is_some_and(|state| state.sessions.update_status(&event))
@@ -4110,10 +4192,7 @@ struct LocalShell {
 
 fn default_shell() -> LocalShell {
     if cfg!(windows) {
-        LocalShell {
-            program: env::var("DSHELL").unwrap_or_else(|_| "powershell.exe".to_string()),
-            args: vec!["-NoLogo".to_string()],
-        }
+        windows_shell(env::var("DSHELL").ok(), env::var("COMSPEC").ok())
     } else {
         let program = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         LocalShell {
@@ -4121,6 +4200,26 @@ fn default_shell() -> LocalShell {
             program,
         }
     }
+}
+
+/// CMD uses the same .cmd tool entry points as an external Command Prompt,
+/// without changing PowerShell's script execution policy. Explicit overrides
+/// remain single executable paths; spawning errors are handled by the caller.
+fn windows_shell(dshell: Option<String>, comspec: Option<String>) -> LocalShell {
+    let program = dshell
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| comspec.filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "cmd.exe".to_string());
+    // Recognize Windows paths on Unix too, so the selection can be tested on
+    // every development platform without mutating process-wide environment.
+    let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+    let args = match name.to_ascii_lowercase().as_str() {
+        "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe" => {
+            vec!["-NoLogo".to_string()]
+        }
+        _ => Vec::new(),
+    };
+    LocalShell { program, args }
 }
 
 /// GUI applications on macOS and Linux generally start with a minimal PATH.
@@ -4388,6 +4487,43 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn ssh_session_diagnostic_does_not_serialize_raw_error() {
+        for (source_code, expected) in [
+            ("auth_error", "ssh_authentication"),
+            ("proxy_error", "ssh_proxy"),
+            ("ssh_error", "ssh_session"),
+        ] {
+            let error =
+                crate::error::AppError::new(source_code, "fixture raw credential and host output");
+            let payload = serde_json::to_value(super::ssh_session_failure(&error)).unwrap();
+            assert_eq!(payload["code"], expected);
+            assert!(!payload.to_string().contains("fixture raw"));
+        }
+    }
+
+    #[test]
+    fn retained_ssh_failure_is_included_in_the_subscription_snapshot() {
+        let (mut handle, _rx, _closed) = interactive_test_session();
+        handle.failure = Some(super::ssh_session_failure(&crate::error::AppError::new(
+            "auth_error",
+            "fixture credential",
+        )));
+        handle.status = crate::models::terminal::SessionStatus::Failed;
+        let snapshot = handle
+            .subscribe_output(
+                "failed-pty",
+                "main",
+                "subscription",
+                tauri::ipc::Channel::new(|_| Ok(())),
+                None,
+            )
+            .unwrap();
+        let session = serde_json::to_value(snapshot.session).unwrap();
+        assert_eq!(session["failure"]["code"], "ssh_authentication");
+        assert!(!session.to_string().contains("fixture credential"));
+    }
+
     use super::{
         ConnOutcome, OUTPUT_FLUSH_BYTES, OUTPUT_FLUSH_INTERVAL, PendingOutput, RemoteForwardTarget,
         SessionCommand, SessionHandle, TerminalInputSnapshot, ZmodemDownloadFile, ZmodemFinishKind,
@@ -4476,6 +4612,7 @@ mod tests {
                 output_delivery: Arc::new(Mutex::new(initial_delivery)),
                 input_revision: 0,
                 status: crate::models::terminal::SessionStatus::Connected,
+                failure: None,
                 background: None,
             },
             rx,
@@ -4597,6 +4734,7 @@ mod tests {
                 session_id: "pty".into(),
                 status: SessionStatus::Disconnected,
                 message: None,
+                failure: None,
             });
         let received = events.lock().unwrap();
         assert_eq!(received.len(), 2);
@@ -5190,6 +5328,48 @@ mod tests {
             assert_eq!(visible.text, key.as_bytes());
             assert!(visible.detection.is_none());
             assert!(download_output.detection.is_none());
+        }
+    }
+
+    #[test]
+    fn windows_local_shell_defaults_to_cmd_and_honors_comspec() {
+        for (dshell, comspec, expected) in [
+            (None, None, "cmd.exe"),
+            (Some(" \t"), Some("\n"), "cmd.exe"),
+            (
+                None,
+                Some(r"C:\Windows\System32\cmd.exe"),
+                r"C:\Windows\System32\cmd.exe",
+            ),
+            (Some(""), Some("custom-cmd.exe"), "custom-cmd.exe"),
+        ] {
+            let shell = super::windows_shell(dshell.map(str::to_owned), comspec.map(str::to_owned));
+            assert_eq!(shell.program, expected);
+            assert!(shell.args.is_empty());
+        }
+    }
+
+    #[test]
+    fn windows_local_shell_preserves_explicit_program_and_uses_matching_args() {
+        for (program, expected_args) in [
+            ("powershell.exe", vec!["-NoLogo"]),
+            ("PoWeRsHeLl", vec!["-NoLogo"]),
+            (
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE",
+                vec!["-NoLogo"],
+            ),
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", vec!["-NoLogo"]),
+            ("C:/Program Files/PowerShell/7/PWSH", vec!["-NoLogo"]),
+            ("cmd", vec![]),
+            (r"C:\Windows\System32\CMD.EXE", vec![]),
+            ("C:/Windows/System32/cmd.exe", vec![]),
+            (r"C:\Program Files\Git\bin\bash.exe", vec![]),
+            (r"Z:\missing shell.exe", vec![]),
+            ("mypwsh.exe", vec![]),
+        ] {
+            let shell = super::windows_shell(Some(program.to_owned()), Some("cmd.exe".to_owned()));
+            assert_eq!(shell.program, program);
+            assert_eq!(shell.args, expected_args, "arguments for {program}");
         }
     }
 

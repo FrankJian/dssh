@@ -2,13 +2,18 @@ import { FileTransferProgress } from "./FileTransferProgress";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useMemo,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createPortal } from "react-dom";
+import { ErrorDetails } from "../ui/ErrorDetails";
+import { fileFailure, isFileCancellation, type FileFailure } from "./fileFailure";
+import { validFileName as validDirectoryName } from "./fileNames";
 import {
   createSftpOperationId,
   onSftpTransferProgress,
@@ -78,6 +83,7 @@ interface FileBrowserProps {
   /** Suppress the native WebView menu when no SFTP context actions exist. */
   disableContextMenu?: boolean;
   profileId: string | null;
+  active?: boolean;
   singleRemote?: boolean;
   remoteName?: string;
   remoteEndpoint?: string;
@@ -97,6 +103,14 @@ interface FileBrowserProps {
 }
 
 type TransferDirection = "download" | "upload" | "copy";
+const RECENT_DOWNLOAD_LIMIT = 50;
+
+interface QueuedDownload {
+  id: string;
+  profileId: string;
+  entries: PaneEntry[];
+  destination: string;
+}
 
 interface TransferState {
   direction: TransferDirection;
@@ -125,9 +139,6 @@ interface PaneEntry {
   modified: number | null;
 }
 
-function validDirectoryName(name: string): boolean {
-  return Boolean(name && ![".", ".."].includes(name) && !/[\\/\0]/.test(name));
-}
 
 function selectionAfterClick(
   entries: PaneEntry[],
@@ -185,6 +196,7 @@ export function FileBrowser({
   onTabPathsChange,
   profileId,
   singleRemote = false,
+  active = true,
   remoteName,
   remoteEndpoint,
   tabId,
@@ -210,7 +222,13 @@ export function FileBrowser({
   } | null>(null);
   const [actionName, setActionName] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionErrorMessage] = useState<string | null>(null);
+  const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
+  const setActionError = useCallback((message: string | null) => { setActionErrorMessage(message); setActionErrorCode(null); }, []);
+  const reportActionError = useCallback((reason: unknown, summary: string, code: string) => {
+    const failure = fileFailure(reason, summary, code);
+    setActionErrorMessage(failure.summary); setActionErrorCode(failure.code);
+  }, []);
   const [editors, setEditors] = useState<
     Record<BrowserSide, { paths: string[]; active: string | null }>
   >({
@@ -227,13 +245,17 @@ export function FileBrowser({
   } | null>(null);
   const [queue, setQueue] = useState<
     {
+      batchId: string;
       path: string;
       name: string;
       status: "waiting" | "running" | "done" | "failed" | "cancelled";
       error?: string;
+      localPath?: string;
     }[]
   >([]);
   const [queueExpanded, setQueueExpanded] = useState(false);
+  const [pendingDownloads, setPendingDownloads] = useState<QueuedDownload[]>([]);
+  const [choosingDownloadDirectory, setChoosingDownloadDirectory] = useState(false);
   const initialPathsRef = useRef({
     remote: initialRemotePath,
   });
@@ -271,12 +293,26 @@ export function FileBrowser({
   const [localAnchor, setLocalAnchor] = useState<string | null>(null);
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [loadingLocal, setLoadingLocal] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const directoryErrorSide = useRef<BrowserSide | null>(null);
+  const setError = useCallback((message: string | null) => { directoryErrorSide.current = null; setErrorMessage(message); setErrorCode(null); }, []);
+  const clearDirectoryError = useCallback((side: BrowserSide) => { if (directoryErrorSide.current === side) setError(null); }, [setError]);
+  const showFileFailure = useCallback((failure: FileFailure, side: BrowserSide | null = null) => {
+    directoryErrorSide.current = side;
+    setErrorMessage(failure.summary); setErrorCode(failure.code);
+  }, []);
+  const reportDirectoryError = useCallback((reason: unknown, summary: string, code: string, side: BrowserSide) => {
+    showFileFailure(fileFailure(reason, summary, code), side);
+  }, [showFileFailure]);
+  const reportFileError = useCallback((reason: unknown, summary: string, code: string) => {
+    showFileFailure(fileFailure(reason, summary, code));
+  }, [showFileFailure]);
   const [transfer, setTransfer] = useState<TransferState | null>(null);
   const [transferSummary, setTransferSummary] =
     useState<TransferSummary | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
-  const [isPreparingTransfer, setIsPreparingTransfer] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
   const operationIdRef = useRef<string | null>(null);
   const cancelRequestedRef = useRef(false);
   const fileProgressRef = useRef({
@@ -317,7 +353,7 @@ export function FileBrowser({
       const request = ++requests.current.remote;
       const inputAtRequest = inputsRef.current.remote;
       setLoadingRemote(true);
-      setError(null);
+      clearDirectoryError("remote");
       try {
         const listing = await sftpList(profileId, path);
         if (request !== requests.current.remote) return;
@@ -346,15 +382,13 @@ export function FileBrowser({
               currentPaths.current.remote,
             ),
           );
-          setError(
-            reason instanceof Error ? reason.message : "读取服务器目录失败。",
-          );
+          reportDirectoryError(reason, "读取服务器目录失败，请检查路径、权限和连接后重试。", "file_directory_read_failed", "remote");
         }
       } finally {
         if (request === requests.current.remote) setLoadingRemote(false);
       }
     },
-    [onTabPathsChange, profileId, tabId],
+    [clearDirectoryError, onTabPathsChange, profileId, reportDirectoryError, tabId],
   );
 
   const loadLocal = useCallback(
@@ -362,7 +396,7 @@ export function FileBrowser({
       const request = ++requests.current.local;
       const inputAtRequest = inputsRef.current.local;
       setLoadingLocal(true);
-      setError(null);
+      clearDirectoryError("local");
       try {
         const listing = rightRemote && profileId
           ? await sftpList(profileId, path)
@@ -394,15 +428,13 @@ export function FileBrowser({
               currentPaths.current.local,
             ),
           );
-          setError(
-            reason instanceof Error ? reason.message : "读取右侧目录失败。",
-          );
+          reportDirectoryError(reason, "读取右侧目录失败，请检查路径和访问权限后重试。", "file_directory_read_failed", "local");
         }
       } finally {
         if (request === requests.current.local) setLoadingLocal(false);
       }
     },
-    [onTabPathsChange, profileId, rightFileSystem, rightRemote, tabId],
+    [clearDirectoryError, onTabPathsChange, profileId, reportDirectoryError, rightFileSystem, rightRemote, tabId],
   );
 
   useEffect(() => {
@@ -419,17 +451,21 @@ export function FileBrowser({
         if (!cancelled) void loadRemote(path);
       })
       .catch((reason: unknown) => {
-        if (!cancelled)
-          setError(
+        if (!cancelled) {
+          setLoadingRemote(false);
+          reportDirectoryError(reason,
             singleRemote
-              ? `无法打开 JumpServer 资产的 SFTP，请确认资产和账号已授权原生 SFTP。${reason instanceof Error ? ` ${reason.message}` : ""}`
-              : reason instanceof Error ? reason.message : "连接服务器文件系统失败。",
+              ? "无法打开 JumpServer 资产的 SFTP，请确认资产和账号已授权原生 SFTP。"
+              : "连接服务器文件系统失败，请检查连接后重试。",
+            "file_home_read_failed",
+            "remote",
           );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [loadRemote, profileId, singleRemote]);
+  }, [loadRemote, profileId, reportDirectoryError, singleRemote]);
 
   useEffect(() => {
     let cancelled = false;
@@ -446,15 +482,13 @@ export function FileBrowser({
       .catch((reason: unknown) => {
         if (!cancelled) {
           setLoadingLocal(false);
-          setError(
-            reason instanceof Error ? reason.message : "读取右侧主目录失败。",
-          );
+          reportDirectoryError(reason, "读取右侧主目录失败，请检查连接或本机权限后重试。", "file_home_read_failed", "local");
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [loadLocal, profileId, rightFileSystem, rightRemote]);
+  }, [loadLocal, profileId, reportDirectoryError, rightFileSystem, rightRemote]);
 
   useEffect(() => {
     const unlisten = onSftpTransferProgress((progress) => {
@@ -699,7 +733,7 @@ export function FileBrowser({
       }
       setAction(null);
     } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : "操作失败。");
+      reportActionError(reason, "文件操作失败，请检查名称、访问权限和连接后重试。", "file_action_failed");
     } finally {
       await (side === "remote"
         ? loadRemote(currentPath)
@@ -828,9 +862,7 @@ export function FileBrowser({
       setCreateDirectorySide(null);
       setDirectoryName("");
     } catch (reason) {
-      setActionError(
-        reason instanceof Error ? reason.message : "创建目录失败。",
-      );
+      reportActionError(reason, "创建目录失败，请检查名称、访问权限和可用空间后重试。", "file_create_directory_failed");
     } finally {
       setIsCreatingDirectory(false);
     }
@@ -840,7 +872,7 @@ export function FileBrowser({
     direction: TransferDirection,
     entries: PaneEntry[],
     countEntryFiles: (entries: PaneEntry[]) => Promise<number[]>,
-    transferOne: (entry: PaneEntry, operationId: string) => Promise<void>,
+    transferOne: (entry: PaneEntry, operationId: string) => Promise<string | void>,
     refresh: () => Promise<void>,
   ) {
     fileProgressRef.current = {
@@ -848,20 +880,23 @@ export function FileBrowser({
       completedPaths: new Set(),
     };
     setIsTransferring(true);
-    setQueue(
-      entries.map((entry) => ({
+    const batchId = createSftpOperationId(direction);
+    setQueue((current) => [
+      ...entries.map((entry) => ({
+        batchId,
         path: entry.path,
         name: entry.name,
-        status: "waiting",
+        status: "waiting" as const,
       })),
-    );
+      ...current.filter((item) => item.status === "done" && item.localPath).slice(0, RECENT_DOWNLOAD_LIMIT),
+    ]);
     setQueueExpanded(true);
     cancelRequestedRef.current = false;
     setError(null);
     setTransferSummary(null);
     let completed = 0;
     let failed = 0;
-    let firstError: string | null = null;
+    let firstError: FileFailure | null = null;
     let totalFiles: number | null = null;
     try {
       setTransfer({
@@ -878,7 +913,7 @@ export function FileBrowser({
         if (cancelRequestedRef.current) break;
         setQueue((current) =>
           current.map((item) =>
-            item.path === entry.path ? { ...item, status: "running" } : item,
+            item.batchId === batchId && item.path === entry.path ? { ...item, status: "running" } : item,
           ),
         );
         const operationId = createSftpOperationId(direction);
@@ -892,7 +927,7 @@ export function FileBrowser({
           totalFiles,
         });
         try {
-          await transferOne(entry, operationId);
+          const localPath = await transferOne(entry, operationId);
           const completedFiles = completeOperationFiles(
             operationId,
             fileCounts[index],
@@ -903,37 +938,37 @@ export function FileBrowser({
           completed += 1;
           setQueue((current) =>
             current.map((item) =>
-              item.path === entry.path ? { ...item, status: "done" } : item,
+              item.batchId === batchId && item.path === entry.path
+                ? { ...item, status: "done", localPath: localPath ?? undefined }
+                : item,
             ),
           );
         } catch (reason) {
           operationIdRef.current = null;
           if (direction === "copy") fileProgressRef.current.completedByOperation.delete(operationId);
-          const message =
-            reason instanceof Error ? reason.message : "传输失败。";
+          const failure = fileFailure(reason, "传输失败，请检查源文件、目标权限和连接后重试。", "file_transfer_failed");
           if (cancelRequestedRef.current) {
-            if (direction === "copy" && message !== "传输已取消。") firstError = message;
+            if (direction === "copy" && !isFileCancellation(reason)) firstError = failure;
             break;
           }
           failed += 1;
-          firstError ??= message;
+          firstError ??= failure;
           setQueue((current) =>
             current.map((item) =>
-              item.path === entry.path
-                ? { ...item, status: "failed", error: message }
+              item.batchId === batchId && item.path === entry.path
+                ? { ...item, status: "failed", error: failure.summary }
                 : item,
             ),
           );
         }
       }
       await refresh();
-      if (firstError) setError(firstError);
+      if (firstError) showFileFailure(firstError);
     } catch (reason) {
       if (!cancelRequestedRef.current) {
-        firstError ??=
-          reason instanceof Error ? reason.message : "准备传输失败。";
+        firstError ??= fileFailure(reason, "准备传输失败，请检查所选文件和目录权限后重试。", "file_transfer_prepare_failed");
         failed = entries.length - completed;
-        setError(firstError);
+        showFileFailure(firstError);
       }
     } finally {
       setQueue((current) =>
@@ -942,7 +977,7 @@ export function FileBrowser({
             ? {
                 ...item,
                 status: cancelRequestedRef.current ? "cancelled" : "failed",
-                error: firstError ?? undefined,
+                error: firstError?.summary,
               }
             : item,
         ),
@@ -950,7 +985,7 @@ export function FileBrowser({
       operationIdRef.current = null;
       setTransfer(null);
       setTransferSummary({
-        cancelled: cancelRequestedRef.current,
+        cancelled: cancelRequestedRef.current && completed < entries.length,
         completed,
         failed,
         total: entries.length,
@@ -966,7 +1001,7 @@ export function FileBrowser({
     const operationId = operationIdRef.current;
     if (operationId) {
       void sftpCancelOperation(operationId).catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : "取消传输失败。");
+        if (operationId === operationIdRef.current) reportFileError(reason, "取消请求未完成，请查看传输列表中的当前状态。", "file_transfer_cancel_failed");
       });
     }
   }
@@ -975,17 +1010,16 @@ export function FileBrowser({
   async function transferEntries(
     direction: "upload" | "download",
     source: PaneEntry[] | (() => Promise<PaneEntry[]>),
-    chooseDirectory = false,
-    external = false,
+    { external = false, queuedDownload }: { external?: boolean; queuedDownload?: QueuedDownload } = {},
   ) {
-    const remoteCopy = rightRemote && !external && !chooseDirectory;
+    const remoteCopy = rightRemote && !external && !queuedDownload;
     const sourceRemote = direction === "download" || remoteCopy;
     const destinationRemote = direction === "upload" || remoteCopy;
     if (
       !profileId ||
       (Array.isArray(source) && !source.length) ||
-      (!chooseDirectory && (!remotePath || loadingRemote)) ||
-      ((remoteCopy || (direction === "download" && !chooseDirectory)) &&
+      (!queuedDownload && (!remotePath || loadingRemote)) ||
+      (!queuedDownload && (remoteCopy || direction === "download") &&
         (!localPath || loadingLocal)) ||
       isTransferring ||
       actionBusy ||
@@ -993,10 +1027,10 @@ export function FileBrowser({
     )
       return;
     transferLock.current = true;
-    setIsPreparingTransfer(true);
+    setTransferBusy(true);
     const directoryVersions = { ...requests.current };
     const remoteDestination = remotePath;
-    let localDestination = localPath;
+    const localDestination = queuedDownload?.destination ?? localPath;
     try {
       const entries = topLevelSelection(
         typeof source === "function" ? await source() : source,
@@ -1015,17 +1049,6 @@ export function FileBrowser({
           );
         names.add(key);
       }
-      if (direction === "download" && chooseDirectory) {
-        const picked = await open({
-          defaultPath: rightDirectories.current.local,
-          directory: true,
-          multiple: false,
-          title: "选择下载目录",
-        });
-        const destination = Array.isArray(picked) ? picked[0] : picked;
-        if (!destination) return;
-        localDestination = destination;
-      }
       // Re-read the destination before checking collisions, including folders
       // created outside this window since its last refresh.
       const destinationPath = direction === "upload" ? remoteDestination : localDestination;
@@ -1042,7 +1065,6 @@ export function FileBrowser({
         !remoteCopy,
       );
       if (!approved.length) return;
-      setIsPreparingTransfer(false);
       await runBatch(
         remoteCopy ? "copy" : direction,
         approved,
@@ -1053,7 +1075,7 @@ export function FileBrowser({
               ? (await sftpList(profileId, path)).entries
               : (await sftpLocalList(path)).entries;
           }),
-        (entry, operationId) => {
+        async (entry, operationId) => {
           if (remoteCopy) {
             return sftpCopyRemote(
               profileId,
@@ -1062,8 +1084,8 @@ export function FileBrowser({
               operationId,
             );
           }
-          return direction === "upload"
-            ? entry.isDir && !entry.isSymlink
+          if (direction === "upload") {
+            return entry.isDir && !entry.isSymlink
               ? sftpUploadDir(
                   profileId,
                   entry.path,
@@ -1075,20 +1097,12 @@ export function FileBrowser({
                   entry.path,
                   joinRemote(destination.path, entry.name),
                   operationId,
-                )
-            : entry.isDir && !entry.isSymlink
-              ? sftpDownloadTree(
-                  profileId,
-                  entry.path,
-                  joinLocalChild(destination.path, entry.name),
-                  operationId,
-                )
-              : sftpDownload(
-                  profileId,
-                  entry.path,
-                  joinLocalChild(destination.path, entry.name),
-                  operationId,
                 );
+          }
+          const localPath = joinLocalChild(destination.path, entry.name);
+          const download = entry.isDir && !entry.isSymlink ? sftpDownloadTree : sftpDownload;
+          await download(profileId, entry.path, localPath, operationId);
+          return localPath;
         },
         // Background completion must not move the user's current pane.
         async () => {
@@ -1099,7 +1113,7 @@ export function FileBrowser({
             )
               await loadRemote(destination.path);
           } else if (
-            (!chooseDirectory || !rightRemote) &&
+            (remoteCopy || !rightRemote) &&
             currentPaths.current.local === destination.path &&
             requests.current.local === directoryVersions.local
           )
@@ -1107,19 +1121,84 @@ export function FileBrowser({
         },
       );
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "准备传输失败。");
+      reportFileError(reason, "准备传输失败，请检查所选文件和目录权限后重试。", "file_transfer_prepare_failed");
     } finally {
       transferLock.current = false;
-      setIsPreparingTransfer(false);
+      setTransferBusy(false);
     }
   }
   const currentPaths = useRef({ remote: remotePath, local: localPath });
   currentPaths.current = { remote: remotePath, local: localPath };
+
+  const startPendingDownload = useEffectEvent((download: QueuedDownload) => {
+    if (transferLock.current) return;
+    setPendingDownloads((current) => current.filter((item) => item.id !== download.id));
+    if (download.profileId === profileId) {
+      void transferEntries("download", download.entries, { queuedDownload: download });
+    }
+  });
+
+  useEffect(() => {
+    const next = pendingDownloads[0];
+    if (active && next && !transferBusy && !choosingDownloadDirectory
+      && !action && !actionBusy && !createDirectorySide && !isCreatingDirectory) {
+      startPendingDownload(next);
+    }
+  }, [active, pendingDownloads, transferBusy, choosingDownloadDirectory,
+    action, actionBusy, createDirectorySide, isCreatingDirectory]);
+
+  async function enqueueDownload(entries: PaneEntry[], chooseDestination = false) {
+    if (!profileId || !entries.length || choosingDownloadDirectory || actionBusy || isCreatingDirectory) return;
+    let destination = localPath;
+    if (chooseDestination) {
+      setChoosingDownloadDirectory(true);
+      try {
+        const picked = await open({
+          defaultPath: rightDirectories.current.local,
+          directory: true,
+          multiple: false,
+          title: "选择下载目录",
+        });
+        destination = (Array.isArray(picked) ? picked[0] : picked) ?? "";
+      } catch (reason) {
+        reportFileError(reason, "无法选择下载目录，请关闭其他文件选择窗口后重试。", "file_picker_failed");
+        return;
+      } finally {
+        setChoosingDownloadDirectory(false);
+      }
+    }
+    if (!destination) return;
+    const download = {
+      id: createSftpOperationId("download"),
+      profileId,
+      entries: topLevelSelection(entries, "remote"),
+      destination,
+    };
+    setPendingDownloads((current) => [...current, download]);
+    setQueueExpanded(true);
+  }
+
+  function removePendingDownload(id: string, path: string) {
+    setPendingDownloads((current) => current
+      .map((item) => item.id === id
+        ? { ...item, entries: item.entries.filter((entry) => entry.path !== path) }
+        : item)
+      .filter((item) => item.entries.length > 0));
+  }
+
+  function revealDownload(path: string) {
+    void revealItemInDir(path).catch((reason: unknown) => {
+      reportFileError(reason, "无法打开下载位置，请确认文件或目录仍存在。", "file_reveal_failed");
+    });
+  }
+
   function uploadSelected() {
     return transferEntries("upload", selectedLocal);
   }
   function downloadSelected() {
-    return transferEntries("download", selectedRemote);
+    return rightRemote
+      ? transferEntries("download", selectedRemote)
+      : enqueueDownload(selectedRemote);
   }
 
   const paneDrag = useFilePaneDrag({
@@ -1128,8 +1207,7 @@ export function FileBrowser({
       !profileId ||
       !remotePath ||
       !localPath ||
-      isTransferring ||
-      isPreparingTransfer ||
+      transferBusy ||
       loadingRemote ||
       loadingLocal ||
       actionBusy ||
@@ -1153,21 +1231,21 @@ export function FileBrowser({
 
   const nativeDrop = useNativeFileDrop({
     root: browserRef,
-    targetPath: remotePath,
+    targetKey: JSON.stringify([profileId, remotePath]),
     disabled:
+      !active ||
       !profileId ||
       !remotePath ||
-      isTransferring ||
-      isPreparingTransfer ||
+      transferBusy ||
       loadingRemote ||
       actionBusy ||
       isCreatingDirectory ||
       Boolean(action || conflict || createDirectorySide || fileList) ||
       (editorVisible && editors[editorSide].paths.length > 0),
     onDrop: (paths) => {
-      void transferEntries("upload", () => nativeUploadEntries(paths, sftpLocalList), false, true);
+      void transferEntries("upload", () => nativeUploadEntries(paths, sftpLocalList), { external: true });
     },
-    onError: setError,
+    onError: reportFileError,
   });
 
   const resolveLocalPath = useCallback(async (input: string, current: string) => {
@@ -1200,7 +1278,7 @@ export function FileBrowser({
       (side === "local" ? setLocalInput : setRemoteInput)((value) =>
         navigationInputAfterFailure(value, input, current),
       );
-      setError(reason instanceof Error ? reason.message : "路径格式无效。");
+      reportDirectoryError(reason, "无法解析目录路径，请检查输入格式后重试。", "file_path_resolution_failed", side);
     }
   }
 
@@ -1239,7 +1317,7 @@ export function FileBrowser({
           <IconButton
             active={rightRemote}
             aria-pressed={rightRemote}
-            disabled={isTransferring || isPreparingTransfer || actionBusy || isCreatingDirectory}
+            disabled={transferBusy || actionBusy || isCreatingDirectory}
             label={rightRemote ? "右栏切换到本机" : "右栏切换到服务器或 JumpServer 资产"}
             onClick={toggleRightFileSystem}
           >
@@ -1270,8 +1348,8 @@ export function FileBrowser({
           void load(server ? remoteParent(entry.path) : localParent(entry.path))
         }
         isLoading={remote ? loadingRemote : loadingLocal}
-        disabled={actionBusy || isCreatingDirectory}
-        mutationsDisabled={isTransferring || isPreparingTransfer}
+        disabled={actionBusy || isCreatingDirectory || (server && !profileId)}
+        mutationsDisabled={transferBusy}
         path={remote ? remoteInput : localInput}
         currentPath={path}
         search={remote ? remoteSearch : localSearch}
@@ -1290,13 +1368,12 @@ export function FileBrowser({
         onRefresh={() => void load(path)}
         onUp={() => void load(server ? remoteParent(path) : localParent(path))}
         onHome={() => {
+          const request = ++requests.current[side];
           void (server && profileId ? sftpHome(profileId) : sftpLocalHome())
-            .then((home) => load(home))
-            .catch((reason: unknown) =>
-              setError(
-                reason instanceof Error ? reason.message : "读取主目录失败。",
-              ),
-            );
+            .then((home) => { if (request === requests.current[side]) return load(home); })
+            .catch((reason: unknown) => {
+              if (request === requests.current[side]) reportDirectoryError(reason, "读取主目录失败，请检查连接和访问权限后重试。", "file_home_read_failed", side);
+            });
         }}
         onSelect={remote ? selectRemote : selectLocal}
         onSelection={remote ? setSelectedRemotePaths : setSelectedLocalPaths}
@@ -1315,9 +1392,11 @@ export function FileBrowser({
         }
         onRename={() => beginAction(side, "rename")}
         onDelete={() => beginAction(side, "delete")}
-        transferDisabled={!remotePath || !localPath || loadingRemote || loadingLocal}
+        transferDisabled={!remotePath || !localPath || loadingRemote || loadingLocal ||
+          (remote && !rightRemote ? choosingDownloadDirectory : transferBusy)}
         onTransfer={() => void (remote ? downloadSelected() : uploadSelected())}
-        onDownloadAs={server ? () => void transferEntries("download", selection, true) : undefined}
+        downloadAsDisabled={choosingDownloadDirectory}
+        onDownloadAs={server ? () => void enqueueDownload(selection, true) : undefined}
         onCopy={() => {
           void navigator.clipboard
             .writeText(selection.map((entry) => entry.path).join("\n"))
@@ -1347,6 +1426,14 @@ export function FileBrowser({
     );
   }
 
+  const queueSize = queue.length + pendingDownloads.reduce((sum, item) => sum + item.entries.length, 0);
+  const actionErrorNotice = actionError ? (
+    <div className="sftp-action-error" role="alert">
+      <p><Icon name="info" width="15" height="15" aria-hidden="true" /><span>{actionError}</span></p>
+      {actionErrorCode ? <ErrorDetails key={actionErrorCode} code={actionErrorCode} /> : null}
+    </div>
+  ) : null;
+
   return (
     <section
       ref={browserRef}
@@ -1364,16 +1451,15 @@ export function FileBrowser({
         {pane("remote")}
         {pane("local")}
         {error ? (
-          <p role="alert" className="sftp-dual-browser__error">
-            {error}
-            <button
-              type="button"
-              aria-label="关闭错误提示"
+          <div role="alert" className="sftp-dual-browser__error">
+            <div className="sftp-dual-browser__error-message"><p>{error}</p>{errorCode ? <ErrorDetails key={errorCode} code={errorCode} /> : null}</div>
+            <IconButton
+              label="关闭错误提示"
               onClick={() => setError(null)}
             >
               <Icon name="close" width="14" height="14" />
-            </button>
-          </p>
+            </IconButton>
+          </div>
         ) : null}
         <div className="sftp-dual-browser__queue-bar">
           <button
@@ -1383,8 +1469,8 @@ export function FileBrowser({
           >
             <Icon name={queueExpanded ? "chevron-down" : "chevron-right"} width="14" height="14" />
             传输列表
-            {queue.length
-              ? ` (${queue.filter((item) => item.status === "done").length}/${queue.length})`
+            {queueSize
+              ? ` (${queue.filter((item) => item.status === "done").length}/${queueSize})`
               : ""}
           </button>
           <span>
@@ -1433,35 +1519,54 @@ export function FileBrowser({
             aria-label="传输列表"
             aria-live="polite"
           >
-            {queue.length ? (
-              queue.map((item) => (
-                <div key={item.path} title={item.error ?? item.path}>
-                  <Icon
-                    name={
-                      item.status === "done"
-                        ? "check"
-                        : item.status === "failed"
-                          ? "info"
-                          : "file"
-                    }
-                    width="14"
-                    height="14"
-                  />
-                  <span>{item.name}</span>
-                  <small>
-                    {
+            {queueSize ? (
+              <>
+                {queue.map((item) => (
+                  <div key={`${item.batchId}:${item.path}`} title={item.error ?? item.localPath ?? item.path}>
+                    <Icon
+                      name={
+                        item.status === "done"
+                          ? "check"
+                          : item.status === "failed"
+                            ? "info"
+                            : "file"
+                      }
+                      width="14"
+                      height="14"
+                    />
+                    <span>{item.name}</span>
+                    <small>
                       {
-                        waiting: "等待中",
-                        running: "传输中",
-                        done: "已完成",
-                        failed: "失败",
-                        cancelled: "已取消",
-                      }[item.status]
-                    }
-                    {item.error ? ` · ${item.error}` : ""}
-                  </small>
-                </div>
-              ))
+                        {
+                          waiting: "等待中",
+                          running: "传输中",
+                          done: "已完成",
+                          failed: "失败",
+                          cancelled: "已取消",
+                        }[item.status]
+                      }
+                      {item.error ? ` · ${item.error}` : ""}
+                    </small>
+                    {item.localPath ? (
+                      <IconButton label={`打开所在目录：${item.name}`} onClick={() => {
+                        if (item.localPath) revealDownload(item.localPath);
+                      }}>
+                        <Icon name="folderOpen" width="14" height="14" />
+                      </IconButton>
+                    ) : null}
+                  </div>
+                ))}
+                {pendingDownloads.flatMap((download) => download.entries.map((entry) => (
+                  <div key={`${download.id}:${entry.path}`} title={download.destination}>
+                    <Icon name="file" width="14" height="14" />
+                    <span>{entry.name}</span>
+                    <small>等待中</small>
+                    <IconButton label={`取消等待下载：${entry.name}`} onClick={() => removePendingDownload(download.id, entry.path)}>
+                      <Icon name="close" width="14" height="14" />
+                    </IconButton>
+                  </div>
+                )))}
+              </>
             ) : (
               <p>暂无传输任务。选择文件后上传或下载，支持整个目录。</p>
             )}
@@ -1569,7 +1674,7 @@ export function FileBrowser({
             document.body,
           )
         : null}
-      {conflict ? (
+      {conflict && active ? (
         <SftpDialog onCancel={() => conflict.resolve("cancel")}>
           <div
             className="sftp-create-directory__dialog"
@@ -1654,7 +1759,7 @@ export function FileBrowser({
                 />
               </label>
             )}
-            {actionError ? <p role="alert">{actionError}</p> : null}
+            {actionErrorNotice}
             <div className="sftp-create-directory__actions">
               <button
                 autoFocus={action.kind === "delete"}
@@ -1666,6 +1771,7 @@ export function FileBrowser({
               </button>
               <button
                 type="submit"
+                className={action.kind === "delete" ? "button--danger" : undefined}
                 disabled={
                   actionBusy || (action.kind !== "delete" && !actionName.trim())
                 }
@@ -1715,7 +1821,7 @@ export function FileBrowser({
                 value={directoryName}
               />
             </label>
-            {actionError ? <p role="alert">{actionError}</p> : null}
+            {actionErrorNotice}
             <div className="sftp-create-directory__actions">
               <button
                 disabled={isCreatingDirectory}

@@ -1,3 +1,5 @@
+import { ConnectionSaveError } from "../ui/ConnectionSaveError";
+import { ConnectionFormGroup } from "../ui/ConnectionFormGroup";
 import { ConnectionFolderField } from "./ConnectionFolderField";
 import { useEffect, useState, type FormEvent } from "react";
 import type { SshProfile } from "../models";
@@ -57,6 +59,7 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
   );
   const [connectionType, setConnectionType] = useState<ConnectionType>(profile?.connectionType ?? initialConnectionType);
   const [errors, setErrors] = useState<string[]>([]);
+  const [saveError, setSaveError] = useState<Error | null>(null);
   const [saving, setSaving] = useState(false);
   const [credentials, setCredentials] = useState<SshCredential[] | null>(null);
   const [credentialError, setCredentialError] = useState("");
@@ -79,6 +82,7 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
     setDraft(profile ? (mode === "create" ? profileToCloneDraft(profile) : profileToDraft(profile)) : { ...createEmptyProfileDraft(), connectionType: initialConnectionType, tags: [...(initialTags ?? [])], folder: initialFolder ?? "" });
     setConnectionType(profile?.connectionType ?? initialConnectionType);
     setErrors([]);
+    setSaveError(null);
   }, [initialTags, initialFolder, initialConnectionType, mode, profile]);
 
   function updateDraft<Field extends keyof ProfileDraft>(field: Field, value: ProfileDraft[Field]) {
@@ -100,6 +104,7 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
     event.preventDefault();
 
     if (saving) return;
+    setSaveError(null);
     const validationErrors = validateProfileDraft(draft, Boolean(profile?.credentialId));
     if (validationErrors.length > 0) {
       setErrors(validationErrors);
@@ -111,7 +116,7 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
     try {
       await onSubmit(draft);
     } catch (error) {
-      setErrors([error instanceof Error ? error.message : "保存 SSH 配置失败。"]);
+      setSaveError(error instanceof Error ? error : new Error("保存 SSH 配置失败。"));
     } finally {
       setSaving(false);
     }
@@ -167,7 +172,9 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
             </div>
           ) : null}
 
-          <aside className="profile-form__sidebar">
+          {saveError ? <ConnectionSaveError error={saveError} /> : null}
+          <ConnectionFormGroup title="连接信息" icon="connections">
+            <div className="form-grid">
             {mode === "create" ? (
               <label className="field">
                 <span>连接类型</span>
@@ -192,65 +199,9 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
                 value={draft.name}
               />
             </label>
-
-            <details className="profile-form__metadata">
-              <summary>图标、标签与描述</summary>
-              <div className="profile-form__metadata-content">
-                <fieldset className="profile-icon-picker">
-                  <legend>连接图标</legend>
-                  <div aria-label="连接图标" className="profile-icon-picker__options" role="group">
-                    {SSH_PROFILE_ICON_OPTIONS.map((option) => (
-                      <button
-                        aria-pressed={draft.icon === option.id}
-                        className={`profile-icon-picker__option${draft.icon === option.id ? " is-selected" : ""}`}
-                        key={option.id}
-                        onClick={() => updateDraft("icon", option.id)}
-                        title={option.label}
-                        type="button"
-                      >
-                        <Icon name={option.icon} height="18" width="18" />
-                        <span>{option.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <div className="field">
-                  <span>分组（标签）</span>
-                  <TagInput
-                    onChange={(tags) => updateDraft("tags", tags)}
-                    suggestions={allTags}
-                    value={draft.tags}
-                  />
-                </div>
-
-                <label className="field">
-                  <span>描述</span>
-                  <textarea
-                    onChange={(event) => updateDraft("description", event.currentTarget.value)}
-                    rows={3}
-                    value={draft.description}
-                  />
-                </label>
-              </div>
-            </details>
-
-
-          </aside>
-
-          <div className="profile-form__main">
-            <ConnectionFolderField value={draft.folder} onChange={(value) => updateDraft("folder", value)} />
+            </div>
             {mode === "create" && profile ? <p className="profile-form__hint">正在克隆“{profile.name}”。</p> : null}
             <div className="profile-form__connection-grid">
-              <label className="field">
-                <span>连接方式</span>
-                <SelectMenu
-                  ariaLabel="连接方式"
-                  onChange={(value) => updateConnectionRoute(value as ConnectionRoute)}
-                  options={CONNECTION_ROUTE_OPTIONS}
-                  value={connectionRoute}
-                />
-              </label>
               <label className="field">
                 <span>主机（IP 或域名）</span>
                 <input
@@ -267,42 +218,9 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
                 />
               </label>
             </div>
+          </ConnectionFormGroup>
 
-            {draft.useProxy ? (
-              <div className="profile-form__proxy-grid">
-                <label className="field profile-form__proxy-host">
-                  <span>{proxyLabel}主机</span>
-                  <input
-                    onChange={(event) => updateDraft("proxyHost", event.currentTarget.value)}
-                    value={draft.proxyHost}
-                  />
-                </label>
-                <label className="field">
-                  <span>{proxyLabel}端口</span>
-                  <input
-                    inputMode="numeric"
-                    onChange={(event) => updateDraft("proxyPort", event.currentTarget.value)}
-                    value={draft.proxyPort}
-                  />
-                </label>
-                <label className="field">
-                  <span>代理用户名（可选）</span>
-                  <input
-                    onChange={(event) => updateDraft("proxyUsername", event.currentTarget.value)}
-                    value={draft.proxyUsername}
-                  />
-                </label>
-                <label className="field">
-                  <span>代理密码（可选）</span>
-                  <input
-                    onChange={(event) => updateDraft("proxyPassword", event.currentTarget.value)}
-                    type="password"
-                    value={draft.proxyPassword}
-                  />
-                </label>
-              </div>
-            ) : null}
-
+          <ConnectionFormGroup title="认证" icon="shield">
             <div className="field">
               <span>认证来源</span>
               <SelectMenu ariaLabel="认证来源" disabled={saving}
@@ -339,8 +257,93 @@ export function ProfileEditor({ allTags, initialTags, initialFolder, initialConn
                 />
               </>
             )}
-          </div>
+          </ConnectionFormGroup>
 
+          <ConnectionFormGroup title="连接方式与代理" icon="connections">
+              <label className="field">
+                <span>连接方式</span>
+                <SelectMenu
+                  ariaLabel="连接方式"
+                  onChange={(value) => updateConnectionRoute(value as ConnectionRoute)}
+                  options={CONNECTION_ROUTE_OPTIONS}
+                  value={connectionRoute}
+                />
+              </label>
+            {draft.useProxy ? (
+              <div className="profile-form__proxy-grid">
+                <label className="field profile-form__proxy-host">
+                  <span>{proxyLabel}主机</span>
+                  <input
+                    onChange={(event) => updateDraft("proxyHost", event.currentTarget.value)}
+                    value={draft.proxyHost}
+                  />
+                </label>
+                <label className="field">
+                  <span>{proxyLabel}端口</span>
+                  <input
+                    inputMode="numeric"
+                    onChange={(event) => updateDraft("proxyPort", event.currentTarget.value)}
+                    value={draft.proxyPort}
+                  />
+                </label>
+                <label className="field">
+                  <span>代理用户名（可选）</span>
+                  <input
+                    onChange={(event) => updateDraft("proxyUsername", event.currentTarget.value)}
+                    value={draft.proxyUsername}
+                  />
+                </label>
+                <label className="field">
+                  <span>代理密码（可选）</span>
+                  <input
+                    onChange={(event) => updateDraft("proxyPassword", event.currentTarget.value)}
+                    type="password"
+                    value={draft.proxyPassword}
+                  />
+                </label>
+              </div>
+            ) : null}
+          </ConnectionFormGroup>
+
+          <ConnectionFormGroup title="图标、目录与标签" icon="folder" collapsible>
+            <ConnectionFolderField value={draft.folder} onChange={(value) => updateDraft("folder", value)} />
+                <fieldset className="profile-icon-picker">
+                  <legend>连接图标</legend>
+                  <div className="profile-icon-picker__options">
+                    {SSH_PROFILE_ICON_OPTIONS.map((option) => (
+                      <button
+                        aria-pressed={draft.icon === option.id}
+                        className={`profile-icon-picker__option${draft.icon === option.id ? " is-selected" : ""}`}
+                        key={option.id}
+                        onClick={() => updateDraft("icon", option.id)}
+                        title={option.label}
+                        type="button"
+                        aria-label={option.label}
+                      >
+                        <Icon name={option.icon} height="18" width="18" />
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
+
+                <div className="field">
+                  <span>分组（标签）</span>
+                  <TagInput
+                    onChange={(tags) => updateDraft("tags", tags)}
+                    suggestions={allTags}
+                    value={draft.tags}
+                  />
+                </div>
+
+                <label className="field">
+                  <span>描述</span>
+                  <textarea
+                    onChange={(event) => updateDraft("description", event.currentTarget.value)}
+                    rows={3}
+                    value={draft.description}
+                  />
+                </label>
+          </ConnectionFormGroup>
           </div>
           <footer className="profile-editor__footer">
             <Button disabled={saving} onClick={onClose} variant="ghost">

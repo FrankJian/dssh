@@ -1,5 +1,6 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ErrorDetails } from "./ErrorDetails";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -21,10 +22,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return { error };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("Unhandled render error:", error, info.componentStack);
-  }
-
   render() {
     const { error } = this.state;
     if (!error) {
@@ -33,7 +30,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return (
       <div className="app-crash" role="alert">
         <h1 className="app-crash__title">页面出错了</h1>
-        <p className="app-crash__message">{error.message || "发生未知错误。"}</p>
+        <p className="app-crash__message">页面未能正常显示，请重新加载后重试。</p>
+        <ErrorDetails code="page_render_failed" />
         <div className="app-crash__actions">
           <button
             className="app-crash__button"

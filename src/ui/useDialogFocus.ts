@@ -35,7 +35,12 @@ export function useDialogFocus<DialogElement extends HTMLElement = HTMLElement>(
     return () => {
       ownerDocument.removeEventListener("keydown", trap);
       if (previousTabIndex === null) dialog.removeAttribute("tabindex");
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      // Another dialog may already have mounted and focused its first field.
+      // Restore only when this dialog still owns focus (or unmount reset it).
+      const active = ownerDocument.activeElement;
+      if (previous?.isConnected && (!active || active === ownerDocument.body || dialog.contains(active))) {
+        previous.focus({ preventScroll: true });
+      }
     };
   }, []);
   return ref;

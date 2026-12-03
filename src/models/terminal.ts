@@ -7,6 +7,11 @@ export type SessionStatus =
   | "exited"
   | "failed";
 
+export interface SshSessionFailure {
+  code: "ssh_authentication" | "ssh_proxy" | "ssh_session" | "ssh_connection_refused" | "ssh_timeout" | "ssh_host_identity";
+  summary: string;
+}
+
 export interface TerminalSize {
   cols: number;
   rows: number;
@@ -28,4 +33,5 @@ export interface TerminalSession {
   profileId: string;
   title: string;
   status: SessionStatus;
+  failure?: SshSessionFailure;
 }

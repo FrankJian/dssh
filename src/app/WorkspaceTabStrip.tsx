@@ -2,6 +2,10 @@ import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, us
 import { createPortal } from "react-dom";
 import type { IconName } from "../ui/Icon";
 import { Icon } from "../ui/Icon";
+import { groupWorkspaceTabs, hasConnectionBoundary, type TabDropSide } from "./workspaceTabOrder";
+import { useWorkspaceTabDrag } from "./useWorkspaceTabDrag";
+import { useWorkspaceConnectionBackgrounds } from "./useWorkspaceConnectionBackgrounds";
+import { useWorkspaceTabMotion } from "./useWorkspaceTabMotion";
 import { handleMenuNavigation } from "../ui/menuNavigation";
 
 export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor";
@@ -12,6 +16,7 @@ export interface WorkspaceTabItem {
   icon: IconName;
   title: string;
   sourceLabel?: string;
+  connectionKey?: string;
   description?: string;
   /** The user-editable name, without display-only decorations such as the SFTP prefix. */
   renameValue: string;
@@ -29,8 +34,9 @@ interface WorkspaceTabStripProps {
   onCloseMany: (tabs: WorkspaceTabItem[]) => void;
   /** Move the whole terminal window (including its panes) or SFTP tab to a native window. */
   onDetach?: (tab: WorkspaceTabItem) => void;
-  /** Drop `draggedId` at `targetId`'s position (tab reordering). */
-  onReorder?: (draggedId: string, targetId: string) => void;
+  /** Insert a tab before or after the target in this window's visible order. */
+  onRegroup?: (ids: string[]) => void;
+  onReorder?: (draggedId: string, targetId: string, side: TabDropSide) => void;
 }
 
 function TabKindIcon({ icon, running = false }: Pick<WorkspaceTabItem, "icon" | "running">) {
@@ -97,19 +103,34 @@ export function WorkspaceTabStrip({
   onCloseMany,
   onDetach,
   onReorder,
+  onRegroup,
 }: WorkspaceTabStripProps) {
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [contextMenu, setContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTriggerRef = useRef<HTMLDivElement | null>(null);
+  const menuAnchorRef = useRef<{ left: number; top: number } | null>(null);
   const stripRef = useRef<HTMLDivElement>(null);
+  const [manuallyReordered, setManuallyReordered] = useState(false);
+  const reorder = useCallback((source: string, target: string, side: TabDropSide) => {
+    setManuallyReordered(true);
+    onReorder?.(source, target, side);
+  }, [onReorder]);
+  const drag = useWorkspaceTabDrag(stripRef, tabs.map((tab) => tab.id), onReorder ? reorder : undefined);
+  const flowTabs = tabs.filter(tab => tab.id !== drag.draggedId || drag.target?.id === drag.draggedId);
+  const previewKey = `${drag.draggedId ?? ""}:${drag.target?.id ?? ""}:${drag.target?.side ?? ""}`;
+  const orderKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.connectionKey])) + previewKey;
+  const connectionBackgrounds = useWorkspaceConnectionBackgrounds(stripRef, orderKey, Boolean(drag.draggedId));
+  useWorkspaceTabMotion(stripRef, orderKey, Boolean(drag.draggedId));
   const [scrollState, setScrollState] = useState({ overflow: false, left: false, right: false });
+  const groupedOrder = onRegroup ? groupWorkspaceTabs(tabs) : [];
+  const canRegroup = groupedOrder.some((id, index) => tabs[index]?.id !== id);
   const activeTabId = tabs.find((tab) => tab.active)?.id;
   const tabLayoutKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.title]));
   const contextTab = contextMenu ? tabs.find((tab) => tab.id === contextMenu.tabId) : undefined;
+  const connectionTabs = contextTab?.kind === "ssh" && contextTab.connectionKey
+    ? tabs.filter(tab => tab.kind === "ssh" && tab.connectionKey === contextTab.connectionKey) : [];
   const contextTabIndex = contextTab ? tabs.findIndex((tab) => tab.id === contextTab.id) : -1;
 
   const updateScrollState = useCallback(() => {
@@ -126,8 +147,11 @@ export function WorkspaceTabStrip({
     const strip = stripRef.current;
     if (!strip) return;
     const revealActive = () => {
-      const active = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-      if (active) {
+      const focused = document.activeElement instanceof Element && strip.contains(document.activeElement)
+        ? document.activeElement.closest<HTMLElement>('[role="tab"]') : null;
+      const active = focused ?? (menuRef.current ? menuTriggerRef.current : null)
+        ?? strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      if (active && !strip.querySelector(".is-dragging")) {
         const viewport = strip.getBoundingClientRect();
         const bounds = active.getBoundingClientRect();
         if (bounds.left < viewport.left) strip.scrollLeft += bounds.left - viewport.left;
@@ -138,7 +162,7 @@ export function WorkspaceTabStrip({
     revealActive();
     const observer = new ResizeObserver(revealActive);
     observer.observe(strip);
-    for (const child of strip.children) observer.observe(child);
+    for (const child of strip.querySelectorAll('[role="tab"]')) observer.observe(child);
     return () => observer.disconnect();
   }, [activeTabId, tabLayoutKey, updateScrollState]);
 
@@ -186,7 +210,9 @@ export function WorkspaceTabStrip({
     const bounds = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - bounds.width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - bounds.height - 8))}px`;
-    menu.querySelector<HTMLButtonElement>("button")?.focus();
+    const anchor = menuTriggerRef.current?.getBoundingClientRect();
+    menuAnchorRef.current = anchor ? { left: anchor.left, top: anchor.top } : null;
+    menu.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
   }, [contextMenu]);
 
   useEffect(() => {
@@ -210,13 +236,20 @@ export function WorkspaceTabStrip({
     document.addEventListener("keydown", keyDown, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
-    window.addEventListener("scroll", dismiss, true);
+    const scroll = () => {
+      const bounds = menuTriggerRef.current?.getBoundingClientRect();
+      const anchor = menuAnchorRef.current;
+      // Focus can queue a scroll event before this menu opens. Dismiss only
+      // when the trigger actually moves after anchoring the menu.
+      if (!bounds || !anchor || Math.abs(bounds.left - anchor.left) > 0.5 || Math.abs(bounds.top - anchor.top) > 0.5) dismiss();
+    };
+    window.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("pointerdown", pointerDown, true);
       document.removeEventListener("keydown", keyDown, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
-      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("scroll", scroll, true);
     };
   }, [contextMenu]);
 
@@ -234,7 +267,7 @@ export function WorkspaceTabStrip({
   }
 
   return (
-    <div className="workspace-tabs">
+    <div className="workspace-tabs" data-tauri-drag-region>
       {scrollState.overflow ? <button
         aria-label="向左滚动标签"
         className="workspace-tabs__scroll"
@@ -243,22 +276,44 @@ export function WorkspaceTabStrip({
         title="向左滚动标签"
         type="button"
       ><Icon name="arrowLeft" height="14" width="14" /></button> : null}
-      <div className="tab-strip" role="tablist" aria-label="工作区标签" ref={stripRef} onScroll={updateScrollState}>
+      <div className={`tab-strip${drag.draggedId ? " is-reordering" : ""}`} data-tauri-drag-region role="tablist" aria-label="工作区标签" ref={stripRef} onScroll={updateScrollState}>
+      {connectionBackgrounds.map((group) => <span
+        aria-hidden="true"
+        className="tab-strip__connection-background"
+        data-connection-group={group.connectionKey}
+        data-first-tab={group.firstId}
+        data-last-tab={group.lastId}
+        key={group.firstId}
+        style={{ left: group.left, top: group.top, width: group.width, height: group.height }}
+      />)}
+      {drag.target ? <span aria-hidden="true" className="tab-strip__drag-space"
+        data-drop-id={drag.target.id} data-drop-side={drag.target.side}
+        style={{ width: drag.target.spaceWidth, marginLeft: drag.target.spaceMargin, order: tabs.findIndex(tab => tab.id === drag.target!.id) * 2 + (drag.target.side === "after" ? 1 : -1) }}>
+      </span> : null}
       {tabs.map((tab, tabIndex) => (
         <div
-          aria-label={tab.running ? `${tab.title}，命令正在运行` : tab.title}
+          aria-label={`${tab.title}${tab.connectionKey && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? "，命令正在运行" : ""}`}
           aria-selected={tab.active}
+          data-tab-id={tab.id}
+          style={{ order: tabIndex * 2 }}
+          data-connection-key={tab.connectionKey}
+          data-drop-side={drag.target?.id === tab.id ? drag.target.side : undefined}
           title={tab.description ?? (tab.sourceLabel ? `${tab.sourceLabel} · ${tab.title}` : tab.title)}
           className={`tab ${tab.active ? "is-active" : ""} ${
-            dropTargetId === tab.id ? "is-drop-target" : ""
-          } ${draggedId === tab.id ? "is-dragging" : ""}`
+            drag.target?.id === tab.id ? "is-drop-target" : ""
+          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
             .replace(/\s+/g, " ")
             .trim()}
-          draggable={Boolean(onReorder) && editingTabId !== tab.id}
+          draggable={false}
+          data-reorderable={Boolean(onReorder) && editingTabId !== tab.id}
+          data-tauri-drag-region="false"
+          onPointerDown={(event) => { if (editingTabId !== tab.id) { setContextMenu(null); drag.pointerDown(event, tab.id); } }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onDragStart={(event) => event.preventDefault()}
           key={tab.id}
-          onClick={() => onSelect(tab)}
+          onClick={() => { if (!drag.suppressClick()) onSelect(tab); }}
           onDoubleClick={(event) => {
-            if (editingTabId === tab.id || (event.target instanceof Element && event.target.closest(".tab__close"))) return;
+            if (drag.suppressClick() || editingTabId === tab.id || (event.target instanceof Element && event.target.closest(".tab__close"))) return;
             onDuplicate(tab);
           }}
           onContextMenu={(event) => {
@@ -272,37 +327,8 @@ export function WorkspaceTabStrip({
               y: event.clientY || bounds.bottom,
             });
           }}
-          onDragStart={(event) => {
-            setDraggedId(tab.id);
-            event.dataTransfer.effectAllowed = "move";
-            // Firefox requires data to be set for the drag to start at all.
-            event.dataTransfer.setData("text/plain", tab.id);
-          }}
-          onDragOver={(event) => {
-            if (!draggedId || draggedId === tab.id) {
-              return;
-            }
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            setDropTargetId(tab.id);
-          }}
-          onDragLeave={() => {
-            setDropTargetId((current) => (current === tab.id ? null : current));
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            if (draggedId && draggedId !== tab.id) {
-              onReorder?.(draggedId, tab.id);
-            }
-            setDraggedId(null);
-            setDropTargetId(null);
-          }}
-          onDragEnd={() => {
-            setDraggedId(null);
-            setDropTargetId(null);
-          }}
           onAuxClick={(event) => {
-            if (event.button === 1) {
+            if (event.button === 1 && !drag.suppressClick()) {
               event.preventDefault();
               onClose(tab);
             }
@@ -363,9 +389,10 @@ export function WorkspaceTabStrip({
           <span
             aria-label="关闭"
             className="tab__action tab__close"
+            draggable={false}
             onClick={(event) => {
               event.stopPropagation();
-              onClose(tab);
+              if (!drag.suppressClick()) onClose(tab);
             }}
             onDoubleClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
@@ -392,6 +419,20 @@ export function WorkspaceTabStrip({
         title="向右滚动标签"
         type="button"
       ><Icon name="arrowRight" height="14" width="14" /></button> : null}
+      {onRegroup && manuallyReordered && canRegroup ? <button
+        aria-label="按连接重排标签"
+        className="tab-action workspace-tabs__regroup"
+        data-tauri-drag-region="false"
+        disabled={Boolean(drag.draggedId) || editingTabId !== null}
+        onClick={() => {
+          setContextMenu(null);
+          onRegroup(groupedOrder);
+          setManuallyReordered(false);
+          stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+        }}
+        title="按连接重排标签"
+        type="button"
+      ><Icon name="sessions" height="16" width="16" /></button> : null}
       {contextMenu && contextTab ? createPortal(
         <div
           aria-label="标签操作"
@@ -445,6 +486,19 @@ export function WorkspaceTabStrip({
             <Icon name="close" height="16" width="16" />
             <span>关闭标签</span>
           </button>
+          {connectionTabs.length > 0 ? <button
+            className="context-menu__item"
+            onClick={() => {
+              setContextMenu(null);
+              onCloseMany(connectionTabs);
+            }}
+            role="menuitem"
+            title="关闭当前工作台中此连接的全部终端窗口"
+            type="button"
+          >
+            <Icon name="connections" height="16" width="16" />
+            <span>关闭当前连接的所有窗口</span>
+          </button> : null}
           <button
             className="context-menu__item"
             disabled={tabs.length === 1}

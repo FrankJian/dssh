@@ -18,7 +18,7 @@ use std::{
 use russh::{Disconnect, client};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::{
     error::{AppError, AppResult},
@@ -169,6 +169,8 @@ pub struct SshConnectionDiagnostics {
     transports_closed: AtomicU64,
     channels_opened: AtomicU64,
     channels_closed: AtomicU64,
+    handshake_micros: AtomicU64,
+    authentication_micros: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -179,6 +181,10 @@ pub struct SshConnectionDiagnosticsSnapshot {
     pub transports_closed: u64,
     pub channels_opened: u64,
     pub channels_closed: u64,
+    pub last_handshake_micros: u64,
+    /// Latest completed authentication attempt; may belong to a different
+    /// transport than last_handshake_micros when attempts run concurrently.
+    pub last_authentication_micros: u64,
 }
 
 impl SshConnectionDiagnostics {
@@ -209,6 +215,8 @@ impl SshConnectionDiagnostics {
             transports_closed: self.transports_closed.load(Ordering::Relaxed),
             channels_opened: self.channels_opened.load(Ordering::Relaxed),
             channels_closed: self.channels_closed.load(Ordering::Relaxed),
+            last_handshake_micros: self.handshake_micros.load(Ordering::Relaxed),
+            last_authentication_micros: self.authentication_micros.load(Ordering::Relaxed),
         }
     }
 }
@@ -233,7 +241,9 @@ struct PoolInner {
 struct PoolEntry {
     profile: SshProfile,
     state: Mutex<EntryState>,
-    handle: Mutex<Option<client::Handle<SshClient>>>,
+    // Channel requests share a read guard; only transport replacement/disconnect
+    // takes a write guard. A slow channel-open reply must not serialize peers.
+    handle: RwLock<Option<client::Handle<SshClient>>>,
     ready: Notify,
     leases: AtomicUsize,
     channels: AtomicUsize,
@@ -406,7 +416,7 @@ impl SshConnectionPool {
 
         match result {
             Ok(handle) => {
-                *entry.handle.lock().await = Some(handle);
+                *entry.handle.write().await = Some(handle);
                 entry.set_state(EntryState::Ready).await;
                 self.emit_state(&key, ConnectionState::Ready, None);
                 Ok(self.lease(key, entry, owner))
@@ -416,7 +426,8 @@ impl SshConnectionPool {
                     .set_state(EntryState::Failed(PoolFailure::from_error(&error)))
                     .await;
                 self.remove_if_same(&key, &entry).await;
-                self.emit_state(&key, ConnectionState::Failed, Some(error.message.clone()));
+                // Callers receive the failure from acquire; the broadcast is a lifecycle event.
+                self.emit_state(&key, ConnectionState::Failed, None);
                 Err(error)
             }
         }
@@ -429,6 +440,7 @@ impl SshConnectionPool {
     ) -> AppResult<client::Handle<SshClient>> {
         self.inner.diagnostics.record_handshake_attempt();
         let config = Arc::new(client::Config {
+            nodelay: true,
             inactivity_timeout: Some(Duration::from_secs(24 * 60 * 60)),
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 3,
@@ -440,10 +452,25 @@ impl SshConnectionPool {
             profile.port,
             entry.remote_forwards.clone(),
         );
-        let mut handle = connect_ssh_with_client(config, profile, client).await?;
+        let handshake_start = Instant::now();
+        let connected = connect_ssh_with_client(config, profile, client).await;
+        self.inner.diagnostics.handshake_micros.store(
+            handshake_start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+        let mut handle = connected?;
         entry.transport_closed.store(false, Ordering::Release);
         self.inner.diagnostics.record_transport_opened();
-        if let Err(error) = authenticate(&mut handle, profile, &self.inner.auth_prompts).await {
+        let authentication_start = Instant::now();
+        let authenticated = authenticate(&mut handle, profile, &self.inner.auth_prompts).await;
+        self.inner.diagnostics.authentication_micros.store(
+            authentication_start
+                .elapsed()
+                .as_micros()
+                .min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+        if let Err(error) = authenticated {
             let _ = handle
                 .disconnect(Disconnect::ByApplication, "", "English")
                 .await;
@@ -472,7 +499,7 @@ impl SshConnectionPool {
                     .await
                 {
                     Ok(handle) => {
-                        *entry.handle.lock().await = Some(handle);
+                        *entry.handle.write().await = Some(handle);
                         entry.reconnect_started.store(false, Ordering::Release);
                         entry.set_state(EntryState::Ready).await;
                         pool.emit_state(&key, ConnectionState::Ready, None);
@@ -574,7 +601,7 @@ impl PoolEntry {
         Self {
             profile,
             state: Mutex::new(EntryState::Connecting),
-            handle: Mutex::new(None),
+            handle: RwLock::new(None),
             ready: Notify::new(),
             leases: AtomicUsize::new(0),
             channels: AtomicUsize::new(0),
@@ -639,20 +666,7 @@ impl ConnectionLease {
             self.diagnostics.clone(),
             self.max_channels,
         )?;
-        let handle = self.entry.handle.lock().await;
-        let handle = handle
-            .as_ref()
-            .ok_or_else(|| AppError::new("ssh_transport_unavailable", "共享 SSH 连接暂不可用。"))?;
-        let channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|error| match error {
-                russh::Error::ChannelOpenFailure(_) => AppError::new(
-                    "ssh_channel_open_rejected",
-                    "服务器拒绝新的 SSH 会话通道（可能达到 MaxSessions 限制）。",
-                ),
-                other => ssh_error(other),
-            });
+        let channel = open_session_on_transport(&self.entry.handle).await;
         match channel {
             Ok(channel) => {
                 channel_lease.mark_opened();
@@ -681,7 +695,7 @@ impl ConnectionLease {
             self.diagnostics.clone(),
             self.max_channels,
         )?;
-        let handle = self.entry.handle.lock().await;
+        let handle = self.entry.handle.read().await;
         let handle = handle
             .as_ref()
             .ok_or_else(|| AppError::new("ssh_transport_unavailable", "共享 SSH 连接暂不可用。"))?;
@@ -724,7 +738,7 @@ impl ConnectionLease {
             },
         );
 
-        let handle = self.entry.handle.lock().await;
+        let handle = self.entry.handle.read().await;
         let Some(handle) = handle.as_ref() else {
             self.entry.remote_forwards.lock().await.remove(&key);
             return Err(AppError::new(
@@ -756,7 +770,7 @@ impl ConnectionLease {
     /// Stop one remote listener and remove its callback route only after the
     /// server accepted the cancellation request.
     pub async fn stop_remote_forward(&self, bind_host: String, port: u32) -> AppResult<()> {
-        let handle = self.entry.handle.lock().await;
+        let handle = self.entry.handle.read().await;
         let handle = handle
             .as_ref()
             .ok_or_else(|| AppError::new("ssh_transport_unavailable", "共享 SSH 连接暂不可用。"))?;
@@ -785,7 +799,7 @@ impl ConnectionLease {
     pub async fn is_closed(&self) -> bool {
         self.entry
             .handle
-            .lock()
+            .read()
             .await
             .as_ref()
             .is_none_or(client::Handle::is_closed)
@@ -830,7 +844,7 @@ impl ConnectionLease {
             self.entry
                 .set_state(EntryState::Failed(PoolFailure::from_error(&error)))
                 .await;
-            if let Some(handle) = self.entry.handle.lock().await.take() {
+            if let Some(handle) = self.entry.handle.write().await.take() {
                 let _ = handle
                     .disconnect(Disconnect::ByApplication, "", "English")
                     .await;
@@ -839,7 +853,7 @@ impl ConnectionLease {
             return;
         }
         self.entry.set_state(EntryState::Reconnecting).await;
-        if let Some(handle) = self.entry.handle.lock().await.take() {
+        if let Some(handle) = self.entry.handle.write().await.take() {
             let _ = handle
                 .disconnect(Disconnect::ByApplication, "", "English")
                 .await;
@@ -879,7 +893,7 @@ impl Drop for PendingConnection {
                     "SSH 连接已取消。",
                 ))))
                 .await;
-            if let Some(handle) = entry.handle.lock().await.take() {
+            if let Some(handle) = entry.handle.write().await.take() {
                 let _ = handle
                     .disconnect(Disconnect::ByApplication, "", "English")
                     .await;
@@ -900,7 +914,7 @@ impl Drop for ConnectionLease {
             let diagnostics = self.diagnostics.clone();
             tauri::async_runtime::spawn(async move {
                 pool.remove_if_same(&key, &entry).await;
-                if let Some(handle) = entry.handle.lock().await.take() {
+                if let Some(handle) = entry.handle.write().await.take() {
                     let _ = handle
                         .disconnect(Disconnect::ByApplication, "", "English")
                         .await;
@@ -973,6 +987,29 @@ impl Drop for ChannelLease {
         self.release();
     }
 }
+
+async fn open_session_on_transport<H: client::Handler>(
+    transport: &RwLock<Option<client::Handle<H>>>,
+) -> AppResult<russh::Channel<client::Msg>> {
+    let handle = transport.read().await;
+    let handle = handle
+        .as_ref()
+        .ok_or_else(|| AppError::new("ssh_transport_unavailable", "共享 SSH 连接暂不可用。"))?;
+    handle
+        .channel_open_session()
+        .await
+        .map_err(|error| match error {
+            russh::Error::ChannelOpenFailure(_) => AppError::new(
+                "ssh_channel_open_rejected",
+                "服务器拒绝新的 SSH 会话通道（可能达到 MaxSessions 限制）。",
+            ),
+            other => ssh_error(other),
+        })
+}
+
+#[cfg(test)]
+#[path = "connection_pool_concurrency_tests.rs"]
+mod concurrency_tests;
 
 #[cfg(test)]
 mod tests {

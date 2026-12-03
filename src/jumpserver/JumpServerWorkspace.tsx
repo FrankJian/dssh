@@ -5,8 +5,10 @@ import type { JumpServerAccount, JumpServerAsset, JumpServerIdentity, JumpServer
 import { jumpServerIdentity, listJumpServerAccounts, listJumpServerAssets, listJumpServerNodes, logoutJumpServer, openJumpServerTerminal, openJumpServerSshGateway } from "../services/jumpserverService";
 import { Icon } from "../ui/Icon";
 import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
+import { Dialog } from "../ui/Dialog";
 import { WorkspaceToolbar } from "../ui/WorkspaceToolbar";
-import { useDialogFocus } from "../ui/useDialogFocus";
+import { JumpServerError, jumpServerFailure, type JumpServerFailure } from "./JumpServerError";
 import { ConnectionViewToggle, type ConnectionViewMode } from "../ui/ConnectionViewToggle";
 import { JumpServerLogin } from "./JumpServerLogin";
 import { JumpServerAssetViews } from "./JumpServerAssetViews";
@@ -17,7 +19,6 @@ function loadAssetView(): ConnectionViewMode {
   try { const view = localStorage.getItem(VIEW_KEY); return view === "grid" || view === "tree" ? view : "list"; }
   catch { return "list"; }
 }
-const message = (e: unknown) => e instanceof Error ? e.message : "操作失败，请稍后重试。";
 
 export function JumpServerWorkspace({ profile, loading = false, error, onBack, onCreate, onEdit, onDelete, onTerminal, sidebarVisible = true }: {
   sidebarVisible?: boolean;
@@ -32,9 +33,9 @@ export function JumpServerWorkspace({ profile, loading = false, error, onBack, o
 }) {
   return <section className="jumpserver" aria-label="JumpServer 资产工作台">
     <WorkspaceToolbar label="JumpServer 工作台" identity={<><Icon name="stackedHexagon" width="18" height="18" /><h1 title={profile?.name}>{profile?.name ?? "JumpServer"}</h1></>}>
-      <Button variant="ghost" onClick={onBack}><Icon name="arrowLeft" width="16" height="16" />连接管理</Button>
+      <IconButton label="返回连接管理" onClick={onBack}><Icon name="arrowLeft" width="16" height="16" /></IconButton>
     </WorkspaceToolbar>
-    {error && <p className="jumpserver__error" role="alert">{error}</p>}
+    {error && <JumpServerError failure={{ summary: "无法加载 JumpServer 连接，请返回连接管理后重试。", code: "jumpserver_profiles_failed" }} />}
     {loading ? <p className="jumpserver__empty" role="status">正在加载连接…</p> : profile ?
       <Platform sidebarVisible={sidebarVisible} key={profile.id} profile={profile} onTerminal={onTerminal} onEdit={onEdit} onDelete={onDelete} /> :
       <div className="jumpserver__empty"><Icon name="stackedHexagon" width="28" height="28" />
@@ -47,7 +48,7 @@ export function JumpServerWorkspace({ profile, loading = false, error, onBack, o
 function Platform({ profile, onTerminal, onEdit, onDelete, sidebarVisible }: { sidebarVisible: boolean; profile: JumpServerProfile; onTerminal: (s: TerminalSession) => Promise<void>; onEdit: () => void; onDelete: () => void }) {
   const [identity, setIdentity] = useState<JumpServerIdentity | null>(null);
   const [checking, setChecking] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<JumpServerFailure | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [openingSsh, setOpeningSsh] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -57,8 +58,8 @@ function Platform({ profile, onTerminal, onEdit, onDelete, sidebarVisible }: { s
     const refresh = () => {
       const current = ++revision;
       void jumpServerIdentity(profile.id)
-        .then((value) => { if (live && revision === current) setIdentity(value); })
-        .catch((e: unknown) => { if (live && revision === current) setError(message(e)); })
+        .then((value) => { if (live && revision === current) { setIdentity(value); setError(null); } })
+        .catch((e: unknown) => { if (live && revision === current) setError(jumpServerFailure(e, "无法读取登录状态，请稍后重试。", "jumpserver_identity_failed")); })
         .finally(() => { if (live && revision === current) setChecking(false); });
     };
     const listeners = [
@@ -72,30 +73,30 @@ function Platform({ profile, onTerminal, onEdit, onDelete, sidebarVisible }: { s
     };
   }, [profile.id]);
   async function logout() {
-    setLoggingOut(true); setError("");
+    setLoggingOut(true); setError(null);
     try { await logoutJumpServer(profile.id); setIdentity(null); setConfirmLogout(false); }
-    catch (e) { setError(message(e)); }
+    catch (e) { setError(jumpServerFailure(e, "退出登录未完成，请重试。", "jumpserver_logout_failed")); }
     finally { setLoggingOut(false); }
   }
   async function openSsh() {
     if (openingSsh) return;
-    setOpeningSsh(true); setError("");
+    setOpeningSsh(true); setError(null);
     try { await onTerminal(await openJumpServerSshGateway(profile.id)); }
-    catch (e) { setError(message(e)); }
+    catch (e) { setError(jumpServerFailure(e, "无法打开关联的 SSH 连接，请检查连接配置后重试。", "jumpserver_ssh_failed")); }
     finally { setOpeningSsh(false); }
   }
   return <>
     <div className="jumpserver__platform"><span title={profile.coreUrl}>{profile.coreUrl}</span><span>{identity ? `${identity.username} · ` : ""}组织 {profile.orgId}</span>
-      {identity ? <Button disabled={loggingOut} onClick={() => setConfirmLogout(true)}>退出登录</Button> : <><Button disabled={checking} onClick={onEdit}>编辑连接</Button><Button disabled={checking} onClick={onDelete}>删除连接</Button></>}
+      <div className="jumpserver__platform-actions">{identity ? <Button disabled={loggingOut} onClick={() => setConfirmLogout(true)}>退出登录</Button> : <><Button disabled={checking} onClick={onEdit}>编辑连接</Button><Button disabled={checking} onClick={onDelete}>删除连接</Button></>}</div>
     </div>
-    {error && <p className="jumpserver__error" role="alert">{error}</p>}
+    {error && !confirmLogout && <JumpServerError failure={error} />}
     {checking ? <p className="jumpserver__empty" role="status">正在读取登录状态…</p> : identity ? <AssetDirectory sidebarVisible={sidebarVisible} key={identity.generation} profile={profile} identity={identity} onTerminal={onTerminal} /> : <>
       <JumpServerLogin profile={profile} onReady={setIdentity} />
       {profile.sshProfileId && <div className="jumpserver__ssh-fallback"><Button disabled={openingSsh} onClick={() => void openSsh()}>{openingSsh ? "正在打开…" : "使用现有 SSH 连接"}</Button>
         <p className="profile-form__hint">沿用已关联的 SSH 配置和密码 / OTP 认证，打开原交互终端；此入口不加载资产目录。</p>
       </div>}
     </>}
-    {confirmLogout && <Confirmation title="退出 JumpServer" busy={loggingOut} onCancel={() => setConfirmLogout(false)} onConfirm={() => void logout()}><p>退出“{profile.name}”并关闭所有窗口中属于资产工作台的终端？其中可能有正在运行的命令。保存的密码 / Access Key 不会被删除，单独打开的原 SSH 网关终端不受影响。</p></Confirmation>}
+    {confirmLogout && <Confirmation title="退出 JumpServer" busy={loggingOut} onCancel={() => setConfirmLogout(false)} onConfirm={() => void logout()}><p>退出“{profile.name}”并关闭所有窗口中属于资产工作台的终端？其中可能有正在运行的命令。保存的密码 / Access Key 不会被删除，单独打开的原 SSH 网关终端不受影响。</p>{error && <JumpServerError failure={error} />}</Confirmation>}
   </>;
 }
 
@@ -107,9 +108,11 @@ function AssetDirectory({ profile, identity, onTerminal, sidebarVisible }: { sid
   const [nodes, setNodes] = useState<JumpServerNode[]>([]);
   const [nodeOffset, setNodeOffset] = useState(0);
   const [moreNodes, setMoreNodes] = useState(false);
-  const [nodeError, setNodeError] = useState("");
+  const [nodeError, setNodeError] = useState<JumpServerFailure | null>(null);
+  const [nodesLoading, setNodesLoading] = useState(true);
+  const [nodeRevision, setNodeRevision] = useState(0);
   const [page, setPage] = useState<JumpServerPage<JumpServerAsset> | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<JumpServerFailure | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<JumpServerAsset | null>(null);
   const [revision, setRevision] = useState(0);
@@ -123,23 +126,26 @@ function AssetDirectory({ profile, identity, onTerminal, sidebarVisible }: { sid
   useEffect(() => { const timer = setTimeout(() => { setSearch(query.trim()); setOffset(0); }, 250); return () => clearTimeout(timer); }, [query]);
   useEffect(() => {
     let live = true;
-    setNodeError("");
-    void listJumpServerNodes(profile.id, identity.generation, nodeOffset).then((p) => { if (live) { setNodes((old) => nodeOffset ? [...old, ...p.results.filter((n) => !old.some((o) => o.id === n.id))] : p.results); setMoreNodes(p.hasMore); } }).catch((e: unknown) => { if (live) setNodeError(message(e)); });
+    setNodeError(null); setNodesLoading(true);
+    void listJumpServerNodes(profile.id, identity.generation, nodeOffset).then((p) => { if (live) { setNodes((old) => nodeOffset ? [...old, ...p.results.filter((n) => !old.some((o) => o.id === n.id))] : p.results); setMoreNodes(p.hasMore); } })
+      .catch((e: unknown) => { if (live) setNodeError(jumpServerFailure(e, "目录加载失败，可继续浏览全部资产。", "jumpserver_nodes_failed")); })
+      .finally(() => { if (live) setNodesLoading(false); });
     return () => { live = false; };
-  }, [profile.id, identity.generation, nodeOffset, revision]);
+  }, [profile.id, identity.generation, nodeOffset, nodeRevision]);
   useEffect(() => {
-    let live = true; setLoading(true); setSelected(null); setError("");
-    void listJumpServerAssets(profile.id, identity.generation, search, offset, node).then((p) => { if (live) setPage(p); }).catch((e: unknown) => { if (live) setError(message(e)); }).finally(() => { if (live) setLoading(false); });
+    let live = true; setLoading(true); setSelected(null); setError(null);
+    void listJumpServerAssets(profile.id, identity.generation, search, offset, node).then((p) => { if (live) setPage(p); }).catch((e: unknown) => { if (live) { setPage(null); setError(jumpServerFailure(e, "无法读取授权资产，请重试。", "jumpserver_assets_failed")); } }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [profile.id, identity.generation, search, offset, node, revision]);
   function selectNode(id: string | null) { setNode(id); setOffset(0); setSelected(null); }
+  function refreshDirectory() { setNodeOffset(0); setNodeRevision(r => r + 1); setRevision(r => r + 1); }
   return <div className="jumpserver__directory sidebar-motion" data-sidebar-visible={sidebarVisible} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") { e.preventDefault(); searchRef.current?.focus(); } }}>
-    <div className="jumpserver__toolbar"><div className="jumpserver__search"><Icon name="search" width="16" height="16" /><input ref={searchRef} aria-label="搜索授权资产" placeholder="搜索服务器名称或地址" maxLength={256} spellCheck={false} value={query} onChange={(e) => setQuery(e.target.value)} />{query && <button className="icon-button" type="button" aria-label="清除搜索" onClick={() => setQuery("")}><Icon name="close" width="14" height="14" /></button>}</div><Button disabled={loading} onClick={() => setRevision((r) => r + 1)}><Icon name="refresh" width="16" height="16" />刷新</Button><ConnectionViewToggle label="资产显示方式" value={view} onChange={changeView} /></div>
+    <div className="jumpserver__toolbar"><div className="jumpserver__search"><Icon name="search" width="16" height="16" /><input ref={searchRef} aria-label="搜索授权资产" placeholder="搜索服务器名称或地址" maxLength={256} spellCheck={false} value={query} onChange={(e) => setQuery(e.target.value)} />{query && <button className="icon-button" type="button" aria-label="清除搜索" onClick={() => setQuery("")}><Icon name="close" width="14" height="14" /></button>}</div><IconButton label="刷新" disabled={loading || nodesLoading} onClick={refreshDirectory}><Icon name="refresh" width="16" height="16" /></IconButton><ConnectionViewToggle label="资产显示方式" value={view} onChange={changeView} /></div>
     <div className="jumpserver__body"><nav inert={!sidebarVisible} aria-hidden={!sidebarVisible} className="jumpserver__nodes sidebar-motion-content" aria-label="授权资产目录"><button type="button" className={node === null ? "is-active" : ""} onClick={() => selectNode(null)}><Icon name="server" width="16" height="16" />全部授权资产</button>
       {[...nodes].sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true })).map((n) => <button type="button" key={n.id} className={node === n.id ? "is-active" : ""} title={n.name} onClick={() => selectNode(n.id)}><Icon name="folder" width="16" height="16" /><span>{n.name}</span></button>)}
-      {moreNodes && <Button onClick={() => setNodeOffset((n) => n + 50)}>加载更多目录</Button>}{nodeError && <p role="alert">目录加载失败，可继续浏览全部资产。<Button onClick={() => setRevision((r) => r + 1)}>重试</Button></p>}
+      {moreNodes && !nodeError && <Button disabled={nodesLoading} onClick={() => setNodeOffset((n) => n + 50)}>加载更多目录</Button>}{nodeError && <JumpServerError failure={nodeError}><Button onClick={() => setNodeRevision((r) => r + 1)}>重试加载目录</Button></JumpServerError>}
     </nav><div className="jumpserver__assets">
-      {error && <p className="jumpserver__error" role="alert">{error}<Button onClick={() => setRevision((r) => r + 1)}>重试</Button></p>}
+      {error && <JumpServerError failure={error}><Button onClick={() => setRevision((r) => r + 1)}>重试加载资产</Button></JumpServerError>}
       <div className="jumpserver__asset-scroll" aria-busy={loading}>
         {loading ? <p className="jumpserver__empty" role="status">正在加载授权资产…</p> : !error && page?.results.length ?
           <JumpServerAssetViews assets={page.results} nodes={nodes} view={view} selectedId={selected?.id}
@@ -155,27 +161,29 @@ function AssetDirectory({ profile, identity, onTerminal, sidebarVisible }: { sid
 
 function AccountPicker({ profile, identity, asset, autoConnect, onTerminal }: { profile: JumpServerProfile; identity: JumpServerIdentity; asset: JumpServerAsset; autoConnect: number; onTerminal: (s: TerminalSession) => Promise<void> }) {
   const [accounts, setAccounts] = useState<JumpServerAccount[]>([]);
+  const [accountRevision, setAccountRevision] = useState(0);
   const [alias, setAlias] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<JumpServerFailure | null>(null);
   const autoHandled = useRef(-1);
   const selectRef = useRef<HTMLSelectElement>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true; let live = true;
+    setLoading(true); setError(null); setAccounts([]); setAlias("");
     void listJumpServerAccounts(profile.id, identity.generation, asset.id).then((list) => { if (live) { setAccounts(list); const valid = list.filter((a) => a.supported); setAlias(valid.length === 1 ? valid[0].alias : ""); } })
-      .catch((e: unknown) => { if (live) setError(message(e)); }).finally(() => { if (live) setLoading(false); });
+      .catch((e: unknown) => { if (live) setError(jumpServerFailure(e, "无法读取授权账号，请重试。", "jumpserver_accounts_failed")); }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; mounted.current = false; };
-  }, [profile.id, identity.generation, asset.id]);
+  }, [profile.id, identity.generation, asset.id, accountRevision]);
   async function connect(selectedAlias = alias) {
     if (busy || !selectedAlias) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     try {
       const session = await openJumpServerTerminal({ profileId: profile.id, generation: identity.generation, assetId: asset.id, assetName: asset.name, accountAlias: selectedAlias, accountLabel: accounts.find((a) => a.alias === selectedAlias)?.username || selectedAlias });
       // The terminal exists now; always hand it to the workbench, including fast navigation.
       await onTerminal(session);
-    } catch (e) { if (mounted.current) setError(message(e)); }
+    } catch (e) { if (mounted.current) setError(jumpServerFailure(e, "无法打开资产终端，请检查登录状态和资产授权后重试。", "jumpserver_terminal_failed")); }
     finally { if (mounted.current) setBusy(false); }
   }
   useEffect(() => {
@@ -189,11 +197,11 @@ function AccountPicker({ profile, identity, asset, autoConnect, onTerminal }: { 
   return <form className="jumpserver__account" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
     <strong title={asset.name}>{asset.name}</strong>
     {loading ? <span role="status">正在读取授权账号…</span> : <><label htmlFor="jumpserver-account">账号</label><select ref={selectRef} id="jumpserver-account" aria-label="资产授权账号" value={alias} disabled={busy} onChange={(e) => setAlias(e.target.value)}><option value="">请选择账号</option>{accounts.map((a) => <option key={a.alias} value={a.alias} disabled={!a.supported}>{a.name} · {a.username}{!a.supported ? "（需官方 Web）" : ""}</option>)}</select><Button variant="primary" type="submit" disabled={busy || !alias}>{busy ? "正在打开…" : "连接终端"}</Button>{accounts.length === 0 && !error && <span>无授权账号</span>}</>}
-    {error && <p className="jumpserver__error" role="alert">{error}</p>}
+    {error && <JumpServerError failure={error}>{accounts.length === 0 && !loading ? <Button onClick={() => setAccountRevision(r => r + 1)}>重试加载账号</Button> : null}</JumpServerError>}
   </form>;
 }
 
 function Confirmation({ title, busy, children, onCancel, onConfirm }: { title: string; busy: boolean; children: React.ReactNode; onCancel: () => void; onConfirm: () => void }) {
-  const ref = useDialogFocus();
-  return <div className="profile-editor-backdrop" role="presentation"><section ref={ref} className="profile-editor is-glass-overlay jumpserver__confirm" role="dialog" aria-modal="true" aria-label={title} onKeyDown={(e) => { if (e.key === "Escape" && !busy) onCancel(); }}><h2>{title}</h2>{children}<footer><Button autoFocus disabled={busy} onClick={onCancel}>取消</Button><Button disabled={busy} onClick={onConfirm}>{busy ? "正在处理…" : "确认"}</Button></footer></section></div>;
+  return <Dialog title={title} className="jumpserver__confirm" busy={busy} onClose={onCancel} initialFocusSelector="[data-cancel]"
+    footer={<><Button data-cancel disabled={busy} onClick={onCancel}>取消</Button><Button variant="danger" disabled={busy} onClick={onConfirm}>{busy ? "正在处理…" : "退出登录"}</Button></>}>{children}</Dialog>;
 }

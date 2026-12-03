@@ -4,6 +4,8 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(test)]
+mod delete_plan_tests;
 pub mod editor;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -1128,8 +1130,8 @@ impl SftpManager {
         remote_path: &str,
     ) -> AppResult<SftpDeletePreview> {
         let conn = self.connection(profile).await?;
-        let target = self.safe_recursive_target(&conn, remote_path).await?;
-        let plan = collect_delete_plan(&conn.sftp, &target).await?;
+        let target = self.safe_recursive_target(&conn, remote_path, None).await?;
+        let plan = collect_delete_plan(&conn.sftp, &target, None).await?;
         Ok(delete_preview(&target, &plan))
     }
 
@@ -1140,63 +1142,72 @@ impl SftpManager {
         remote_path: &str,
         operation_id: &str,
     ) -> AppResult<SftpDeleteResult> {
-        // Reset before the first remote await, so cancellation during plan collection survives.
-        self.cancelled_operations.lock().await.remove(operation_id);
-        let conn = self.connection(profile).await?;
-        let target = self.safe_recursive_target(&conn, remote_path).await?;
-        let plan = collect_delete_plan(&conn.sftp, &target).await?;
-        let total = plan.len() as u64;
-        let transfer = TransferContext {
-            operation_id,
-            profile_id: &profile.id,
-        };
-        emit_progress(
-            app,
-            &transfer,
-            TransferDirection::Delete,
-            &target,
-            0,
-            Some(total),
-            false,
-        );
-        let mut deleted = 0usize;
-        for item in &plan {
-            if self
-                .cancelled_operations
-                .lock()
-                .await
-                .contains(operation_id)
-            {
-                self.cancelled_operations.lock().await.remove(operation_id);
-                return Ok(SftpDeleteResult {
-                    deleted,
-                    total: plan.len(),
-                    cancelled: true,
-                });
-            }
-            let result = if item.is_dir {
-                conn.sftp.remove_dir(&item.path).await
-            } else {
-                conn.sftp.remove_file(&item.path).await
+        // Preserve cancellation queued before this command starts. Every result
+        // path below clears the marker instead of resetting it at entry.
+        let result: AppResult<SftpDeleteResult> = async {
+            let cancellation = Some((&*self.cancelled_operations, operation_id));
+            check_delete_cancellation(cancellation).await?;
+            let conn = self.connection(profile).await?;
+            let target = self
+                .safe_recursive_target(&conn, remote_path, cancellation)
+                .await?;
+            let plan = collect_delete_plan(&conn.sftp, &target, cancellation).await?;
+            let total = plan.len() as u64;
+            let transfer = TransferContext {
+                operation_id,
+                profile_id: &profile.id,
             };
-            result.map_err(sftp_error)?;
-            deleted += 1;
             emit_progress(
                 app,
                 &transfer,
                 TransferDirection::Delete,
                 &target,
-                deleted as u64,
+                0,
                 Some(total),
-                deleted == plan.len(),
+                false,
             );
+            let mut deleted = 0usize;
+            for item in &plan {
+                if self.operation_cancelled(operation_id).await {
+                    return Ok(SftpDeleteResult {
+                        deleted,
+                        total: plan.len(),
+                        cancelled: true,
+                    });
+                }
+                let result = if item.is_dir {
+                    conn.sftp.remove_dir(&item.path).await
+                } else {
+                    conn.sftp.remove_file(&item.path).await
+                };
+                result.map_err(sftp_error)?;
+                deleted += 1;
+                emit_progress(
+                    app,
+                    &transfer,
+                    TransferDirection::Delete,
+                    &target,
+                    deleted as u64,
+                    Some(total),
+                    deleted == plan.len(),
+                );
+            }
+            Ok(SftpDeleteResult {
+                deleted,
+                total: plan.len(),
+                cancelled: false,
+            })
         }
-        self.cancelled_operations.lock().await.remove(operation_id);
-        Ok(SftpDeleteResult {
-            deleted,
-            total: plan.len(),
-            cancelled: false,
-        })
+        .await;
+        self.clear_operation_cancellation(operation_id).await;
+        match result {
+            Err(error) if error.code == "sftp_cancelled" => Ok(SftpDeleteResult {
+                deleted: 0,
+                total: 0,
+                cancelled: true,
+            }),
+            result => result,
+        }
     }
 
     pub async fn cancel_operation(&self, operation_id: &str) {
@@ -1214,13 +1225,20 @@ impl SftpManager {
         self.cancelled_operations.lock().await.remove(operation_id)
     }
 
-    async fn safe_recursive_target(&self, conn: &SftpConn, remote_path: &str) -> AppResult<String> {
+    async fn safe_recursive_target(
+        &self,
+        conn: &SftpConn,
+        remote_path: &str,
+        cancellation: DeleteCancellation<'_>,
+    ) -> AppResult<String> {
+        check_delete_cancellation(cancellation).await?;
         let source = non_root_path(remote_path)?;
         let source_metadata = conn
             .sftp
             .symlink_metadata(source)
             .await
             .map_err(sftp_error)?;
+        check_delete_cancellation(cancellation).await?;
         // A symlink is deleted as the link itself. Canonicalizing it would follow
         // its target and could turn a link deletion into a recursive deletion.
         let target = if source_metadata.file_type().is_symlink() {
@@ -1232,12 +1250,14 @@ impl SftpManager {
                 .map(|path| normalize_dir(&path))
                 .map_err(sftp_error)?
         };
+        check_delete_cancellation(cancellation).await?;
         let home = conn
             .sftp
             .canonicalize(".")
             .await
             .map(|path| normalize_dir(&path))
             .map_err(sftp_error)?;
+        check_delete_cancellation(cancellation).await?;
         if target == "/" || target == home {
             return Err(AppError::new(
                 "sftp_protected_path",
@@ -1415,20 +1435,27 @@ struct DeletePlanItem {
     is_symlink: bool,
 }
 
-async fn collect_delete_plan(sftp: &SftpSession, root: &str) -> AppResult<Vec<DeletePlanItem>> {
+type DeleteCancellation<'a> = Option<(&'a Mutex<HashSet<String>>, &'a str)>;
+
+async fn check_delete_cancellation(cancellation: DeleteCancellation<'_>) -> AppResult<()> {
+    if let Some((cancelled, id)) = cancellation
+        && cancelled.lock().await.remove(id)
+    {
+        return Err(operation_cancelled_error());
+    }
+    Ok(())
+}
+
+async fn collect_delete_plan(
+    sftp: &SftpSession,
+    root: &str,
+    cancellation: DeleteCancellation<'_>,
+) -> AppResult<Vec<DeletePlanItem>> {
     let mut stack = vec![(root.to_string(), true, 0usize)];
     let mut plan = Vec::new();
-    let mut discovered = 0usize;
+    let mut scheduled = 1usize;
     while let Some((path, visit_children, depth)) = stack.pop() {
-        if visit_children {
-            discovered += 1;
-        }
-        if discovered > MAX_DELETE_ENTRIES {
-            return Err(AppError::new(
-                "sftp_delete_limit",
-                "目录条目超过 10000，无法安全递归删除。",
-            ));
-        }
+        check_delete_cancellation(cancellation).await?;
         if depth > MAX_DELETE_DEPTH {
             return Err(AppError::new(
                 "sftp_delete_limit",
@@ -1444,6 +1471,7 @@ async fn collect_delete_plan(sftp: &SftpSession, root: &str) -> AppResult<Vec<De
             continue;
         }
         let metadata = sftp.symlink_metadata(&path).await.map_err(sftp_error)?;
+        check_delete_cancellation(cancellation).await?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             plan.push(DeletePlanItem {
                 path,
@@ -1453,11 +1481,25 @@ async fn collect_delete_plan(sftp: &SftpSession, root: &str) -> AppResult<Vec<De
             continue;
         }
         let entries = sftp.read_dir(&path).await.map_err(sftp_error)?;
+        // Finish read_dir so the shared session's remote handle is closed.
+        check_delete_cancellation(cancellation).await?;
         stack.push((path.clone(), false, depth));
         for entry in entries {
             let name = entry.file_name();
             if name == "." || name == ".." {
                 continue;
+            }
+            scheduled += 1;
+            if scheduled > MAX_DELETE_ENTRIES {
+                check_delete_cancellation(cancellation).await?;
+                return Err(AppError::new(
+                    "sftp_delete_limit",
+                    "目录条目超过 10000，无法安全递归删除。",
+                ));
+            }
+            if scheduled.is_multiple_of(256) {
+                tokio::task::yield_now().await;
+                check_delete_cancellation(cancellation).await?;
             }
             stack.push((join_path(&path, &name), true, depth + 1));
         }

@@ -25,4 +25,7 @@ function Fixture() {
     <section hidden={page !== "home"}>主导航仍可使用</section>
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<ErrorBoundary><Fixture /></ErrorBoundary>);
+function Crash(): never {
+  throw new Error("synthetic private /internal/path token=fixture-secret");
+}
+createRoot(document.getElementById("root")!).render(<ErrorBoundary>{query.has("crash") ? <Crash /> : <Fixture />}</ErrorBoundary>);

@@ -1,6 +1,7 @@
 //! Optional real-peer test. Build/install lrzsz separately, then run:
-//! DSSH_TEST_RZ=/absolute/path/to/lrz cargo test lrzsz_pty -- --ignored --nocapture
-//! No SSH credentials or user files are used; uploads live in a temporary directory.
+//! DSSH_TEST_RZ=/absolute/path/to/lrz DSSH_TEST_SZ=/absolute/path/to/lsz cargo test lrzsz_pty -- --ignored --nocapture
+//! Set DSSH_TEST_SZ_3GIB=1 to include a full 3 GiB download (6 GiB of temporary disk space).
+//! These tests use generated files in a temporary directory.
 
 use super::{ZmodemFinishFilter, ZmodemProbe, flush_sender_output};
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
@@ -206,7 +207,17 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
     use zmodem2::Receiver;
 
     let sz = std::env::var("DSSH_TEST_SZ").expect("set DSSH_TEST_SZ to lsz/sz");
-    for (read_size, size) in [(32768, 2 * 1024 * 1024 + 17), (1, 1024), (1, 0)] {
+    let mut cases = vec![
+        (32768, 2 * 1024 * 1024 + 17, false),
+        (32768, 16 * 1024 * 1024 + 17, true),
+        (1, 1024, false),
+        (1, 0, false),
+    ];
+    let large = std::env::var_os("DSSH_TEST_SZ_3GIB").is_some();
+    if large {
+        cases.push((32768, 3 * 1024 * 1024 * 1024_u64, false));
+    }
+    for (read_size, size, drop_first_zrinit) in cases {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -214,8 +225,15 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
         let directory =
             std::env::temp_dir().join(format!("dssh-sz-test-{}-{unique}", std::process::id()));
         fs::create_dir(&directory).unwrap();
-        let payload: Vec<_> = (0..size).map(|index| (index % 256) as u8).collect();
-        fs::write(directory.join("payload.bin"), &payload).unwrap();
+        let payload: Vec<_> = (0..64 * 1024).map(|index| (index % 256) as u8).collect();
+        let mut source = fs::File::create(directory.join("payload.bin")).unwrap();
+        let mut remaining = size;
+        while remaining > 0 {
+            let len = remaining.min(payload.len() as u64) as usize;
+            source.write_all(&payload[..len]).unwrap();
+            remaining -= len as u64;
+        }
+        drop(source);
         let destination = directory.join("received.bin");
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -226,7 +244,7 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
             })
             .unwrap();
         let mut command = CommandBuilder::new("/bin/sh");
-        command.args(["-c", "stty -iexten; \"$1\" -b payload.bin; rc=$?; printf '\\r\\nDSSH_SZ_EXIT_%s\\r\\n' \"$rc\"", "sz-test", &sz]);
+        command.args(["-c", "stty -iexten; \"$1\" -b payload.bin 2>sender.log; rc=$?; printf '\\r\\nDSSH_SZ_EXIT_%s\\r\\n' \"$rc\"", "sz-test", &sz]);
         command.cwd(&directory);
         let mut peer = Peer {
             child: pty.slave.spawn_command(command).unwrap(),
@@ -235,7 +253,7 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
         drop(pty.slave);
         let mut reader = pty.master.try_clone_reader().unwrap();
         let mut writer = pty.master.take_writer().unwrap();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(8);
         let reader_thread = std::thread::spawn(move || {
             let mut bytes = vec![0; read_size];
             while let Ok(len) = reader.read(&mut bytes) {
@@ -252,7 +270,8 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
         let mut terminal = Vec::new();
         let mut completed = false;
         let mut transferred = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut zrinit_dropped = false;
+        let deadline = Instant::now() + Duration::from_secs(if large { 600 } else { 30 });
         loop {
             assert!(Instant::now() < deadline, "sz did not finish");
             if completed
@@ -266,13 +285,28 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
                 match receiver.poll() {
                     Action::WriteWire(bytes) => {
                         let len = bytes.len();
-                        writer.write_all(bytes).unwrap();
+                        if drop_first_zrinit && !zrinit_dropped {
+                            let initial = bytes.to_vec();
+                            receiver.wire_written(len);
+                            assert!(matches!(receiver.poll(), Action::Idle));
+                            receiver.timeout().unwrap();
+                            assert!(
+                                matches!(receiver.poll(), Action::WriteWire(retry) if retry == initial)
+                            );
+                            zrinit_dropped = true;
+                            continue;
+                        }
+                        writer.write_all(bytes).unwrap_or_else(|error| {
+                            let stderr = fs::read_to_string(peer.directory.join("sender.log"))
+                                .unwrap_or_default();
+                            panic!("sz reply failed at {transferred}/{size} bytes: {error}; sender: {stderr}");
+                        });
                         receiver.wire_written(len);
                         continue;
                     }
                     Action::Event(Event::FileStarted(info)) => {
                         assert_eq!(info.name, b"payload.bin");
-                        assert_eq!(info.size.unwrap().get() as usize, payload.len());
+                        assert_eq!(u64::from(info.size.unwrap().get()), size);
                         file = Some(tokio::io::BufWriter::with_capacity(
                             BUFFER_BYTES,
                             tokio::fs::File::create(&destination).await.unwrap(),
@@ -283,7 +317,7 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
                     Action::WriteFile(bytes) => {
                         let len = bytes.len();
                         file.as_mut().unwrap().write_all(bytes).await.unwrap();
-                        transferred += len;
+                        transferred += len as u64;
                         receiver.file_written(len).unwrap();
                         continue;
                     }
@@ -337,8 +371,18 @@ async fn lrzsz_pty_download_streams_binary_and_preserves_shell_tail() {
             }
         }
         assert!(peer.child.wait().unwrap().success());
-        assert_eq!(transferred, payload.len());
-        assert_eq!(fs::read(&destination).unwrap(), payload);
+        assert_eq!(zrinit_dropped, drop_first_zrinit);
+        assert_eq!(transferred, size);
+        let mut received = fs::File::open(&destination).unwrap();
+        assert_eq!(received.metadata().unwrap().len(), size);
+        let mut buffer = vec![0; payload.len()];
+        let mut remaining = size;
+        while remaining > 0 {
+            let len = remaining.min(buffer.len() as u64) as usize;
+            received.read_exact(&mut buffer[..len]).unwrap();
+            assert_eq!(&buffer[..len], &payload[..len]);
+            remaining -= len as u64;
+        }
         let visible = std::str::from_utf8(&terminal).unwrap();
         assert!(!visible.contains("**\u{18}B"));
         reader_thread.join().unwrap();

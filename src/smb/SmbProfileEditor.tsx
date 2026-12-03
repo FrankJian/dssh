@@ -1,3 +1,5 @@
+import { ConnectionSaveError } from "../ui/ConnectionSaveError";
+import { ConnectionFormGroup } from "../ui/ConnectionFormGroup";
 import { isMacOS } from "../platform";
 import { useId, useState, type FormEvent } from "react";
 import type { SmbProfile } from "../models/smb";
@@ -27,19 +29,17 @@ export function SmbProfileEditor({ profile, clone, initialTags, initialFolder, a
     : { id: "", name: "", folder: initialFolder ?? "", sharePath: "", driveLetter: "Z", favorite: false,
       tags: initialTags ?? [], description: "", createdAt: "", updatedAt: "" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [showDetails, setShowDetails] = useState(() => Boolean(draft.folder || draft.tags.length || draft.description));
+  const [error, setError] = useState<Error | null>(null);
   const titleId = useId();
-  const detailsId = useId();
   const tagsId = useId();
   function field<K extends keyof SmbProfile>(key: K, value: SmbProfile[K]) { setDraft((current) => ({ ...current, [key]: value })); }
   async function submit(event: FormEvent) {
     event.preventDefault(); if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     try {
       await saveSmbProfile({ ...draft, folder: normalizeConnectionFolder(draft.folder) });
       await onSaved(); onClose();
-    } catch (e) { setError(e instanceof Error ? e.message : "保存网络共享失败。"); }
+    } catch (e) { setError(e instanceof Error ? e : new Error("保存网络共享失败。")); }
     finally { setBusy(false); }
   }
   return <div className="profile-editor-backdrop" role="presentation">
@@ -57,52 +57,46 @@ export function SmbProfileEditor({ profile, clone, initialTags, initialFolder, a
       </header>
       <form className="smb-editor__form" onSubmit={submit}>
         <div className="smb-editor__body">
-          {error ? <div className="form-errors" role="alert">{error}</div> : null}
-          <label className="field">
-            <span>连接名称</span>
-            <input required maxLength={160} placeholder="例如：团队共享" value={draft.name}
-              onChange={(event) => field("name", event.target.value)} />
-          </label>
-          <div className="smb-editor__endpoint">
+          {error ? <ConnectionSaveError error={error} /> : null}
+          <ConnectionFormGroup title="共享信息" icon="folderOpen">
             <label className="field">
-              <span>共享路径</span>
-              <input className="smb-editor__path" required spellCheck={false} autoComplete="off"
-                placeholder={isMacOS ? "smb://server/share" : "\\\\server\\share"} value={draft.sharePath}
-                onChange={(event) => field("sharePath", event.target.value)} />
+              <span>连接名称</span>
+              <input autoFocus required maxLength={160} placeholder="例如：团队共享" value={draft.name}
+                onChange={(event) => field("name", event.target.value)} />
             </label>
-            {!isMacOS ? <label className="field">
-              <span>映射盘符</span>
-              <input className="smb-editor__drive" required maxLength={2} spellCheck={false}
-                placeholder="Z:" value={draft.driveLetter} onChange={(event) => field("driveLetter", event.target.value)} />
-            </label> : null}
-          </div>
-          <p className="smb-editor__credentials profile-form__hint">
-            <Icon name="shield" width="15" height="15" />
-            <span>{isMacOS
-              ? "在 Finder 登录时勾选「在我的钥匙串中记住此密码」，下次连接可复用凭据。"
-              : "要记住账号和密码，请在 Windows 凭据管理器中为该服务器添加凭据。"}</span>
-          </p>
-          <div className="smb-editor__details">
-            <button type="button" className="smb-editor__disclosure" aria-expanded={showDetails}
-              aria-controls={detailsId} onClick={() => setShowDetails((open) => !open)}>
-              <Icon name={showDetails ? "chevron-down" : "chevron-right"} width="14" height="14" />
-              <span>目录、标签和说明</span>
-              <span className="profile-form__hint">选填</span>
-            </button>
-            <div id={detailsId} className="smb-editor__metadata" hidden={!showDetails}>
-              <ConnectionFolderField value={draft.folder} disabled={busy} onChange={(value) => field("folder", value)} />
-              <div className="field">
-                <label htmlFor={tagsId}>标签</label>
-                <TagInput inputId={tagsId} placeholder="输入标签后按回车" value={draft.tags} suggestions={allTags}
-                  onChange={(tags) => field("tags", tags)} />
-              </div>
+            <div className="smb-editor__endpoint">
               <label className="field">
-                <span>说明</span>
-                <textarea rows={2} maxLength={4096} value={draft.description}
-                  onChange={(event) => field("description", event.target.value)} />
+                <span>共享路径</span>
+                <input className="smb-editor__path" required spellCheck={false} autoComplete="off"
+                  placeholder={isMacOS ? "smb://server/share" : "\\\\server\\share"} value={draft.sharePath}
+                  onChange={(event) => field("sharePath", event.target.value)} />
               </label>
+              {!isMacOS ? <label className="field">
+                <span>映射盘符</span>
+                <input className="smb-editor__drive" required maxLength={2} spellCheck={false}
+                  placeholder="Z:" value={draft.driveLetter} onChange={(event) => field("driveLetter", event.target.value)} />
+              </label> : null}
             </div>
-          </div>
+            <p className="smb-editor__credentials profile-form__hint">
+              <Icon name="shield" width="15" height="15" />
+              <span>{isMacOS
+                ? "在 Finder 登录时勾选「在我的钥匙串中记住此密码」，下次连接可复用凭据。"
+                : "要记住账号和密码，请在 Windows 凭据管理器中为该服务器添加凭据。"}</span>
+            </p>
+          </ConnectionFormGroup>
+          <ConnectionFormGroup title="目录、标签与说明" icon="folder" collapsible>
+                <ConnectionFolderField value={draft.folder} disabled={busy} onChange={(value) => field("folder", value)} />
+                <div className="field">
+                  <label htmlFor={tagsId}>标签</label>
+                  <TagInput inputId={tagsId} placeholder="输入标签后按回车" value={draft.tags} suggestions={allTags}
+                    onChange={(tags) => field("tags", tags)} />
+                </div>
+                <label className="field">
+                  <span>说明</span>
+                  <textarea rows={2} maxLength={4096} value={draft.description}
+                    onChange={(event) => field("description", event.target.value)} />
+                </label>
+          </ConnectionFormGroup>
         </div>
         <footer className="smb-editor__footer">
           <Button disabled={busy} onClick={onClose}>取消</Button>

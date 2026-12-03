@@ -291,6 +291,7 @@ mod tests {
             session_id: "pty".into(),
             status: crate::models::terminal::SessionStatus::Disconnected,
             message: None,
+            failure: None,
         });
         assert!(!events.lock().unwrap().iter().any(|e| e["type"] == "status"));
         while stream.subscribers["main"].acknowledged < text.len() as u64 {

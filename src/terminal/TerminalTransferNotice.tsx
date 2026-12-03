@@ -12,9 +12,11 @@ export function TerminalTransferNotice({ transfers, onCancel }: TerminalTransfer
     <div aria-live="polite" className="terminal-transfer-notices">
       {transfers.map((transfer) => {
         const isActive = transfer.state === "transferring" || transfer.state === "awaitingSelection" || transfer.state === "awaitingConflict";
-        const percentage = transfer.total && transfer.total > 0
+        const percentage = transfer.total != null && transfer.total > 0
           ? Math.min(100, Math.round((transfer.transferred / transfer.total) * 100))
-          : 0;
+          : undefined;
+        const waitingForFileInfo = transfer.direction === "download"
+          && transfer.total == null && !transfer.fileName && transfer.transferred === 0;
         const title = transfer.state === "awaitingConflict"
           ? "等待处理同名文件"
           : transfer.state === "awaitingSelection"
@@ -50,10 +52,15 @@ export function TerminalTransferNotice({ transfers, onCancel }: TerminalTransfer
             ) : null}
             {transfer.state === "transferring" ? (
               <>
-                <progress aria-label="当前终端文件传输进度" max={100} value={transfer.total && transfer.total > 0 ? percentage : undefined} />
+                <progress aria-label="当前终端文件传输进度" max={100} value={percentage} />
                 <div className="terminal-transfer-notice__progress-label">
-                  {transfer.total && transfer.total > 0 ? `${percentage}% · ` : ""}{formatBytes(transfer.transferred)}
-                  {transfer.total === undefined ? "" : ` / ${formatBytes(transfer.total)}`}
+                  {waitingForFileInfo
+                    ? "等待远端发送文件信息…"
+                    : <>
+                        {percentage === undefined ? "" : `${percentage}% · `}
+                        {formatBytes(transfer.transferred)}
+                        {transfer.total == null ? "" : ` / ${formatBytes(transfer.total)}`}
+                      </>}
                 </div>
               </>
             ) : null}

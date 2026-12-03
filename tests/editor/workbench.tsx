@@ -135,7 +135,8 @@ function Fixture() {
     { id: "empty-b", title: "文本编辑器", workspace: { ...workspace, rootPath: null } },
     { id: workspace.id, title: "project", workspace },
   ]).map((item) => ({ ...item, sourceLabel: item.source, kind: "editor" as const, icon: "editor" as const, renameValue: item.title, active: item.id === chromeActive }));
-  const allChromeTabs = [...chromeTabs, { id: "ssh-reference", kind: "ssh" as const, title: "118.31.169.7", active: chromeActive === "ssh-reference", icon: "connections" as const }];
+  const sshTitle = new URLSearchParams(location.search).has("longTab") ? "staging-observability-archive-01.example.test" : "118.31.169.7";
+  const allChromeTabs = [...chromeTabs, { id: "ssh-reference", kind: "ssh" as const, title: sshTitle, active: chromeActive === "ssh-reference", icon: "connections" as const }];
   const chromeEditorActive = chromeActive !== "ssh-reference";
   return <main style={{ height: "100vh", display: "flex", flexDirection: "column" }}>{chromeFixture ? <header className={`titlebar${nativeChromeFixture && chromeEditorActive ? " titlebar--editor" : ""}`}><div className="titlebar__workspace"><WorkspaceTabStrip tabs={allChromeTabs} onSelect={tab => setChromeActive(tab.id)} onDuplicate={() => {}} onRename={() => {}} onClose={() => {}} onCloseMany={() => {}} /></div><div className="titlebar__drag" />{nativeChromeFixture && chromeEditorActive ? <div className="titlebar__editor-center" ref={setTitlebarHost} /> : null}<button className="tab-action titlebar__new-terminal" aria-label="新建本地终端"><Icon name="plus" height="16" width="16" /></button><button className="tab-action titlebar__new-editor" aria-label="新建文本编辑器"><Icon name="editor" height="16" width="16" /></button></header> : <nav>
     <button onClick={() => setLocked((v) => !v)}>切换锁定</button><button onClick={() => setVisible((v) => !v)}>切换可见</button>

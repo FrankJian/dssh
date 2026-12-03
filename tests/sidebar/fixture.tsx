@@ -2,13 +2,30 @@
 import { createRoot } from "react-dom/client";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emptyRdpProfile } from "../../src/models/rdp";
+import { connectionFormFixture } from "./connectionFormFixture";
 import "../../src/theme/global.css";
 const query = new URLSearchParams(location.search);
+const formFixture = connectionFormFixture(query);
+if (query.has("sidebarWidth")) localStorage.setItem("dssh.ssh.panelWidth", query.get("sidebarWidth")!);
 localStorage.setItem("dssh.navigation.icons.v3", JSON.stringify(["sessions", "connections", "tools", "sftp", "s3", "artifactory", "editor", "browser", "assistant"]));
 if (query.has("theme")) localStorage.setItem("dssh.theme", query.get("theme")!);
 if (query.has("color")) localStorage.setItem("dssh.app.paletteColor", query.get("color")!);
 if (query.has("reset")) { localStorage.removeItem("dssh.sidebar.collapsed"); localStorage.removeItem("dssh.editor.workspaces.v1"); }
+const connectionList = query.has("connectionList");
+const sessionSidebar = query.has("sessionSidebar");
+const sidebarSessions = [
+  { id: "ssh-ready", profileId: "ssh-dev", kind: "ssh", title: "开发服务器", status: "connected" },
+  { id: "ssh-failed", profileId: "ssh-dev", kind: "ssh", title: "开发服务器", status: "failed",
+    failure: { code: "ssh_authentication", summary: "SSH 认证失败，请检查用户名和凭据。" } },
+];
+if (connectionList) localStorage.setItem("dssh.sessionManager.view", "list");
 let browser: { id: string; owner: string; title: string; url: string; loading: boolean } | null = null;
+let updateChecks = 0;
+const closedUpdateResources: number[] = [];
+let artifactoryRootRequests = 0;
+let releaseArtifactoryRefresh: (() => void) | undefined;
+window.addEventListener("fixture:release-artifactory-refresh", () => releaseArtifactoryRefresh?.());
 const issue = (message: string) => {
   let report = document.getElementById("fixture-error");
   if (!report) { report = document.createElement("pre"); report.id = "fixture-error"; Object.assign(report.style, { position: "fixed", bottom: "0", right: "0", zIndex: "99999", color: "#fff", background: "#8b2323", maxWidth: "80vw" }); document.body.append(report); }
@@ -18,6 +35,79 @@ window.addEventListener("error", e => issue(e.message));
 window.addEventListener("unhandledrejection", e => issue(String(e.reason)));
 mockWindows("main");
 mockIPC((command, args) => {
+  const formResult = formFixture?.(command, args);
+  if (formResult) return formResult.value;
+  if (query.has("artifactoryQA")) {
+    if (command === "list_artifactory_profiles") return [
+      { id: "art-a", name: "构件库 A", baseUrl: "https://a.example.test", hasToken: true },
+      { id: "art-b", name: "构件库 B", baseUrl: "https://b.example.test", hasToken: true },
+    ];
+    if (command === "artifactory_repositories") return [{ key: args?.profileId === "art-a" ? "repo-a" : "repo-b", type: "LOCAL", packageType: "Generic" }];
+    if (command === "artifactory_list_folder") {
+      if (args?.profileId === "art-a" && ++artifactoryRootRequests === 2 && query.has("staleRefresh")) {
+        document.documentElement.dataset.artifactoryRefreshPending = "true";
+        return new Promise(resolve => {
+          releaseArtifactoryRefresh = () => {
+            resolve({ children: [{ uri: "/stale-a.txt", folder: false }] });
+            document.documentElement.dataset.artifactoryRefreshReleased = "true";
+          };
+        });
+      }
+      return { children: [{ uri: args?.profileId === "art-a" ? "/a.txt" : "/b.txt", folder: false }] };
+    }
+    if (command === "artifactory_item_info") return { size: "1024", properties: {}, checksums: {} };
+    if (command === "save_artifactory_profile") {
+      if (query.has("artifactorySaveSuccess")) {
+        const request = args?.request as { id?: string; name: string; baseUrl: string; token?: string };
+        document.documentElement.dataset.artifactoryKeptToken = String(request.token === undefined);
+        return { id: request.id ?? "art-new", name: request.name, baseUrl: request.baseUrl, hasToken: true };
+      }
+      throw { code: "storage_error", message: "synthetic internal fixture-secret" };
+    }
+    if (command === "plugin:dialog|open" || command === "plugin:dialog|save") throw new Error("synthetic picker fixture-secret");
+  }
+  if (command === "plugin:updater|check" && query.has("updateFailure")) {
+    if (++updateChecks === 1) throw new Error("synthetic updater proxy http://fixture-user:fixture-secret@proxy.invalid");
+    return null;
+  }
+  if (command === "app_update_endpoint_diagnostics" && query.has("updateFailure")) {
+    return [{ url: "https://github.com/FrankJian/dssh/releases/latest/download/latest.json", error: "更新服务器返回了非成功状态。", failure: "http", httpStatus: 503 }];
+  }
+  if (command === "plugin:updater|check" && query.has("updateResource")) {
+    return { rid: ++updateChecks, currentVersion: "0.7.0-fixture", version: "99.0.0-fixture", body: "合成更新", rawJson: {} };
+  }
+  if (command === "plugin:updater|download_and_install" && query.has("updateResource")) {
+    throw new Error("synthetic install failure /private/fixture-secret");
+  }
+  if (command === "plugin:resources|close" && query.has("updateResource")) {
+    closedUpdateResources.push(args?.rid as number);
+    document.documentElement.dataset.closedUpdateResources = JSON.stringify(closedUpdateResources);
+    return;
+  }
+  if (command === "export_profiles_yaml") return "profiles: []\n";
+  if (command === "plugin:app|version") return "0.7.0-fixture";
+  if (command === "plugin:app|tauri_version") return "2.0.0-fixture";
+  if (query.has("backgroundPickerError") && command === "plugin:dialog|open") {
+    throw new Error("synthetic native picker failure /internal/path fixture-secret");
+  }
+  if (sessionSidebar && command === "list_ssh_sessions") return sidebarSessions;
+  if (sessionSidebar && command === "subscribe_terminal_output") {
+    return { session: sidebarSessions.find((session) => session.id === args?.sessionId), data: "", startOffset: 0, endOffset: 0 };
+  }
+  if (sessionSidebar && ["unsubscribe_terminal_output", "resize_ssh_session"].includes(command)) return;
+  if (query.has("connectionFormError") && command === "save_rdp_profile") {
+    throw { code: "storage_error", message: "synthetic internal path", details: { secret: "synthetic sensitive value" } };
+  }
+  if (connectionList && command === "list_ssh_profiles") {
+    const defaults = { host: "server.example.test", port: 22, username: "dev", authMethod: "password", favorite: false, createdAt: "", updatedAt: "" };
+    return [
+      { ...defaults, id: "ssh-dev", name: "开发服务器", icon: "server", folder: "工程/开发", tags: ["开发"] },
+      { ...defaults, id: "sftp-build", name: "构建产物", connectionType: "sftp", icon: "folder", tags: ["构建", "共享"] },
+    ];
+  }
+  if (connectionList && command === "list_rdp_profiles") {
+    return [{ ...emptyRdpProfile(), id: "rdp-test", name: "Windows 测试机", host: "desktop.example.test", username: "qa", skipCertificateVerification: true }];
+  }
   if (command === "list_system_font_families") return ["Fixture Mono"];
   if (command === "list_jumpserver_profiles") return [{ id: "fixture-jms", name: "JumpServer 验收", coreUrl: "https://fixture.invalid", keyId: "", orgId: "fixture", hasCredential: false, authKind: "password", username: "fixture", sshProfileId: null }];
   if (command === "jumpserver_identity") return { userId: "fixture", username: "fixture", orgId: "fixture", generation: "fixture-generation" };

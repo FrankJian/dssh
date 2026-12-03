@@ -25,6 +25,32 @@ pub struct TerminalSession {
     pub title: String,
     pub kind: TerminalSessionKind,
     pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<SshSessionFailure>,
+}
+
+/// An allowlisted diagnostic. Error chains and remote output are not included.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSessionFailure {
+    pub code: SshSessionFailureCode,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+pub enum SshSessionFailureCode {
+    #[serde(rename = "ssh_authentication")]
+    Authentication,
+    #[serde(rename = "ssh_proxy")]
+    Proxy,
+    #[serde(rename = "ssh_session")]
+    Session,
+    #[serde(rename = "ssh_connection_refused")]
+    ConnectionRefused,
+    #[serde(rename = "ssh_timeout")]
+    Timeout,
+    #[serde(rename = "ssh_host_identity")]
+    HostIdentity,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -122,6 +148,8 @@ pub struct TerminalStatusEvent {
     pub session_id: String,
     pub status: SessionStatus,
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<SshSessionFailure>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,6 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SessionStatus, TerminalSession, TerminalSize } from "../models";
+import type { SshSessionFailure } from "../models/terminal";
 import { invokeCommand } from "./tauri";
 
 export interface StartSshSessionRequest {
@@ -51,6 +52,7 @@ export interface TerminalStatusEvent {
   sessionId: string;
   status: SessionStatus;
   message?: string;
+  failure?: SshSessionFailure;
 }
 
 export interface TerminalTransferPromptEvent {
@@ -73,7 +75,7 @@ export interface TerminalTransferStatusEvent extends TerminalTransferPromptEvent
   fileIndex?: number;
   fileCount?: number;
   transferred: number;
-  total?: number;
+  total?: number | null;
   message?: string;
 }
 

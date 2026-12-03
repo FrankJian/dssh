@@ -75,7 +75,7 @@ export function useTerminalSessions(
   const targetTrackersRef = useRef(new Map<string, TerminalTargetTracker>());
   // Status and output now share a channel. Retain status received while a
   // subscription is being attached, before its React session row exists.
-  const latestSessionStatusesRef = useRef(new Map<string, TerminalSession["status"]>());
+  const latestSessionStatusesRef = useRef(new Map<string, Pick<TerminalSession, "status" | "failure">>());
 
   // Mirror of `sessions` so async callbacks (e.g. reconnect) can read the
   // latest list without becoming stale or churning their identity.
@@ -128,8 +128,8 @@ export function useTerminalSessions(
   }, []);
 
   const withLatestStatus = useCallback((session: TerminalSession): TerminalSession => {
-    const status = latestSessionStatusesRef.current.get(session.id);
-    return status ? { ...session, status } : session;
+    const current = latestSessionStatusesRef.current.get(session.id);
+    return current ? { ...session, ...current } : session;
   }, []);
 
   const pushOutput = useCallback((sessionId: string, data: string) => {
@@ -211,7 +211,7 @@ export function useTerminalSessions(
     commandOutputTracker(event.sessionId)?.output(event.data);
     const pushed = pushOutput(event.sessionId, event.data);
     if (pushed?.activity === "idle") {
-      const status = latestSessionStatusesRef.current.get(event.sessionId);
+      const status = latestSessionStatusesRef.current.get(event.sessionId)?.status;
       if (status === undefined || status === "connected") commandCompleted(event.sessionId);
     }
     return pushed?.consumed;
@@ -243,8 +243,9 @@ export function useTerminalSessions(
       activityTrackersRef.current.set(sessionId, activity);
       updateCommandActivity(sessionId, restoreActivity
         ? activity.restoreFromOutput(snapshot.data, activityHint) : activity.observeOutput(snapshot.data));
-      const status = snapshot.session.status;
-      latestSessionStatusesRef.current.set(sessionId, status);
+      const { status, failure } = snapshot.session;
+      latestSessionStatusesRef.current.set(sessionId, { status, failure });
+      setSessions((previous) => previous.map((session) => session.id === sessionId ? { ...session, status, failure } : session));
       if (RECONNECT_ON_INPUT_STATUSES.has(status) || status === "reconnecting") {
         pushOutput(sessionId, OFFLINE_TERMINAL_MODES);
       }
@@ -337,7 +338,8 @@ export function useTerminalSessions(
   statusOutputRef.current = (event) => {
     if (!outputStreamRef.current?.has(event.sessionId)) return;
     if (event.status !== "connected") commandOutputTracker(event.sessionId)?.reset(event.status === "reconnecting");
-    latestSessionStatusesRef.current.set(event.sessionId, event.status);
+    const { status, failure } = event;
+    latestSessionStatusesRef.current.set(event.sessionId, { status, failure });
     if (event.status === "reconnecting") {
       const address = targetTrackerForSession(event.sessionId).resetConnection();
       setTargetAddresses((current) => {
@@ -350,7 +352,7 @@ export function useTerminalSessions(
     }
     setSessions((currentSessions) =>
       currentSessions.map((session) =>
-        session.id === event.sessionId ? { ...session, status: event.status } : session,
+        session.id === event.sessionId ? { ...session, status, failure } : session,
       ),
     );
     if (event.status !== "connected") {
@@ -489,7 +491,7 @@ export function useTerminalSessions(
   }, []);
 
   const handleTerminalKey = useCallback((sessionId: string, event: KeyboardEvent) => {
-    const status = latestSessionStatusesRef.current.get(sessionId)
+    const status = latestSessionStatusesRef.current.get(sessionId)?.status
       ?? sessionsRef.current.find((session) => session.id === sessionId)?.status;
     if (status && RECONNECT_ON_INPUT_STATUSES.has(status)) {
       // Modifier keys can be the start of a workspace shortcut.
@@ -544,7 +546,7 @@ export function useTerminalSessions(
     if (!session) {
       return;
     }
-    const status = latestSessionStatusesRef.current.get(sessionId) ?? session.status;
+    const status = latestSessionStatusesRef.current.get(sessionId)?.status ?? session.status;
     if (RECONNECT_ON_INPUT_STATUSES.has(status) || status === "reconnecting"
       || status === "exited" || status === "disconnecting" || manualReconnectsRef.current.has(sessionId)) return;
     commandOutputTracker(sessionId)?.input(data);

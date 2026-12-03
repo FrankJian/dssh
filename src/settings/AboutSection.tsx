@@ -3,17 +3,19 @@ import { getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isMacOS } from "../platform";
 import {
   checkForUpdate,
   isUpdateCheckOnStartupEnabled,
   UPDATE_CHECK_ON_STARTUP_KEY,
   UPDATE_PROXY_KEY,
+  type UpdateEndpointDiagnostic,
 } from "../services/appUpdateService";
 import { invokeCommand } from "../services/tauri";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { ErrorDetails } from "../ui/ErrorDetails";
 
 interface AppInfo {
   version: string;
@@ -27,12 +29,7 @@ type UpdateState =
   | { phase: "available"; update: Update }
   | { phase: "downloading"; version: string; downloaded: number; total: number | null }
   | { phase: "installing" }
-  | { phase: "error"; message: string; attempts?: UpdateEndpointDiagnostic[] };
-
-interface UpdateEndpointDiagnostic {
-  url: string;
-  error: string | null;
-}
+  | { phase: "error"; stage: "check" | "install"; attempts?: UpdateEndpointDiagnostic[] };
 
 const ISSUE_TRACKER_URL = "https://github.com/FrankJian/dssh/issues";
 const APP_DISPLAY_NAME = "Duo SSH";
@@ -69,8 +66,17 @@ export function AboutSection() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [update, setUpdate] = useState<UpdateState>({ phase: "idle" });
+  const updateResource = useRef<Update | null>(null);
+  const checkGeneration = useRef(0);
   const [proxy, setProxy] = useState<string>(() => localStorage.getItem(UPDATE_PROXY_KEY) ?? "");
   const [checkOnStartup, setCheckOnStartup] = useState(isUpdateCheckOnStartupEnabled);
+
+  useEffect(() => () => {
+    checkGeneration.current++;
+    const resource = updateResource.current;
+    updateResource.current = null;
+    void resource?.close().catch(() => {});
+  }, []);
 
   useEffect(() => {
     localStorage.setItem(UPDATE_PROXY_KEY, proxy);
@@ -126,18 +132,28 @@ export function AboutSection() {
   }
 
   async function handleCheckUpdate() {
+    const generation = ++checkGeneration.current;
     setUpdate({ phase: "checking" });
     const trimmedProxy = proxy.trim();
+    const previous = updateResource.current;
+    updateResource.current = null;
+    await previous?.close().catch(() => {});
     try {
       // The same proxy is reused for the download, so an update found through
       // it can also be installed through it.
       const found = await checkForUpdate(trimmedProxy);
+      if (generation !== checkGeneration.current) {
+        await found?.close().catch(() => {});
+        return;
+      }
+      updateResource.current = found;
       if (!found) {
         setUpdate({ phase: "uptodate" });
         return;
       }
       setUpdate({ phase: "available", update: found });
-    } catch (error) {
+    } catch {
+      if (generation !== checkGeneration.current) return;
       let attempts: UpdateEndpointDiagnostic[] | undefined;
       try {
         attempts = await invokeCommand<UpdateEndpointDiagnostic[]>(
@@ -145,11 +161,12 @@ export function AboutSection() {
           { proxy: trimmedProxy || null },
         );
       } catch {
-        // Keep the updater's own error when diagnostics are unavailable.
+        // A failed probe does not prevent retrying the updater.
       }
+      if (generation !== checkGeneration.current) return;
       setUpdate({
         phase: "error",
-        message: error instanceof Error ? error.message : String(error),
+        stage: "check",
         attempts,
       });
     }
@@ -175,10 +192,10 @@ export function AboutSection() {
       setUpdate({ phase: "installing" });
       // Restart into the freshly installed version.
       await relaunch();
-    } catch (error) {
+    } catch {
       setUpdate({
         phase: "error",
-        message: error instanceof Error ? error.message : String(error),
+        stage: "install",
       });
     }
   }
@@ -265,17 +282,21 @@ export function AboutSection() {
 
         {update.phase === "error" ? (
           <div className="about-update about-update--error" role="alert">
-            <div>检查或安装更新失败：{update.message}</div>
-            {update.attempts?.length ? (
-              <ul className="about-update__attempts">
-                {update.attempts.map((attempt) => (
-                  <li key={attempt.url}>
-                    <code>{attempt.url}</code>
-                    <span>{attempt.error ?? "可访问，但更新清单未能通过校验。"}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            <div>{update.stage === "check" ? "无法检查更新，请检查网络与代理后重试。" : "更新未能完成，请重新检查更新后重试。"}</div>
+            <ErrorDetails key={update.stage} code={update.stage === "check" ? "update_check_failed" : "update_install_failed"}>
+              {update.attempts?.length ? (
+                <ul className="about-update__attempts">
+                  {update.attempts.map((attempt) => (
+                    <li key={attempt.url}>
+                      <code>{attempt.url}</code>
+                      {attempt.httpStatus != null ? <span>HTTP {attempt.httpStatus}</span> : null}
+                      {attempt.failure ? <code>{attempt.failure}</code> : null}
+                      <span>{attempt.error ?? "地址可访问；更新清单和签名的校验结果以更新检查为准。"}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </ErrorDetails>
           </div>
         ) : null}
 

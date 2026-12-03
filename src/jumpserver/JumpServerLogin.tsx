@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { JumpServerIdentity, JumpServerProfile } from "../models/jumpserver";
 import { cancelJumpServerLogin, jumpServerIdentity, loginJumpServer, logoutJumpServer, verifyJumpServerOtp } from "../services/jumpserverService";
 import { Button } from "../ui/Button";
+import { JumpServerError, jumpServerFailure, type JumpServerFailure } from "./JumpServerError";
 
 export function JumpServerLogin({ profile, onReady, onCancel }: {
   profile: JumpServerProfile;
@@ -12,7 +13,7 @@ export function JumpServerLogin({ profile, onReady, onCancel }: {
   const [otp, setOtp] = useState("");
   const [challenge, setChallenge] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<JumpServerFailure | null>(null);
   const attempt = useRef(0);
   const pending = useRef<string | null>(null);
   const passwordMode = profile.authKind === "password";
@@ -24,7 +25,7 @@ export function JumpServerLogin({ profile, onReady, onCancel }: {
   async function submit(event: FormEvent) {
     event.preventDefault(); if (busy) return;
     const current = ++attempt.current;
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     const supplied = secret; const code = otp; setSecret(""); setOtp("");
     try {
       const identity = onCancel ? await jumpServerIdentity(profile.id) : null;
@@ -37,23 +38,23 @@ export function JumpServerLogin({ profile, onReady, onCancel }: {
       }
       if (result.status === "ready") { pending.current = null; setChallenge(null); onReady(result.identity); }
       else { pending.current = result.challengeId; setChallenge(result.challengeId); }
-    } catch (e) { if (attempt.current === current) setError(e instanceof Error ? e.message : "登录失败。"); }
+    } catch (e) { if (attempt.current === current) setError(jumpServerFailure(e, "登录未完成，请检查认证信息后重试。", "jumpserver_login_failed")); }
     finally { if (attempt.current === current) setBusy(false); }
   }
   async function cancel() {
-    attempt.current++; setBusy(true); setError("");
+    attempt.current++; setBusy(true); setError(null);
     try {
       if (onCancel && challenge) await cancelJumpServerLogin(profile.id, challenge);
       else await logoutJumpServer(profile.id);
       pending.current = null; setChallenge(null); setSecret(""); setOtp("");
-    } catch (e) { setError(e instanceof Error ? e.message : "取消登录失败。"); }
+    } catch (e) { setError(jumpServerFailure(e, "取消登录未完成，请重试。", "jumpserver_cancel_failed")); }
     finally { setBusy(false); }
   }
   return <form className={onCancel ? "jumpserver__login jumpserver__login--inline" : "jumpserver__login"} onSubmit={submit}>
     {!onCancel && <h2>{challenge ? "验证 OTP" : "登录资产工作台"}</h2>}
     {onCancel && <p>登录「{profile.name}」后继续当前操作。<br />{profile.coreUrl}</p>}
     {(!onCancel || challenge) && <p>{challenge ? `已验证 ${profile.username} 的密码，请输入认证器当前的 OTP 验证码。` : passwordMode ? "使用 JumpServer 用户名和密码登录；服务端要求时，再输入 OTP。" : "使用 Access Key 查询当前用户的授权资产。"}</p>}
-    {error && <p className="jumpserver__error" role="alert">{error}</p>}
+    {error && <JumpServerError failure={error} />}
     {passwordMode && !challenge && <label className="field"><span>用户名</span><input readOnly autoComplete="username" value={profile.username} /></label>}
     {challenge ? <label className="field"><span>OTP 验证码</span><input autoFocus required type="password" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,8}" minLength={6} maxLength={8} value={otp} onChange={(e) => setOtp(e.target.value)} disabled={busy} /><small className="profile-form__hint">验证码仅用于本次验证，不会保存。验证会话最长保留 5 分钟。</small></label> :
       <label className="field"><span>{passwordMode ? "密码" : "Access Key Secret"}{profile.hasCredential ? "（留空使用系统凭据库）" : ""}</span><input type="password" autoComplete={passwordMode ? "current-password" : "off"} maxLength={4096} value={secret} onChange={(e) => setSecret(e.target.value)} disabled={busy} /></label>}

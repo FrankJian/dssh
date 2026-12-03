@@ -68,16 +68,17 @@ export function ConnectionCard({
         {profile.tags.length > visibleTagCount ? <span className="conn-card__tag conn-card__tag--overflow" title={profile.tags.slice(visibleTagCount).join("、")}>+{profile.tags.length - visibleTagCount}</span> : null}
       </div> : null}
 
-      {variant === "list" ? <span className="conn-card__type">{typeLabel}</span> : null}
+      {variant === "list" ? <span className="conn-card__type" title={typeLabel}>{type === "smb" ? "SMB" : typeLabel}</span> : null}
 
       <div className="conn-card__actions">
-        <button className="conn-card__connect" aria-label={`${actionLabel} ${profile.name}`} onClick={onConnect} type="button">
-          <Icon name="play" height="14" width="14" /><span>{actionLabel}</span>
+        <button className="conn-card__connect" aria-label={`${actionLabel} ${profile.name}`} title={actionLabel} onClick={onConnect} type="button">
+          <Icon name={variant === "list" ? (type === "sftp" || type === "smb" ? "folderOpen" : "arrowRight") : "play"} height="14" width="14" />
+          <span>{variant === "list" && type === "smb" ? "打开共享" : actionLabel}</span>
         </button>
         <div className="conn-card__tools" role="group" aria-label="连接操作">
-          {onOpenSftp ? <IconButton label="打开 SFTP" onClick={onOpenSftp}><Icon name="folder" height="16" width="16" /></IconButton> : null}
+          {onOpenSftp ? <IconButton label="打开 SFTP" onClick={onOpenSftp}><Icon name="folderOpen" height="16" width="16" /></IconButton> : null}
           {onDisconnect ? <IconButton label="断开盘符映射" onClick={onDisconnect}><Icon name="close" height="16" width="16" /></IconButton> : null}
-          <IconButton label="编辑" onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onEdit(); }}><Icon name="edit" height="16" width="16" /></IconButton>
+          <IconButton className="conn-card__edit" label="编辑" onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onEdit(); }}><Icon name="edit" height="16" width="16" /></IconButton>
           <IconButton label="克隆" onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onClone(); }}><Icon name="copy" height="16" width="16" /></IconButton>
           <IconButton className="conn-card__delete" label="删除" onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onDelete(); }}><Icon name="trash" height="16" width="16" /></IconButton>
         </div>

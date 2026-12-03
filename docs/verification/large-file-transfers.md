@@ -39,4 +39,14 @@
 
 类型检查、生产构建、SFTP 37 项回归、Rust fmt、严格 Clippy 均通过；sz 吞吐跟进后的 Rust 单元测试 313 通过、8 项依其原有条件忽略。大稀疏文件 IO/选择测试仅在 Unix 运行，避免 Windows CI 意外分配多 GiB 实际磁盘；协议与大小转换测试跨平台保留。生产构建存在既有大 chunk 提示。
 
-尚未完成 Windows WebView2 原生检查、真实 SSH/JumpServer 上完整多 GiB 双向传输、慢盘/丢包/断线组合及端到端吞吐基准。用户所报约 500 MiB 失败仍缺少原始错误和复现环境，不能确认这次 IO 优化已消除其全部成因。SFTP 沿用现有流式路径，不新增文件大小限制。
+尚未完成 Windows WebView2 原生检查、真实 SSH/JumpServer 上完整多 GiB 双向传输、慢盘/丢包/断线组合及端到端吞吐基准。SFTP 沿用现有流式路径，不新增文件大小限制。
+
+### sz 首次握手重试与进度显示
+
+本地 lrzsz PTY 模拟丢弃首次接收准备帧，重发后下载 16 MiB + 17 字节，逐字节比对通过，终端回到 shell。隔离 Chromium 验证了 380px 浅色与 1280px 深色下的等待提示、不定进度、键盘取消、正常百分比和超时消息。Rust 常规测试 313 项通过，另有 2 项 lrzsz PTY 互操作通过。格式检查、严格 Clippy、类型检查、生产构建与对应 OpenSpec 校验通过。发生故障的 KoKo 版本、实际文件大小和中断位置尚待现场验证。
+
+### JumpServer 4.10 上约 3 GB 下载取消
+
+用户确认 JumpServer 版本为 4.10.19，约 3 GB 的文件会取消，小文件正常。[KoKo v4.10.19 的解析代码](https://github.com/jumpserver/koko/blob/v4.10.19/pkg/proxy/parser.go#L601-L607) 会拒绝达到 500 MiB 的 ZMODEM 文件。该版本的[下载拒绝路径](https://github.com/jumpserver/koko/blob/v4.10.19/pkg/proxy/parser.go#L692-L709) 可以在文件信息到达客户端之前跳过文件，因此客户端可能始终不知道文件大小。未连接用户的实例读取日志。此类大文件可走已获授权的 SFTP。
+
+使用本机 lrzsz 0.13.1 通过 PTY 发送完整 3 GiB（3,221,225,472 字节），写盘后逐块比对一致，发送端成功退出。首次使用无界读取队列且将发送端 stderr 泄入协议流的测试报 PTY 写入错误。改用有界队列并单独收集 stderr 后复验通过，这两项改动仅用于测试环境。客户端取消提示现在区分用户操作与远端中止。

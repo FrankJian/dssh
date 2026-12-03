@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { S3Profile } from "../models";
 import {
   createS3Profile,
@@ -7,28 +7,8 @@ import {
   setS3ProfileFavorite,
   updateS3Profile,
 } from "../services/s3Service";
-import type { S3ProfileDraft } from "./profileTypes";
-
-function requestFromDraft(draft: S3ProfileDraft) {
-  return {
-    name: draft.name.trim(),
-    host: draft.host.trim(),
-    port: Number.parseInt(draft.port, 10),
-    useTls: draft.useTls,
-    accessKeyId: draft.accessKeyId.trim(),
-    secretAccessKey: draft.secretAccessKey,
-    sessionToken: draft.sessionToken.trim() || undefined,
-    forcePathStyle: draft.forcePathStyle,
-    defaultBucket: draft.defaultBucket.trim() || undefined,
-    defaultAcl: draft.defaultAcl || undefined,
-    favorite: draft.favorite,
-    description: draft.description.trim() || undefined,
-    tags: draft.tags
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter(Boolean),
-  };
-}
+import { s3RequestFromDraft, type S3ProfileDraft } from "./profileTypes";
+import { reconcileS3Profiles } from "./profileSnapshot";
 
 export function useS3Profiles() {
   const [profiles, setProfiles] = useState<S3Profile[]>([]);
@@ -36,20 +16,28 @@ export function useS3Profiles() {
   const [query, setQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const reloadRevision = useRef(0);
+
+  function invalidateReloads() {
+    reloadRevision.current++;
+    setIsLoading(false);
+  }
 
   const reloadProfiles = useCallback(async () => {
+    const revision = ++reloadRevision.current;
     setIsLoading(true);
     setErrorMessage(null);
     try {
       const loaded = await listS3Profiles();
-      setProfiles(loaded);
+      if (revision !== reloadRevision.current) return;
+      setProfiles(current => reconcileS3Profiles(current, loaded));
       setSelectedProfileId((id) =>
         id && loaded.some((profile) => profile.id === id) ? id : (loaded[0]?.id ?? null),
       );
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "加载 S3 配置失败。");
+      if (revision === reloadRevision.current) setErrorMessage(error instanceof Error ? error.message : "加载 S3 配置失败。");
     } finally {
-      setIsLoading(false);
+      if (revision === reloadRevision.current) setIsLoading(false);
     }
   }, []);
 
@@ -57,7 +45,7 @@ export function useS3Profiles() {
     void reloadProfiles();
     const refresh = () => { void reloadProfiles(); };
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return () => { window.removeEventListener("focus", refresh); reloadRevision.current++; };
   }, [reloadProfiles]);
 
   const filteredProfiles = useMemo(() => {
@@ -78,18 +66,21 @@ export function useS3Profiles() {
   );
 
   async function createProfile(draft: S3ProfileDraft) {
-    const profile = await createS3Profile(requestFromDraft(draft));
+    const profile = await createS3Profile(s3RequestFromDraft(draft));
+    invalidateReloads();
     setProfiles((current) => [profile, ...current]);
     setSelectedProfileId(profile.id);
   }
 
   async function updateProfile(id: string, draft: S3ProfileDraft) {
-    const profile = await updateS3Profile({ id, ...requestFromDraft(draft) });
+    const profile = await updateS3Profile({ id, ...s3RequestFromDraft(draft) });
+    invalidateReloads();
     setProfiles((current) => current.map((item) => (item.id === id ? profile : item)));
   }
 
   async function deleteProfile(id: string) {
     await deleteS3Profile(id);
+    invalidateReloads();
     setProfiles((current) => {
       const next = current.filter((profile) => profile.id !== id);
       setSelectedProfileId((selected) =>
@@ -103,6 +94,7 @@ export function useS3Profiles() {
     const current = profiles.find((profile) => profile.id === id);
     if (!current) return;
     const profile = await setS3ProfileFavorite(id, !current.favorite);
+    invalidateReloads();
     setProfiles((items) => items.map((item) => (item.id === id ? profile : item)));
   }
 

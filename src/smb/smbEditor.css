@@ -69,44 +69,6 @@
   flex: 0 0 auto;
 }
 
-.smb-editor__details {
-  border-top: 1px solid var(--border-subtle);
-}
-
-.smb-editor__disclosure {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-base);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.smb-editor__disclosure:hover {
-  background: var(--bg-hover);
-}
-
-.smb-editor__disclosure:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.smb-editor__disclosure > :last-child {
-  margin-inline-start: auto;
-}
-
-.smb-editor__metadata:not([hidden]) {
-  display: grid;
-  gap: var(--space-3);
-  padding-block-start: var(--space-3);
-}
-
 .smb-editor__footer {
   display: flex;
   flex: 0 0 auto;

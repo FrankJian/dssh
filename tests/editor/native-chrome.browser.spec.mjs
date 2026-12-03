@@ -21,7 +21,7 @@ test('native editor chrome moves commands to titlebar and routes live owner menu
       controlCenterDelta: controls && titlebar ? Math.abs((controls.top + controls.bottom - titlebar.top - titlebar.bottom) / 2) : Infinity,
     };
   });
-  expect(chromeLayout.tabWidths.every((width) => width >= 135 && width <= 168.5)).toBe(true);
+  expect(chromeLayout.tabWidths).toEqual([120, 120, 120, 120]);
   expect(chromeLayout.inlineStart).toBeLessThan(chromeLayout.inlineEnd);
   expect(chromeLayout.actionGap).toBeGreaterThanOrEqual(23);
   expect(chromeLayout.actionGap).toBeLessThanOrEqual(32);
@@ -75,10 +75,23 @@ test('background workbenches cannot clear active native menus in either tab orde
   }
 });
 
-test('workspace tabs stay compact and reserve titlebar action space when space is tight', async ({ page }) => {
-  await page.setViewportSize({ width: 560, height: 800 });
-  await page.goto('/tests/editor/workbench.html?local&nativeMenu&nativeChrome');
+test('workspace tabs stay equal across wide and narrow windows and during rename', async ({ page }) => {
+  await page.goto('/tests/editor/workbench.html?local&nativeMenu&nativeChrome&longTab');
   await expect(page.getByRole('toolbar', { name: '编辑器标题栏操作' })).toBeVisible();
+  const short = page.getByRole('tab', { name: 'project', exact: true });
+  const long = page.getByRole('tab', { name: 'staging-observability-archive-01.example.test' });
+  expect((await short.boundingBox()).width).toBe(120);
+  await expect(long.locator('.tab__title')).toHaveClass(/is-overflowing/);
+  expect((await long.boundingBox()).width).toBe(120);
+  await short.click({ button: 'right' });
+  await page.getByText('修改标签名称', { exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '标签名称' })).toBeFocused();
+  expect((await short.boundingBox()).width).toBe(120);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 2560, height: 900 });
+  expect((await short.boundingBox()).width).toBe(120);
+  expect((await long.boundingBox()).width).toBe(120);
+  await page.setViewportSize({ width: 360, height: 800 });
   await expect(page.getByRole('button', { name: '向右滚动标签', exact: true })).toBeVisible();
   const layout = await page.evaluate(() => {
     const tabs = [...document.querySelectorAll('.titlebar__workspace .tab')].map((tab) => tab.getBoundingClientRect());
@@ -91,8 +104,41 @@ test('workspace tabs stay compact and reserve titlebar action space when space i
       arrowFits: Boolean(rightArrow && workspace && rightArrow.right <= workspace.right + 0.5),
     };
   });
-  expect(layout.tabWidths.every((width) => width >= 111.5 && width <= 168.5)).toBe(true);
+  expect(layout.tabWidths).toEqual([120, 120, 120, 120]);
   expect(layout.actionGap).toBeGreaterThanOrEqual(23);
   expect(layout.actionGap).toBeLessThanOrEqual(32);
   expect(layout.arrowFits).toBe(true);
+  await short.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(long).toBeFocused();
+  await expect(long).toHaveAttribute('aria-selected', 'true');
+});
+
+test('grouped workspace keyboard, rename and close-side actions follow displayed order', async ({ page }) => {
+  await page.goto('/tests/editor/workspace-tabs.html');
+  const tab = id => page.locator(`[data-tab-id="${id}"]`);
+  await expect(tab('A1')).toBeVisible();
+  await tab('A1').click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '关闭左侧标签', exact: true, includeHidden: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await tab('A1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
+  const input = page.getByRole('textbox', { name: '标签名称' });
+  await expect(input).toBeFocused(); await expect(tab('A1')).toHaveAttribute('draggable', 'false');
+  expect((await tab('A1').boundingBox()).width).toBe(120);
+  await input.fill('production'); await input.press('Enter');
+  await expect(tab('A1')).toHaveAccessibleName(/production，server · A@example.test:22/);
+  await expect(tab('A1')).toHaveAttribute('data-connection-key', 'ssh:A');
+  await tab('A1').focus(); await page.keyboard.press('ArrowRight');
+  await expect(tab('B1')).toBeFocused(); await expect(tab('B1')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('End'); await expect(tab('browser')).toBeFocused();
+  await page.keyboard.press('Home'); await expect(tab('A1')).toBeFocused();
+  await tab('browser').dragTo(tab('A1'), { targetPosition: { x: 25, y: 12 } });
+  await expect.poll(() => page.locator('[data-tab-id]').evaluateAll(items => items.map(el => el.dataset.tabId))).toEqual(['browser', 'A1', 'B1', 'editor']);
+  await tab('B1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '关闭左侧标签', exact: true }).click();
+  await expect.poll(() => page.locator('[data-tab-id]').evaluateAll(items => items.map(el => el.dataset.tabId))).toEqual(['B1', 'editor']);
+  await tab('B1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '关闭右侧标签', exact: true }).click();
+  await expect(page.getByRole('tab')).toHaveCount(1);
 });

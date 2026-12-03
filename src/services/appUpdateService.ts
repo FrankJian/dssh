@@ -1,5 +1,13 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
+/** Fixed endpoint and classified failures; the backend omits raw request errors. */
+export interface UpdateEndpointDiagnostic {
+  url: string;
+  error: string | null;
+  failure: "invalid_proxy" | "client" | "timeout" | "connection" | "redirect" | "request" | "http" | null;
+  httpStatus: number | null;
+}
+
 /** Optional proxy shared by automatic and manually initiated update checks. */
 export const UPDATE_PROXY_KEY = "dssh.update.proxy";
 /** Whether the application should check for updates when the main window starts. */

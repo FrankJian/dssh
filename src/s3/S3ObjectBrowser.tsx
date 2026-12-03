@@ -37,6 +37,8 @@ import { CannedAclDialog } from "./CannedAclDialog";
 import { S3CleanupDialog } from "./S3CleanupDialog";
 import { DeleteS3ObjectsDialog } from "./DeleteS3ObjectsDialog";
 import { OpenS3LocationDialog } from "./OpenS3LocationDialog";
+import { CommandError } from "../services/tauri";
+import { ErrorDetails } from "../ui/ErrorDetails";
 
 interface Props {
   downloadConcurrency: number;
@@ -160,7 +162,7 @@ function s3ErrorMessage(reason: unknown, fallback: string) {
   if (normalized.includes("nosuchbucket") || normalized.includes("not found") || normalized.includes("404")) {
     return "未找到该存储桶或路径。请检查名称和路径是否正确。";
   }
-  return message || fallback;
+  return fallback;
 }
 
 function parseS3Location(location: string) {
@@ -192,7 +194,11 @@ export function S3ObjectBrowser({
   const [isBusy, setIsBusy] = useState(false);
   const [objectAction, setObjectAction] = useState<S3ObjectAction | null>(null);
   useEffect(() => setObjectAction(null), [profile?.id, bucket, prefix]);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; code?: string } | null>(null);
+  const error = failure?.message;
+  function setError(message: string | null, cause?: unknown, fallbackCode?: string) {
+    setFailure(message ? { message, code: cause instanceof CommandError ? cause.code ?? fallbackCode : fallbackCode } : null);
+  }
   const [notice, setNotice] = useState<string | null>(null);
   const [menu, setMenu] = useState<{
     x: number;
@@ -223,6 +229,13 @@ export function S3ObjectBrowser({
     {},
   );
   const directoryCache = useRef(new Map<string, S3ObjectListing>());
+  const listingRequestId = useRef(0);
+  const bookmarkRequestId = useRef(0);
+  const currentProfileRef = useRef(profile);
+  currentProfileRef.current = profile;
+  const requestedLocationRef = useRef({ profile, bucket: "", prefix: "" });
+  const displayedLocationRef = useRef({ profile, bucket, prefix });
+  displayedLocationRef.current = { profile, bucket, prefix };
   const uploadQueueRef = useRef<QueuedUpload[]>([]);
   const activeUploadsRef = useRef(0);
   const uploadConcurrencyRef = useRef(uploadConcurrency);
@@ -291,6 +304,20 @@ export function S3ObjectBrowser({
 
   function directoryCacheKey(targetBucket: string, targetPrefix: string) {
     return `${targetBucket}\u0000${targetPrefix}`;
+  }
+
+  function isCurrentLocation(targetProfile: S3Profile | null, targetBucket: string, targetPrefix: string) {
+    const location = requestedLocationRef.current;
+    return currentProfileRef.current === targetProfile && location.profile === targetProfile
+      && location.bucket === targetBucket && location.prefix === targetPrefix;
+  }
+
+  function showBuckets() {
+    listingRequestId.current++;
+    requestedLocationRef.current = { profile, bucket: "", prefix: "" };
+    setIsLoading(false); setError(null); setNextToken(undefined); setMenu(null);
+    setBucket(""); setPrefix(""); setObjects([]); setPrefixes([]);
+    setSelectedEntries({}); setSelectionAnchorKey(null);
   }
 
   function showTemporaryNotice(message: string) {
@@ -445,6 +472,10 @@ export function S3ObjectBrowser({
     force = false,
   ) => {
     if (!profile || !targetBucket) return;
+    if (currentProfileRef.current !== profile) return { ok: false, message: "连接已切换，请重新选择路径。" };
+    const id = ++listingRequestId.current;
+    const current = () => id === listingRequestId.current && currentProfileRef.current === profile;
+    requestedLocationRef.current = { profile, bucket: targetBucket, prefix: targetPrefix };
     if (!append) {
       setSelectedEntries({});
       setSelectionAnchorKey(null);
@@ -458,6 +489,7 @@ export function S3ObjectBrowser({
       setObjects(cached.objects);
       setNextToken(cached.nextContinuationToken);
       setError(null);
+      setIsLoading(false);
       return { ok: true };
     }
     setIsLoading(true);
@@ -469,6 +501,7 @@ export function S3ObjectBrowser({
         prefix: targetPrefix,
         continuationToken: token,
       });
+      if (!current()) return { ok: false, message: "路径已切换，请重新选择路径。" };
       setBucket(targetBucket);
       setPrefix(listing.prefix);
       setPrefixes((current) => append ? [...current, ...listing.folders] : listing.folders);
@@ -478,26 +511,33 @@ export function S3ObjectBrowser({
         directoryCache.current.set(cacheKey, listing);
       }
     } catch (reason) {
+      if (!current()) return { ok: false, message: "路径已切换，请重新选择路径。" };
+      requestedLocationRef.current = displayedLocationRef.current;
       const message = s3ErrorMessage(reason, "读取对象失败。");
-      setError(message);
+      setError(message, reason, "s3_listing_failed");
       return { ok: false, message };
     } finally {
-      setIsLoading(false);
+      if (current()) setIsLoading(false);
     }
     return { ok: true };
   }, [profile]);
 
   const loadBuckets = useCallback(async () => {
     if (!profile) return;
+    const id = ++listingRequestId.current;
+    const current = () => id === listingRequestId.current && currentProfileRef.current === profile;
+    requestedLocationRef.current = { profile, bucket: "", prefix: "" };
     setIsLoading(true);
     setError(null);
     try {
       const loaded = await listS3Buckets(profile.id);
+      if (!current()) return;
       setBuckets(loaded);
       setBucket("");
       setPrefix("");
       setPrefixes([]);
       setObjects([]);
+      setNextToken(undefined);
       setSelectedEntries({});
       setSelectionAnchorKey(null);
       if (
@@ -507,21 +547,23 @@ export function S3ObjectBrowser({
         await loadObjects(profile.defaultBucket, "");
       }
     } catch (reason) {
-      setError(s3ErrorMessage(reason, "读取存储桶失败。"));
+      if (current()) setError(s3ErrorMessage(reason, "读取存储桶失败。"), reason, "s3_listing_failed");
     } finally {
-      setIsLoading(false);
+      if (current()) setIsLoading(false);
     }
   }, [loadObjects, profile]);
 
   const reloadBookmarks = useCallback(async () => {
+    const id = ++bookmarkRequestId.current;
     if (!profile) {
       setBookmarks([]);
       return;
     }
     try {
-      setBookmarks(await listS3Bookmarks(profile.id));
+      const items = await listS3Bookmarks(profile.id);
+      if (id === bookmarkRequestId.current && currentProfileRef.current === profile) setBookmarks(items);
     } catch (reason) {
-      setError(s3ErrorMessage(reason, "读取常用路径失败。"));
+      if (id === bookmarkRequestId.current && currentProfileRef.current === profile) setError(s3ErrorMessage(reason, "读取常用路径失败。"), reason, "s3_bookmarks_failed");
     }
   }, [profile]);
 
@@ -532,8 +574,13 @@ export function S3ObjectBrowser({
     setPrefix("");
     setObjects([]);
     setPrefixes([]);
+    setSelectedEntries({}); setSelectionAnchorKey(null); setMenu(null);
+    setDeleteTargets(null); setAclObject(null); setCleanupPrefix(null); setIsOpenLocationDialogOpen(false);
+    setIsLoading(false);
     setTransferProgresses({});
+    setNextToken(undefined);
     if (profile) void loadBuckets();
+    return () => { listingRequestId.current++; bookmarkRequestId.current++; };
   }, [loadBuckets, profile]);
 
   useEffect(() => {
@@ -609,9 +656,9 @@ export function S3ObjectBrowser({
     try {
       await operation();
       directoryCache.current.clear();
-      if (bucket) await loadObjects(bucket, prefix);
+      if (bucket && isCurrentLocation(profile, bucket, prefix)) await loadObjects(bucket, prefix);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "S3 操作失败。");
+      setError(s3ErrorMessage(reason, "S3 操作失败，请检查权限与网络后重试。"), reason, "s3_operation_failed");
     } finally {
       setIsBusy(false);
     }
@@ -636,9 +683,9 @@ export function S3ObjectBrowser({
       );
       if (failed) throw failed.reason;
       directoryCache.current.clear();
-      await loadObjects(bucket, prefix);
+      if (isCurrentLocation(profile, bucket, prefix)) await loadObjects(bucket, prefix);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "上传 S3 对象失败。");
+      setError(s3ErrorMessage(reason, "上传 S3 对象失败，请检查权限与网络后重试。"), reason, "s3_upload_failed");
     }
   }, [bucket, loadObjects, prefix, profile]);
 
@@ -677,7 +724,10 @@ export function S3ObjectBrowser({
 
   async function handleUpload() {
     if (!profile || !bucket) return;
-    const selection = await open({ multiple: true, title: "选择要上传的文件" });
+    setError(null);
+    let selection: string | string[] | null;
+    try { selection = await open({ multiple: true, title: "选择要上传的文件" }); }
+    catch { setError("无法打开上传文件选择窗口，请重试。", undefined, "file_picker_failed"); return; }
     if (!selection) return;
     const paths = Array.isArray(selection) ? selection : [selection];
     await uploadPaths(paths);
@@ -709,7 +759,10 @@ export function S3ObjectBrowser({
 
   async function handleDownload(object: S3Object) {
     if (!profile) return;
-    const destination = await save({ defaultPath: baseName(object.key) });
+    setError(null);
+    let destination: string | null;
+    try { destination = await save({ defaultPath: baseName(object.key) }); }
+    catch { setError("无法打开下载保存窗口，请重试。", undefined, "file_picker_failed"); return; }
     if (!destination) return;
     await run(() => downloadS3Object(profile.id, bucket, object.key, destination));
   }
@@ -725,7 +778,10 @@ export function S3ObjectBrowser({
 
   async function handleDownloadFolder(folder: string) {
     if (!profile) return;
-    const destination = await open({ directory: true, multiple: false, title: "选择下载目录" });
+    setError(null);
+    let destination: string | string[] | null;
+    try { destination = await open({ directory: true, multiple: false, title: "选择下载目录" }); }
+    catch { setError("无法打开下载目录选择窗口，请重试。", undefined, "file_picker_failed"); return; }
     if (!destination || Array.isArray(destination)) return;
     await run(async () => {
       await downloadS3Prefix(profile.id, bucket, folder, destination, downloadConcurrency);
@@ -750,8 +806,8 @@ export function S3ObjectBrowser({
       setSelectionAnchorKey(null);
       await loadObjects(bucket, prefix);
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "删除 S3 对象失败。";
-      setError(message);
+      const message = s3ErrorMessage(reason, "删除 S3 对象失败，请检查权限与网络后重试。");
+      setError(message, reason, "s3_delete_failed");
       throw new Error(message);
     } finally {
       setIsBusy(false);
@@ -770,8 +826,8 @@ export function S3ObjectBrowser({
       setSelectionAnchorKey(null);
       await loadObjects(bucket, prefix);
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "清理 S3 文件失败。";
-      setError(message);
+      const message = s3ErrorMessage(reason, "清理 S3 文件失败，请检查权限与网络后重试。");
+      setError(message, reason, "s3_cleanup_failed");
       throw new Error(message);
     } finally {
       setIsBusy(false);
@@ -801,28 +857,28 @@ export function S3ObjectBrowser({
     >
       {isDragOver ? <div className="s3-browser__dropzone">松开鼠标上传到当前前缀</div> : null}
       <WorkspaceToolbar label="S3 浏览器" identity={<><Icon name="bucket" width="18" height="18" /><strong title={profile.name}>{profile.name}</strong></>}>
-          <IconButton
-            disabled={!bucket || !objects.length || isCheckingPublicAccess}
+          {bucket && objects.length > 0 ? <IconButton
+            disabled={isCheckingPublicAccess}
             label="检查当前文件的公开访问状态"
             onClick={() => void checkPublicAccess()}
           >
             <Icon name="shield" />
-          </IconButton>
+          </IconButton> : null}
           <IconButton disabled={isBusy || isLoading} label="刷新" onClick={() => bucket ? void loadObjects(bucket, prefix, false, undefined, true) : void loadBuckets()}><Icon name="refresh" /></IconButton>
           <IconButton disabled={isBusy || isLoading} label="打开 S3 路径" onClick={() => setIsOpenLocationDialogOpen(true)}><Icon name="folder" /></IconButton>
-          <IconButton disabled={!bucket || isBusy} label="新建文件夹" onClick={() => void handleCreateFolder()}><Icon name="folderPlus" /></IconButton>
-          <IconButton disabled={!bucket} label="上传" onClick={() => void handleUpload()}><Icon name="upload" /></IconButton>
-          <IconButton disabled={!selectedItems.length || isBusy} label={`删除选中项目（${selectedItems.length}）`} onClick={() => setDeleteTargets(selectedItems)}><Icon name="trash" /></IconButton>
+          {bucket ? <><IconButton disabled={isBusy || isLoading} label="新建文件夹" onClick={() => void handleCreateFolder()}><Icon name="folderPlus" /></IconButton>
+          <IconButton label="上传" onClick={() => void handleUpload()}><Icon name="upload" /></IconButton></> : null}
+          {selectedItems.length > 0 ? <IconButton disabled={isBusy} label={`删除选中项目（${selectedItems.length}）`} onClick={() => setDeleteTargets(selectedItems)}><Icon name="trash" /></IconButton> : null}
       </WorkspaceToolbar>
       <Breadcrumbs label="S3 路径" items={[
-        { id: "buckets", label: "存储桶", onClick: () => { setBucket(""); setPrefix(""); setObjects([]); setPrefixes([]); setSelectedEntries({}); setSelectionAnchorKey(null); } },
+        { id: "buckets", label: "存储桶", onClick: showBuckets },
         ...(bucket ? [{ id: "bucket", label: bucket, onClick: () => void loadObjects(bucket, "") }] : []),
         ...prefix.split("/").filter(Boolean).map((part, index, parts) => {
           const target = `${parts.slice(0, index + 1).join("/")}/`;
           return { id: target, label: part, onClick: () => void loadObjects(bucket, target) };
         }),
       ]} />
-      {error ? <div className="s3-browser__error">{error}</div> : null}
+      {error ? <div className="s3-browser__error" role="alert">{error}{failure?.code ? <ErrorDetails code={failure.code} /> : null}</div> : null}
       {notice ? <div className="s3-browser__notice">{notice}</div> : null}
       {activeTransfers.map(([transferId, progress]) => (
         <div className="s3-browser__transfer" key={transferId}>
@@ -976,7 +1032,7 @@ export function S3ObjectBrowser({
           await operation(action.profileId, action.bucket, action.key, value.slice(0, slash), value.slice(slash + 1), action.isFolder);
         }
         directoryCache.current.clear();
-        await loadObjects(action.bucket, action.prefix);
+        if (profile?.id === action.profileId && isCurrentLocation(profile, action.bucket, action.prefix)) await loadObjects(action.bucket, action.prefix);
       }} /> : null}
       {deleteTargets ? (
         <DeleteS3ObjectsDialog

@@ -120,7 +120,52 @@ pub async fn test_s3_profile(state: State<'_, AppState>, profile_id: String) -> 
 pub async fn test_s3_connection(
     state: State<'_, AppState>,
     request: CreateS3ProfileRequest,
+    profile_id: Option<String>,
 ) -> AppResult<()> {
+    let saved = if let Some(id) = profile_id {
+        let repository = state.profiles.clone();
+        Some(
+            super::blocking(move || {
+                let profile = repository.get_s3_profile(&id)?.ok_or_else(|| {
+                    AppError::new("s3_profile_not_found", "S3 连接已删除，请重新打开编辑器。")
+                })?;
+                let credentials = repository.s3_credentials(&id)?;
+                Ok((profile, credentials))
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    let (profile, credentials) = s3_test_parameters(request, saved)?;
+    let client = state.s3.uncached_client(&profile, &credentials).await?;
+    state.s3.test_connection(&client).await
+}
+
+fn s3_test_parameters(
+    request: CreateS3ProfileRequest,
+    saved: Option<(S3Profile, S3Credentials)>,
+) -> AppResult<(S3Profile, S3Credentials)> {
+    let (region, saved_credentials) = saved
+        .map(|(profile, credentials)| (profile.region, Some(credentials)))
+        .unwrap_or_else(|| (crate::models::s3::default_region(), None));
+    let secret_access_key = if request.secret_access_key.is_empty() {
+        saved_credentials
+            .as_ref()
+            .map(|credentials| credentials.secret_access_key.clone())
+            .unwrap_or_default()
+    } else {
+        request.secret_access_key
+    };
+    if secret_access_key.is_empty() {
+        return Err(AppError::new(
+            "validation_error",
+            "测试连接需要 Secret Access Key。",
+        ));
+    }
+    let session_token = request
+        .session_token
+        .or_else(|| saved_credentials.and_then(|credentials| credentials.session_token));
     let profile = S3Profile {
         id: "s3-test".to_string(),
         name: request.name,
@@ -133,7 +178,7 @@ pub async fn test_s3_connection(
             request.host,
             request.port
         )),
-        region: crate::models::s3::default_region(),
+        region,
         access_key_id: request.access_key_id.clone(),
         force_path_style: request.force_path_style,
         default_bucket: request.default_bucket,
@@ -142,17 +187,66 @@ pub async fn test_s3_connection(
         description: None,
         tags: Vec::new(),
         has_secret_access_key: true,
-        has_session_token: request.session_token.is_some(),
+        has_session_token: session_token.is_some(),
         created_at: String::new(),
         updated_at: String::new(),
     };
     let credentials = S3Credentials {
         access_key_id: request.access_key_id,
-        secret_access_key: request.secret_access_key,
-        session_token: request.session_token,
+        secret_access_key,
+        session_token,
     };
-    let client = state.s3.uncached_client(&profile, &credentials).await?;
-    state.s3.test_connection(&client).await
+    Ok((profile, credentials))
+}
+
+#[cfg(test)]
+mod draft_test_parameters {
+    use super::*;
+
+    fn request(host: &str, secret: &str) -> CreateS3ProfileRequest {
+        serde_json::from_value(serde_json::json!({
+            "name": "合成测试", "host": host, "port": 9443, "useTls": true,
+            "accessKeyId": "fixture-access", "secretAccessKey": secret, "forcePathStyle": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn edited_draft_uses_current_target_and_saved_secret_without_mutating_saved_profile() {
+        let (mut saved, mut credentials) =
+            s3_test_parameters(request("old.example.test", "fixture-secret"), None).unwrap();
+        saved.region = "eu-test-1".into();
+        credentials.session_token = Some("fixture-session".into());
+        let (tested, tested_credentials) = s3_test_parameters(
+            request("new.example.test", ""),
+            Some((saved.clone(), credentials)),
+        )
+        .unwrap();
+        assert_eq!(tested.host, "new.example.test");
+        assert_eq!(tested.region, "eu-test-1");
+        assert_eq!(tested_credentials.secret_access_key, "fixture-secret");
+        assert_eq!(
+            tested_credentials.session_token.as_deref(),
+            Some("fixture-session")
+        );
+        assert_eq!(saved.host, "old.example.test");
+        assert!(
+            !serde_json::to_string(&tested)
+                .unwrap()
+                .contains("fixture-secret")
+        );
+    }
+
+    #[test]
+    fn fresh_test_requires_secret_and_explicit_draft_credentials_override_saved_values() {
+        assert!(s3_test_parameters(request("new.example.test", ""), None).is_err());
+        let saved = s3_test_parameters(request("old.example.test", "old-fixture"), None).unwrap();
+        let mut draft = request("new.example.test", "new-fixture");
+        draft.session_token = Some("new-session".into());
+        let (_, credentials) = s3_test_parameters(draft, Some(saved)).unwrap();
+        assert_eq!(credentials.secret_access_key, "new-fixture");
+        assert_eq!(credentials.session_token.as_deref(), Some("new-session"));
+    }
 }
 
 #[tauri::command]

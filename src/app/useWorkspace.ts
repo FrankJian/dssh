@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { moveWorkspaceTab, type TabDropSide } from "./workspaceTabOrder";
 import type { JumpServerSftpTarget } from "../terminal/terminalTarget";
 import type { EditorLayoutReference } from "../editor/layoutReferences";
 import type { EditorWorkspace } from "../models/editor";
@@ -41,26 +42,13 @@ export function useWorkspace(initialTabs: SftpTab[] = [], initialOrder: string[]
   const [activeEditorId, setActiveEditorId] = useState<string | null>(null);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
   const [activeSftpId, setActiveSftpId] = useState<string | null>(initialTabs[0]?.id ?? null);
-  // User-defined tab order (ids). Tabs missing from this list keep their natural
-  // order and sort after the explicitly-ordered ones.
+  // Window-local order, also carried through the existing workspace handoff.
   const [tabOrder, setTabOrder] = useState<string[]>(initialOrder);
-
-  /** Move `draggedId` to sit where `targetId` currently is. */
-  const reorderTab = useCallback((draggedId: string, targetId: string, allIds: string[]) => {
-    if (draggedId === targetId) {
-      return;
-    }
-    setTabOrder(() => {
-      // Start from the currently displayed order so the drop lands where the
-      // user sees it, not where a stale saved order would put it.
-      const next = allIds.filter((id) => id !== draggedId);
-      const index = next.indexOf(targetId);
-      if (index < 0) {
-        return allIds;
-      }
-      next.splice(index, 0, draggedId);
-      return next;
-    });
+  const syncTabOrder = useCallback((next: string[]) => {
+    setTabOrder((current) => current.length === next.length && current.every((id, i) => id === next[i]) ? current : next);
+  }, []);
+  const reorderTab = useCallback((draggedId: string, targetId: string, allIds: string[], side: TabDropSide = "before") => {
+    setTabOrder(moveWorkspaceTab(allIds, draggedId, targetId, side));
   }, []);
 
   const openSftpTab = useCallback((profileId: string, title: string, asset?: JumpServerSftpTarget) => {
@@ -159,6 +147,7 @@ export function useWorkspace(initialTabs: SftpTab[] = [], initialOrder: string[]
     sftpTabs,
     activeSftpId,
     tabOrder,
+    syncTabOrder,
     reorderTab,
     openSftpTab,
     duplicateSftpTab,
