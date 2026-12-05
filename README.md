@@ -251,7 +251,7 @@ pnpm tauri build
 > PowerShell 中给环境变量赋空字符串等于删除该变量，Tauri 会弹出 `Password:` —— **直接回车即可**（空密码）。
 > 想完全免交互可改用 Git Bash 构建，或给密钥设置一个非空密码。
 
-macOS 原生透明窗口启用了 Tauri `macos-private-api` feature；当前仍沿用 GitHub Releases 分发，未验证 Mac App Store 兼容性。Liquid Glass 材质本身使用系统公开 API。
+Tauri 2.13 的透明窗口不再需要旧的 `macos-private-api` 特性及配置开关。当前仍沿用 GitHub Releases 分发，未验证 Mac App Store 兼容性。Liquid Glass 材质本身使用系统公开 API。
 
 ## 数据与安全
 

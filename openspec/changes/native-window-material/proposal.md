@@ -24,4 +24,4 @@
 
 ## Impact
 
-影响全局主题、外观设置、Tauri 窗口创建、Rust 命令/DTO、前端服务及依赖锁文件。通过 GitHub Releases 分发；Tauri macOS 透明窗口仍需要 macos-private-api feature，不能据此承诺 Mac App Store 兼容。见 [design.md](design.md)。
+影响全局主题、外观设置、Tauri 窗口创建、Rust 命令/DTO、前端服务及依赖锁文件。通过 GitHub Releases 分发；Tauri 2.13 透明窗口不再需要旧 macos-private-api 特性或配置开关，Mac App Store 分发兼容性仍未验收。见 [design.md](design.md)。

@@ -36,7 +36,7 @@
 
 Tauri 的 `set_effects` 会记录部分原生错误但返回成功，因此实现直接调用同一官方 `window-vibrancy` 材质库以获得真实错误。macOS 仅为材质视图设置深浅 appearance，不覆盖整个应用的系统 appearance，保留「跟随系统」语义。
 
-Liquid Glass 使用公开的 NSGlassEffectView；Tauri 的 macOS 透明 WebView 仍启用 `macos-private-api` feature，当前延续 GitHub Releases 分发，未验证 Mac App Store 兼容性。
+Liquid Glass 使用公开的 NSGlassEffectView；Tauri 2.13 的透明 WebView 不再需要旧 `macos-private-api` 特性或配置开关，当前延续 GitHub Releases 分发，未验证 Mac App Store 兼容性。
 
 ## 终端与外壳色差修正（2026-12-05）
 
@@ -45,3 +45,13 @@ Liquid Glass 使用公开的 NSGlassEffectView；Tauri 的 macOS 透明 WebView 
 本次类型检查、生产构建、外观 9 项与终端主题 16 项回归、OpenSpec 严格校验通过。玻璃浏览器回归 5 项通过，新增真实 xterm 组件旁的截图像素检查：纯白/纯黑模拟原生底图 × 三档强度 × 默认深色/自定义蓝紫深色/默认浅色。采样标题栏、活动栏和侧栏；底图切换导致的各 RGB 通道变化小于 22，深色采样各通道低于 80，浅色高于 180；返回深色后终端背景/透明表面 token 与开启玻璃前一致。
 
 更新独立标识的原生 debug .app 后，在 macOS 27 中打开真实本地终端，验证 Graphite Dark 和 Sea Glass Dark；最通透档下标题栏、导航与侧栏已保持深色，海玻璃终端旁不再出现截图中的亮灰色块。测试过程中未连接任何远端主机。Windows 原生及量化最不利背景对比度仍属于前述未验收范围。
+
+## Windows CI 配置校验修复（2026-12-05）
+
+[CI 47519877805](https://github.com/FrankJian/dssh/actions/runs/47519877805) 在提交 `5effdb7` 的 Windows quality / Run Clippy 失败。日志表明不是 Rust lint，而是 `build.rs` 中 tauri-build 的特性一致性检查：共享 Cargo 依赖声明了 `macos-private-api`，但只有 macOS 平台配置声明 `macOSPrivateApi`。Windows 直接运行 Cargo 时两者不一致，构建脚本退出 101，后续 Windows 测试未执行。同一提交的 macOS quality、Windows/macOS 打包及 Release 均成功，不能将打包成功当成 Windows quality 通过。
+
+核对锁定的 Tauri 2.13 源码：tauri-utils 的 AppConfig 文档注明该配置自 2.12.1 起已无效果，透明窗口能力默认提供；tauri-runtime 的旧特性为空，tauri-runtime-wry 仅转发它，但 tauri-build 仍检查特性名。修复同时删除 Cargo 中的旧特性及 macOS 配置中的旧开关，保留所有 `transparent: true` 窗口配置。
+
+本机 macOS 下，默认配置和 `TAURI_CONFIG='{"app":{"macOSPrivateApi":false}}'` 覆盖配置的严格 Clippy 均通过；后者验证与 Windows 相同的关闭开关条件不会再触发原失败检查，但不是 Windows 交叉编译。远端修复后的 Windows CI 仍需新提交触发，不能据此标为已通过。
+
+修复后 `cargo fmt --check`、两种配置的严格 Clippy、OpenSpec 严格校验与 `cargo test` 通过（332 通过、8 忽略）。首次沙箱运行测试有 14 项因回环端口或文件监视权限受限失败；在正常本地权限环境完整重跑通过。Windows 本机没有交叉编译目标，修复未推送，不能声称远端 Windows CI 已复验。

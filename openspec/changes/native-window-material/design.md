@@ -24,7 +24,7 @@
 
 - 透明创建可能改变缩放、首帧和系统预览 → 原生手工验证保留为发布门槛；出现不可接受回归时不发布。
 - Liquid Glass 的系统效果并不自动把 HTML 控件变成原生 AppKit 控件 → 应用控件依靠一致的语义样式贴合，不承诺逐像素复制。
-- macOS 透明窗口的 macos-private-api feature 仍影响分发 → 继续现有 GitHub Releases 路线；记录限制。
+- Tauri 2.13 已默认提供透明窗口相关能力，旧 macos-private-api 特性和配置是冗余声明；保留单侧声明会使另一平台的直接 Cargo 检查失败 → 同时移除旧特性和开关，继续现有 GitHub Releases 路线，Mac App Store 兼容性另行验收。
 - Windows 本机不可用 → 运行可行的静态/模拟验证，保留 Windows 安装包、多 DPI 与性能验收未完成。
 
 ## Migration Plan

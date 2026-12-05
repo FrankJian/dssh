@@ -8,7 +8,6 @@
     }
   },
   "app": {
-    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "Duo SSH",
