@@ -9,10 +9,46 @@ export class EditorFileProvider {
   readonly workspace: EditorWorkspace;
   private io: typeof services & { image?: typeof readEditorImage };
   private closed = false;
+  private images = new Map<string, { image: Awaited<ReturnType<typeof readEditorImage>>; expires: number }>();
+  private imageRequests = new Map<string, Promise<Awaited<ReturnType<typeof readEditorImage>>>>();
+  private imageBytes = 0;
+  cachedImage(path: string) {
+    this.ensureOpen();
+    const cached = this.images.get(path);
+    if (!cached) return undefined;
+    if (cached.expires <= Date.now()) { this.images.delete(path); this.imageBytes -= cached.image.dataUrl.length * 2; return undefined; }
+    this.images.delete(path); this.images.set(path, cached);
+    return cached.image;
+  }
+  invalidateImages() { this.images.clear(); this.imageBytes = 0; }
   constructor(workspace: EditorWorkspace, io: typeof services & { image?: typeof readEditorImage } = services) { this.workspace = workspace; this.io = io; }
 
   async list(path: string) { this.ensureOpen(); const listing = await this.io.list(this.workspace.id, path); this.ensureOpen(); return listing; }
-  async image(path: string) { this.ensureOpen(); const image = await (this.io.image ?? readEditorImage)(this.workspace.id, path); this.ensureOpen(); return image; }
+  async image(path: string, refresh = false) {
+    this.ensureOpen();
+    if (!refresh) { const cached = this.cachedImage(path); if (cached) return cached; }
+    const pending = this.imageRequests.get(path);
+    if (pending) return pending;
+    const request = (async () => {
+      const image = await (this.io.image ?? readEditorImage)(this.workspace.id, path);
+      this.ensureOpen();
+      const previous = this.images.get(path);
+      if (previous) { this.images.delete(path); this.imageBytes -= previous.image.dataUrl.length * 2; }
+      const size = image.dataUrl.length * 2;
+      // Scope, entry and memory bounds also cover large base64 responses.
+      if (size <= 32 * 1024 * 1024) {
+        this.images.set(path, { image, expires: Date.now() + 30_000 }); this.imageBytes += size;
+        while (this.images.size > 4 || this.imageBytes > 32 * 1024 * 1024) {
+          const oldest = this.images.keys().next().value!;
+          this.imageBytes -= this.images.get(oldest)!.image.dataUrl.length * 2; this.images.delete(oldest);
+        }
+      }
+      return image;
+    })();
+    this.imageRequests.set(path, request);
+    try { return await request; }
+    finally { if (this.imageRequests.get(path) === request) this.imageRequests.delete(path); }
+  }
   async inspect(path: string) {
     this.ensureOpen();
     const result = await this.io.inspect(this.workspace.id, path);
@@ -34,7 +70,7 @@ export class EditorFileProvider {
   async close() {
     if (this.closed) return;
     await this.io.close(this.workspace.id);
-    this.closed = true;
+    this.closed = true; this.invalidateImages(); this.imageRequests.clear();
   }
   private ensureSource(source: EditorWorkspace["source"]) {
     if (fileIdentityKey({ source, path: "" }) !== fileIdentityKey({ source: this.workspace.source, path: "" })) {

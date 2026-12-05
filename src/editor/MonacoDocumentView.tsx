@@ -11,6 +11,8 @@ export type MonacoDocuments = DocumentRegistry<editor.ITextModel, editor.ICodeEd
 // The enclosing loader handles retry before these components are rendered.
 const Editor = lazy(async () => ({ default: (await loadMonacoReact()).Editor }));
 const DiffEditor = lazy(async () => ({ default: (await loadMonacoReact()).DiffEditor }));
+// Chinese punctuation is ordinary document text; keep other Unicode warnings.
+const unicodeHighlight = { allowedLocales: { _os: true, _vscode: true, "zh-hans": true, "zh-hant": true } } as const;
 
 function useMonacoReady() {
   const [attempt, setAttempt] = useState(0);
@@ -89,7 +91,7 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
       keepCurrentModel
       saveViewState={false}
       theme={loaded.theme}
-      options={{ automaticLayout: true, accessibilitySupport: "on", scrollBeyondLastLine: false,
+      options={{ automaticLayout: true, unicodeHighlight, accessibilitySupport: "on", scrollBeyondLastLine: false,
         ...options, ...(document.largeFile ? { minimap: { enabled: false }, folding: false,
           bracketPairColorization: { enabled: false }, occurrencesHighlight: "off" as const,
           selectionHighlight: false, codeLens: false, colorDecorators: false,
@@ -132,7 +134,7 @@ export function MonacoComparisonView({ original, modified, language, inline = fa
   return <Suspense fallback={<LoadMessage retry={loaded.retry} />}>
     <DiffEditor original={original} modified={modified} language={language} theme={loaded.theme}
       keepCurrentOriginalModel keepCurrentModifiedModel
-      options={{ automaticLayout: true, readOnly: true, originalEditable: false,
+      options={{ automaticLayout: true, unicodeHighlight, readOnly: true, originalEditable: false,
         renderSideBySide: !inline, accessibilitySupport: "on" }}
       onMount={(instance) => { instanceRef.current = instance; modelsRef.current = instance.getModel(); onMount?.(instance); }} />
   </Suspense>;

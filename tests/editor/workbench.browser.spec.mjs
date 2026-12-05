@@ -43,6 +43,54 @@ test("workbench tree is lazy, naturally sorted, hidden-aware and retries one fai
   await expect(tree(page, ".hidden")).toHaveCount(0); await expect(page.locator(".editor-tree-row.is-selected")).toHaveCount(0);
 });
 
+test("directory loading feedback skips fast reads and appears only for pending reads", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => {
+    window.treeLoadingMessages = [];
+    window.treeLoadingObserver = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.textContent?.includes("正在加载…")) window.treeLoadingMessages.push(node.textContent);
+      }
+    });
+    window.treeLoadingObserver.observe(document.querySelector('.editor-explorer__tree'), { subtree: true, childList: true });
+  });
+  await tree(page, "nested").click();
+  await expect(tree(page, "child.txt")).toBeVisible();
+  expect(await page.evaluate(() => window.treeLoadingMessages)).toEqual([]);
+  await page.evaluate(() => {
+    window.workbenchFixture.listGates.set('/root/fail', new Promise(resolve => { window.releaseTreeListing = resolve; }));
+  });
+  await tree(page, "fail").click();
+  await expect(page.getByRole('status').filter({ hasText: '正在加载…' })).toBeVisible();
+  await page.evaluate(() => { window.releaseTreeListing(); });
+  await expect(page.getByRole('alert')).toContainText('读取目录失败');
+  await expect(page.getByRole('status').filter({ hasText: '正在加载…' })).toHaveCount(0);
+});
+
+test("tree hierarchy guides appear only while the pointer is over the tree", async ({ page }) => {
+  await ready(page); await tree(page, 'nested').click();
+  await expect(tree(page, 'child.txt')).toBeVisible();
+  const alignment = await page.evaluate(() => {
+    const folder = document.querySelector('[data-path="/root/nested"]');
+    const file = document.querySelector('[data-path="/root/a2.ts"]');
+    return { folderIcon: folder.querySelector('.editor-tree-row__twist').getBoundingClientRect().left,
+      fileIcon: file.querySelector('.file-entry-icon').getBoundingClientRect().left,
+      folderName: folder.lastElementChild.getBoundingClientRect().left,
+      fileName: file.lastElementChild.getBoundingClientRect().left };
+  });
+  expect(alignment.folderIcon).toBe(alignment.fileIcon);
+  expect(alignment.fileName - alignment.folderName).toBe(8);
+  const guide = page.locator('.editor-tree-guides').first();
+  await page.getByRole('button', { name: '切换可见', exact: true }).hover();
+  await expect(guide).toHaveCSS('opacity', '0');
+  await tree(page, 'child.txt').hover();
+  await expect(guide).toHaveCSS('opacity', '1');
+  const geometry = await guide.boundingBox(); const child = await tree(page, 'child.txt').boundingBox();
+  expect(geometry.width).toBe(14); expect(geometry.height).toBe(child.height);
+  await page.getByRole('button', { name: '切换可见', exact: true }).hover();
+  await expect(guide).toHaveCSS('opacity', '0');
+});
+
 test("preview edits pin tabs, splits share text, save updates baseline and hiding retains models", async ({ page }) => {
   await ready(page); await tree(page, "a2.ts").click(); await expect(page.locator(".monaco-editor")).toBeVisible();
   await expect(page.locator(".editor-file-tab.is-preview")).toHaveCount(1);
@@ -56,6 +104,55 @@ test("preview edits pin tabs, splits share text, save updates baseline and hidin
   await expect(page.getByLabel("未保存", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "切换可见" }).click(); await page.getByRole("button", { name: "切换可见" }).click();
   await expect(page.locator(".editor-group .monaco-editor")).toHaveCount(2);
+});
+
+test("switching file tabs reveals and selects their tree nodes without stealing editor focus", async ({ page }) => {
+  await ready(page);
+  await tree(page, "a2.ts").locator("span").last().dblclick();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+  await tree(page, "nested").click();
+  await tree(page, "child.txt").dblclick();
+  await expect(page.getByRole("tab").filter({ hasText: "child.txt" })).toBeVisible();
+  await tree(page, "nested").click();
+  await expect(tree(page, "child.txt")).toHaveCount(0);
+  await page.getByRole("tab").filter({ hasText: "a2.ts" }).click();
+  await expect(tree(page, "a2.ts")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab").filter({ hasText: "child.txt" }).click();
+  await expect(tree(page, "nested")).toHaveAttribute("aria-expanded", "true");
+  await expect(tree(page, "child.txt")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".editor-tree-row.is-selected")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[role="tree"]') !== null)).toBe(false);
+});
+
+test("file tree search button and scoped find shortcuts open filename search", async ({ page }) => {
+  await ready(page);
+  const explorer = page.getByRole("complementary", { name: "资源管理器", exact: true });
+  const search = explorer.getByRole("button", { name: "搜索文件", exact: true });
+  for (const shortcut of [null, "Control+f", "Meta+f"]) {
+    if (shortcut) { await tree(page, "nested").focus(); await page.keyboard.press(shortcut); }
+    else await search.click();
+    const query = page.getByRole("textbox", { name: "搜索文件名或相对路径" });
+    await expect(query).toBeFocused();
+    await query.fill("child");
+    await expect(page.getByRole("option", { name: "nested/child.txt", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "快捷打开", exact: true })).toHaveCount(0);
+  }
+});
+
+test("Chinese parentheses are normal text while invisible Unicode warnings remain", async ({ page }) => {
+  await ready(page); await tree(page, "a2.ts").click();
+  await expect(page.locator('.monaco-editor')).toBeVisible();
+  await edit(page, '**空间组合（Spatial）**\n**时间组合（Temporal）**');
+  const warnings = () => page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().find(m => m.uri.scheme === 'dssh-editor').getAllDecorations().filter(d => d.options.className === 'unicode-highlight').length);
+  expect(await page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[0].getRawOptions().unicodeHighlight.allowedLocales['zh-hans'])).toBe(true);
+  // Establish that the same sample triggers the upstream default warning.
+  await page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[0].updateOptions({ unicodeHighlight: { allowedLocales: { _os: false, _vscode: false, 'zh-hans': false, 'zh-hant': false } } }));
+  await expect.poll(warnings).toBeGreaterThan(0);
+  await page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[0].updateOptions({ unicodeHighlight: { allowedLocales: { _os: true, _vscode: true, 'zh-hans': true, 'zh-hant': true } } }));
+  await expect.poll(warnings).toBe(0);
+  await edit(page, 'const hidden = "a\u202eb";');
+  await expect.poll(warnings).toBeGreaterThan(0);
 });
 
 test("cancelled close preserves the draft and lock makes every mounted view read-only", async ({ page }) => {
@@ -300,8 +397,45 @@ test("Markdown preview blocks active HTML and remote images while image previews
   expect(await page.getByRole("article").locator("img,script,a[href^='javascript:']").count()).toBe(0); expect(external).toEqual([]);
   await page.evaluate(() => window.workbenchFixture.handle.open("/root/image.png"));
   await expect(page.getByRole("img", { name: "/root/image.png" })).toBeVisible();
-  await page.getByRole("button", { name: "关闭图片预览" }).click(); await expect(page.locator(".monaco-editor")).toBeVisible();
+  await expect(page.locator('.editor-group').getByRole('tab', { name: /readme.md/ })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /image.png/ })).toHaveAttribute('aria-selected', 'true');
+  await page.locator('.editor-group').getByRole('tab', { name: /readme.md/ }).click();
+  await expect(page.locator('.monaco-editor')).toBeVisible();
+  await page.getByRole('tab', { name: /image.png/ }).click();
+  await expect(page.getByRole('img', { name: '/root/image.png' })).toBeVisible();
+  await page.getByRole("button", { name: "关闭 image.png", exact: true }).click(); await expect(page.locator(".monaco-editor")).toBeVisible();
+  await page.evaluate(() => window.workbenchFixture.handle.open("/root/image.png"));
+  await expect(page.getByRole("img", { name: "/root/image.png" })).toBeVisible();
+  expect(await page.evaluate(() => window.workbenchFixture.imageReads.length)).toBe(1);
+  await page.getByRole('button', { name: '重新加载图片', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.workbenchFixture.imageReads.length)).toBe(2);
   expect(await page.evaluate(() => window.workbenchFixture.writes.length)).toBe(0);
+});
+
+test("image tabs coexist, deduplicate and close through the file shortcut", async ({ page }) => {
+  await ready(page); await tree(page, 'a2.ts').dblclick();
+  for (const path of ['/root/one.png', '/root/two.png', '/root/one.png']) await page.evaluate(path => window.workbenchFixture.handle.open(path), path);
+  const tabs = page.locator('.editor-group .editor-file-tab');
+  await expect(tabs).toHaveCount(3);
+  await expect(page.getByRole('img', { name: '/root/one.png' })).toBeVisible();
+  const breadcrumb = page.getByRole('navigation', { name: '编辑器面包屑', exact: true });
+  await expect(breadcrumb).toHaveAttribute('title', '/root/one.png');
+  await expect(breadcrumb.getByRole('list', { name: '文件路径' })).toContainText('root');
+  await expect(breadcrumb.locator('.editor-breadcrumb__ellipsis')).toHaveCount(0);
+  await expect(breadcrumb.locator('.editor-breadcrumb__path > li').first()).toHaveText('/');
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveAttribute('title', '/root/one.png');
+  const delta = await breadcrumb.locator('[aria-current="page"]').evaluate(el => {
+    const icon = el.querySelector('.file-entry-icon').getBoundingClientRect();
+    const label = el.querySelector('.editor-breadcrumb__name').getBoundingClientRect();
+    return Math.abs((icon.top + icon.bottom - label.top - label.bottom) / 2);
+  });
+  expect(delta).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: '关闭 two.png', exact: true }).click();
+  await expect(tabs).toHaveCount(2);
+  await page.locator('.editor-group__content').click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+w' : 'Control+w');
+  await expect(tabs).toHaveCount(1);
+  await expect(page.locator('.monaco-editor')).toBeVisible();
 });
 
 test("disk and other-file diff preserve the draft and release temporary models", async ({ page }) => {

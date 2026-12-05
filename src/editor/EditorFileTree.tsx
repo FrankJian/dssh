@@ -10,7 +10,7 @@ import type { EditorMenuAnchor } from "./EditorContextMenu";
 import { IconButton } from "../ui/IconButton";
 import { EditorRefreshButton } from "./EditorRefreshButton";
 
-interface Directory { entries?: SftpEntry[]; loading?: boolean; error?: string; truncated?: boolean }
+interface Directory { entries?: SftpEntry[]; loading?: boolean; showLoading?: boolean; error?: string; truncated?: boolean }
 interface InlineCreate { kind: "createFile" | "createDirectory"; parentPath: string; name: string; busy: boolean; error?: string }
 interface InlineRename { path: string; parentPath: string; originalName: string; name: string; directory: boolean; busy: boolean; error?: string }
 const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -29,6 +29,7 @@ interface TreeProps {
   activePath: string | null;
   onOpen(path: string, fixed: boolean): void;
   onOpenFolder?(): void;
+  onSearch?(): void;
   onSetRoot?(path: string): void;
   onSelect?: (entries: SftpEntry[]) => void;
   enabled?: boolean;
@@ -37,7 +38,7 @@ interface TreeProps {
   rename?(path: string, name: string): Promise<{ ok: boolean; message?: string }>;
 }
 
-export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onSetRoot, onSelect, refreshRevision = 0, ref, enabled = true, onContextMenu, create, rename }: TreeProps) {
+export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onSearch, onSetRoot, onSelect, refreshRevision = 0, ref, enabled = true, onContextMenu, create, rename }: TreeProps) {
   const root = provider.workspace.rootPath;
   const [directories, setDirectories] = useState<Record<string, Directory>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(root ? [root] : []));
@@ -48,9 +49,11 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
   const [focused, setFocused] = useState<string | null>(null);
   const pendingReveal = useRef<{ path: string; focus: boolean } | null>(null);
   const revealGeneration = useRef(0);
+  const autoRevealed = useRef<{ provider: EditorFileProvider; path: string | null } | null>(null);
   const anchor = useRef<string | null>(null);
   const requestSequence = useRef(0);
   const requests = useRef(new Map<string, number>());
+  const loadingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const alive = useRef(true);
   const tree = useRef<HTMLDivElement>(null);
   const createInput = useRef<HTMLInputElement>(null);
@@ -71,7 +74,16 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
   async function load(path: string) {
     const version = ++requestSequence.current;
     requests.current.set(path, version);
-    setDirectories((current) => ({ ...current, [path]: { ...current[path], loading: true, error: undefined } }));
+    clearTimeout(loadingTimers.current.get(path));
+    setDirectories((current) => ({ ...current, [path]: { ...current[path], loading: true, showLoading: false, error: undefined } }));
+    const timer = setTimeout(() => {
+      if (alive.current && requests.current.get(path) === version) setDirectories((current) => {
+        const directory = current[path];
+        return directory?.loading && !directory.entries
+          ? { ...current, [path]: { ...directory, showLoading: true } } : current;
+      });
+    }, 200);
+    loadingTimers.current.set(path, timer);
     try {
       const listing = await provider.list(path);
       if (alive.current && requests.current.get(path) === version) setDirectories((current) => {
@@ -83,6 +95,9 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
       });
     } catch (error) {
       if (alive.current && requests.current.get(path) === version) setDirectories((current) => ({ ...current, [path]: { ...current[path], loading: false, error: error instanceof Error ? error.message : "读取目录失败。" } }));
+    } finally {
+      clearTimeout(timer);
+      if (loadingTimers.current.get(path) === timer) loadingTimers.current.delete(path);
     }
   }
   useEffect(() => {
@@ -91,7 +106,7 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
     setInlineRename(null);
     setRefreshing(false);
     if (root) void load(root);
-    return () => { alive.current = false; requests.current.clear(); ++refreshGeneration.current; ++revealGeneration.current; };
+    return () => { alive.current = false; for (const timer of loadingTimers.current.values()) clearTimeout(timer); loadingTimers.current.clear(); requests.current.clear(); ++refreshGeneration.current; ++revealGeneration.current; };
   }, [provider, root]);
   useEffect(() => {
     if (!enabled && !inlineCreate?.busy && !inlineRename?.busy) { setInlineCreate(null); setInlineRename(null); }
@@ -159,7 +174,7 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
     for (const [index, { entry }] of rows.entries()) {
       const directory = expanded.has(entry.path) ? directories[entry.path] : undefined;
       const rowHeight = inlineRenameVisible && inlineRenameIndex === index ? inlineRenameHeight : 28;
-      values.push(values[values.length - 1] + rowHeight + (inlineVisible && inlineIndex === index ? inlineHeight : 0) + (directory?.loading ? 28 : 0) + (directory?.error ? 64 : 0) + (directory?.truncated ? 44 : 0));
+      values.push(values[values.length - 1] + rowHeight + (inlineVisible && inlineIndex === index ? inlineHeight : 0) + (directory?.loading && directory.showLoading ? 28 : 0) + (directory?.error ? 64 : 0) + (directory?.truncated ? 44 : 0));
     }
     return values;
   }, [rows, directories, expanded, inlineHeight, inlineIndex, inlineRoot, inlineRenameHeight, inlineRenameIndex, inlineRenameVisible, inlineVisible]);
@@ -177,7 +192,7 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
     setSelection((current) => current.some((path) => !visible.has(path)) ? current.filter((path) => visible.has(path)) : current);
     if (focused && !visible.has(focused)) setFocused(rows[0]?.entry.path ?? null);
     const target = pendingReveal.current;
-    if (target && visible.has(target.path)) { pendingReveal.current = null; setSelection([target.path]); setFocused(target.path); if (target.focus) focus(target.path); }
+    if (target && visible.has(target.path)) { pendingReveal.current = null; setSelection([target.path]); focus(target.path, target.focus); }
   }, [rows]);
   useEffect(() => { onSelect?.(rows.filter(({ entry }) => selectedPaths.has(entry.path)).map(({ entry }) => entry)); }, [selection, rows, onSelect]);
   useEffect(() => {
@@ -210,7 +225,7 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
     if (!range) anchor.current = path;
     setFocused(path);
   }
-  function focus(path: string) {
+  function focus(path: string, takeFocus = true) {
     setFocused(path);
     const index = rows.findIndex(({ entry }) => entry.path === path); const element = tree.current;
     if (index >= 0 && element) {
@@ -219,6 +234,7 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
       else if (bottom > element.scrollTop + element.clientHeight) element.scrollTop = bottom - element.clientHeight;
       setViewport((current) => ({ ...current, top: element.scrollTop }));
     }
+    if (!takeFocus) return;
     requestAnimationFrame(() => {
       const element = Array.from(tree.current?.querySelectorAll<HTMLElement>("[data-path]") ?? []).find((item) => item.dataset.path === path);
       element?.focus(); element?.scrollIntoView({ block: "nearest" });
@@ -403,18 +419,24 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
     }
     if (alive.current && generation === revealGeneration.current) {
       if (!parts.length) { pendingReveal.current = null; if (focusRequested) tree.current?.focus(); }
-      else if (rows.some(({ entry }) => entry.path === path)) { pendingReveal.current = null; select(path); if (focusRequested) focus(path); }
+      else if (rows.some(({ entry }) => entry.path === path)) { pendingReveal.current = null; select(path); focus(path, focusRequested); }
     }
   }
   useImperativeHandle(ref, () => ({ reveal, beginCreate, beginRename }));
 
+  useEffect(() => {
+    if (!enabled || (autoRevealed.current?.provider === provider && autoRevealed.current.path === activePath)) return;
+    autoRevealed.current = { provider, path: activePath };
+    if (activePath) void reveal(activePath, { focus: false });
+    return () => { ++revealGeneration.current; pendingReveal.current = null; };
+  }, [activePath, enabled, provider, root]);
+
   function inlineCreateRow(depth: number) {
     if (!inlineCreate) return null;
     const file = inlineCreate.kind === "createFile";
-    return <div className={`editor-tree-create${inlineCreate.error ? " has-error" : ""}`} style={{ paddingLeft: depth * 14 }} role="treeitem" aria-level={depth} aria-busy={inlineCreate.busy}>
+    return <div className={`editor-tree-create${file ? "" : " editor-tree-create--directory"}${inlineCreate.error ? " has-error" : ""}`} style={{ paddingLeft: depth * 14 }} role="treeitem" aria-level={depth} aria-busy={inlineCreate.busy}>
       <div className="editor-tree-create__line">
-        <span className="editor-tree-row__twist" aria-hidden="true" />
-        {file ? <Icon name="file" width="18" height="18" aria-hidden="true" /> : <FileEntryIcon directory />}
+        <span className="editor-tree-row__twist" aria-hidden="true">{file ? <Icon name="file" width="16" height="16" /> : <Icon name="chevron-right" width="14" height="14" />}</span>
         <div className={`editor-tree-create__field${inlineCreate.error ? " is-invalid" : ""}`}>
           <input ref={createInput} value={inlineCreate.name} disabled={inlineCreate.busy} aria-label={file ? "新文件名" : "新文件夹名"}
             aria-invalid={Boolean(inlineCreate.error)} aria-describedby={inlineCreate.error ? "editor-inline-create-error" : undefined}
@@ -429,10 +451,9 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
   }
   function inlineRenameRow(entry: SftpEntry, depth: number) {
     if (!inlineRename) return null;
-    return <div className={`editor-tree-create editor-tree-rename${inlineRename.error ? " has-error" : ""}`} style={{ paddingLeft: depth * 14 }} role="treeitem" aria-level={depth} aria-selected="true" aria-busy={inlineRename.busy}>
+    return <div className={`editor-tree-create editor-tree-rename${entry.isDir ? " editor-tree-create--directory" : ""}${inlineRename.error ? " has-error" : ""}`} style={{ paddingLeft: depth * 14 }} role="treeitem" aria-level={depth} aria-selected="true" aria-busy={inlineRename.busy}>
       <div className="editor-tree-create__line">
-        <span className="editor-tree-row__twist">{entry.isDir && !entry.isSymlink ? <Icon name={expanded.has(entry.path) ? "chevron-down" : "chevron-right"} width="14" height="14" /> : null}</span>
-        <FileEntryIcon name={entry.name} directory={entry.isDir} expanded={expanded.has(entry.path)} symlink={entry.isSymlink} />
+        <span className="editor-tree-row__twist" aria-hidden="true">{entry.isDir ? (!entry.isSymlink ? <Icon name={expanded.has(entry.path) ? "chevron-down" : "chevron-right"} width="14" height="14" /> : null) : <FileEntryIcon name={entry.name} symlink={entry.isSymlink} />}</span>
         <div className={`editor-tree-create__field${inlineRename.error ? " is-invalid" : ""}`}>
           <input ref={renameInput} value={inlineRename.name} disabled={inlineRename.busy} aria-label={entry.isDir ? "重命名文件夹" : "重命名文件"}
             aria-invalid={Boolean(inlineRename.error)} aria-describedby={inlineRename.error ? "editor-inline-rename-error" : undefined}
@@ -475,27 +496,29 @@ export function EditorFileTree({ provider, activePath, onOpen, onOpenFolder, onS
           </li>;
         })}
       </ol>
+      {onSearch ? <IconButton className="editor-explorer__search" label="搜索文件" disabled={!enabled} onClick={onSearch}><Icon name="search" width="14" height="14" /></IconButton> : null}
     </nav>
     {notice ? <div className="editor-tree-limit" role="alert">{notice}<IconButton label="关闭文件树提示" onClick={() => setNotice(null)}><Icon name="close" /></IconButton></div> : null}
     {directories[root]?.truncated ? <div className="editor-tree-limit" role="status">目录项目过多，仅显示前 10,000 项。可打开较小目录或使用目录搜索。</div> : null}
-    {directories[root]?.loading && !directories[root]?.entries ? <p role="status">正在加载目录…</p> : null}
+    {directories[root]?.loading && directories[root]?.showLoading && !directories[root]?.entries ? <p role="status">正在加载目录…</p> : null}
     {directories[root]?.error ? <div className="editor-tree-limit" role="alert">{directories[root].error}<Button variant="ghost" onClick={() => void load(root)}>重试</Button></div> : null}
     <div onContextMenu={(event) => { event.preventDefault(); context([], event.currentTarget, event.clientX, event.clientY); }} onKeyDown={(event) => {
       if (event.target === event.currentTarget && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) { event.preventDefault(); const bounds = event.currentTarget.getBoundingClientRect(); context([], event.currentTarget, bounds.left + 20, bounds.top + 20); }
     }} onScroll={(event) => { const top = event.currentTarget.scrollTop; setViewport((current) => ({ ...current, top })); }} className="editor-explorer__tree" role="tree" aria-label="文件树" aria-multiselectable="true" tabIndex={rows.length ? -1 : 0} ref={tree}>
       {<div style={{ height: offsets[offsets.length - 1], position: "relative" }}>{inlineVisible && inlineRoot ? <div style={{ position: "absolute", top: 0, width: "100%" }}>{inlineCreateRow(1)}</div> : null}{rows.slice(start, end).map(({ entry, depth }, visibleIndex) => { const index = start + visibleIndex; return <div key={entry.path} style={{ position: "absolute", top: offsets[index], width: "100%" }}>
+        {depth > 1 ? <span aria-hidden="true" className="editor-tree-guides" style={{ width: (depth - 1) * 14 }} /> : null}
         {inlineRenameVisible && inlineRenameIndex === index ? inlineRenameRow(entry, depth) : <div role="treeitem" aria-level={depth} aria-selected={selectedPaths.has(entry.path)} aria-expanded={entry.isDir && !entry.isSymlink ? expanded.has(entry.path) : undefined}
-          className={`editor-tree-row${selectedPaths.has(entry.path) ? " is-selected" : ""}`} data-path={entry.path} style={{ paddingLeft: depth * 14 }}
+          className={`editor-tree-row${entry.isDir ? " editor-tree-row--directory" : ""}${selectedPaths.has(entry.path) ? " is-selected" : ""}`} data-path={entry.path} style={{ paddingLeft: depth * 14 }}
           tabIndex={focused === entry.path || ((focusedIndex < start || focusedIndex >= end) && index === start) ? 0 : -1}
           onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); context(contextEntries(entry), event.currentTarget, event.clientX, event.clientY, entry); }}
           onKeyDown={(event) => key(event, index)} onFocus={() => setFocused(entry.path)}
           onClick={(event) => { select(entry.path, event.ctrlKey || event.metaKey, event.shiftKey); if (entry.isDir) toggle(entry); else if (!event.ctrlKey && !event.metaKey && !event.shiftKey) onOpen(entry.path, false); }}
           onDoubleClick={() => { if (!entry.isDir) onOpen(entry.path, true); }} title={entry.path}>
-          <span className="editor-tree-row__twist">{entry.isDir && !entry.isSymlink ? <Icon name={expanded.has(entry.path) ? "chevron-down" : "chevron-right"} width="14" height="14" /> : null}</span>
-          <FileEntryIcon name={entry.name} directory={entry.isDir} expanded={expanded.has(entry.path)} symlink={entry.isSymlink} /><span>{entry.name}{entry.isSymlink ? " ↗" : ""}</span>
+          <span className="editor-tree-row__twist" aria-hidden="true">{entry.isDir ? (!entry.isSymlink ? <Icon name={expanded.has(entry.path) ? "chevron-down" : "chevron-right"} width="14" height="14" /> : null) : <FileEntryIcon name={entry.name} symlink={entry.isSymlink} />}</span>
+          <span>{entry.name}{entry.isSymlink ? " ↗" : ""}</span>
         </div>}
         {inlineVisible && inlineIndex === index ? inlineCreateRow(depth + 1) : null}
-        {expanded.has(entry.path) && directories[entry.path]?.loading ? <div className="editor-tree-feedback" style={{ height: 28 }} role="status">正在加载…</div> : null}
+        {expanded.has(entry.path) && directories[entry.path]?.loading && directories[entry.path]?.showLoading ? <div className="editor-tree-feedback" style={{ height: 28 }} role="status">正在加载…</div> : null}
         {expanded.has(entry.path) && directories[entry.path]?.error ? <div className="editor-tree-feedback" style={{ height: 64, overflow: "auto" }} role="alert">{directories[entry.path].error}<Button variant="ghost" onClick={() => void load(entry.path)}>重试</Button></div> : null}
         {expanded.has(entry.path) && directories[entry.path]?.truncated ? <div className="editor-tree-limit" style={{ height: 44, overflow: "auto" }} role="status">此目录仅显示前 10,000 项，可打开较小目录或使用目录搜索。</div> : null}
       </div>; })}</div>}

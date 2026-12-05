@@ -1,4 +1,6 @@
-import { isValidElement, useDeferredValue, useEffect, useState, type ReactNode } from "react";
+import { IconButton } from "../ui/IconButton";
+import { Icon } from "../ui/Icon";
+import { isValidElement, useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -30,14 +32,21 @@ export function EditorMarkdownPreview({ content, enabled = true }: { content: st
   </article>;
 }
 export function EditorImagePreview({ path, provider, enabled }: { path: string; provider: EditorFileProvider; enabled: boolean }) {
-  const [state, setState] = useState<{ url?: string; error?: string }>({});
+  const [state, setState] = useState<{ path?: string; provider?: EditorFileProvider; url?: string; error?: string }>({});
   const [attempt, setAttempt] = useState(0);
+  const forceReload = useRef(false);
+  const previewRoot = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let alive = true; setState({});
-    if (enabled) void provider.image(path).then((image) => {
-      if (alive) setState(/^data:image\/(png|jpeg|gif|webp|bmp|svg\+xml);base64,[a-z\d+/=]+$/i.test(image.dataUrl) ? { url: image.dataUrl } : { error: "图片格式不受支持。" });
-    }).catch((error) => { if (alive) setState({ error: error instanceof Error ? error.message : "读取图片失败。" }); });
+    let alive = true;
+    if (enabled) previewRoot.current?.focus({ preventScroll: true });
+    const reload = forceReload.current; forceReload.current = false;
+    const cached = enabled && !reload ? provider.cachedImage(path) : undefined;
+    setState(cached ? { path, provider, url: cached.dataUrl } : {});
+    if (enabled) void provider.image(path, reload).then((image) => {
+      if (alive) setState(/^data:image\/(png|jpeg|gif|webp|bmp|svg\+xml);base64,[a-z\d+/=]+$/i.test(image.dataUrl) ? { path, provider, url: image.dataUrl } : { path, provider, error: "图片格式不受支持。" });
+    }).catch((error) => { if (alive) setState({ path, provider, error: error instanceof Error ? error.message : "读取图片失败。" }); });
     return () => { alive = false; };
   }, [path, provider, enabled, attempt]);
-  return <div className="editor-image-preview" aria-label="图片预览">{!enabled ? <span role="status">图片预览已暂停</span> : state.error ? <div role="alert">{state.error}<Button onClick={() => setAttempt((n) => n + 1)}>重试</Button></div> : state.url ? <img src={state.url} alt={path} onError={() => setState({ error: "无法解码这张图片，请检查文件内容或格式。" })} /> : <span role="status">正在读取图片…</span>}</div>;
+  const current = state.path === path && state.provider === provider ? state : {};
+  return <div ref={previewRoot} tabIndex={0} className="editor-image-preview" aria-label="图片预览">{!enabled ? <span role="status">图片预览已暂停</span> : current.error ? <div role="alert">{current.error}<Button onClick={() => { forceReload.current = true; setAttempt((n) => n + 1); }}>重试</Button></div> : current.url ? <><IconButton label="重新加载图片" className="editor-image-preview__refresh" onClick={() => { forceReload.current = true; setAttempt((n) => n + 1); }}><Icon name="refreshCw" width="16" height="16" /></IconButton><img src={current.url} alt={path} decoding="async" onError={() => setState({ path, provider, error: "无法解码这张图片，请检查文件内容或格式。" })} /></> : <div className="editor-image-loading" role="status" aria-label="正在加载图片" aria-busy="true"><span className="editor-image-loading__orb" aria-hidden="true"><span className="editor-image-loading__liquid" /><span className="editor-image-loading__ring" /></span></div>}</div>;
 }

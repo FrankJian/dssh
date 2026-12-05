@@ -4,6 +4,55 @@ const tab = (page, id) => page.locator(`[data-tab-id="${id}"]`);
 const order = page => tabs(page).evaluateAll(items => items.map(item => item.dataset.tabId));
 const open = async page => { await page.goto('/tests/editor/workspace-tabs.html'); await expect(tabs(page)).toHaveCount(4); };
 
+test('hover reveals a complete close icon at the scroll edge without manually nudging the strip', async ({ page }) => {
+  await page.setViewportSize({ width: 490, height: 300 }); await open(page);
+  for (const id of ['browser', 'A1', 'editor', 'browser']) {
+    await tab(page, id).focus(); await tab(page, id).press('Enter');
+    const bounds = await tab(page, id).boundingBox();
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const close = tab(page, id).getByRole('button', { name: '关闭', exact: true });
+    await expect(close).toBeVisible();
+    await expect.poll(() => close.evaluate(el => {
+      const badge = el.getBoundingClientRect();
+      const viewport = el.closest('.tab-strip').getBoundingClientRect();
+      return badge.left >= viewport.left - .5 && badge.right <= viewport.right + .5;
+    })).toBe(true);
+    if (id === 'editor') await page.screenshot({ path: '/tmp/duo-workspace-tabs-close-edge-dark.png', animations: 'disabled' });
+  }
+});
+
+test('hover supplies only the few missing edge pixels and leaves substantially clipped tabs in place', async ({ page }) => {
+  await page.setViewportSize({ width: 490, height: 300 }); await open(page);
+  await page.waitForTimeout(200);
+  for (const width of [120, 150, 240]) {
+    await page.evaluate(async width => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(width), width);
+    if (width === 150) await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; window.tabFixture.palette('#db923d'); });
+    await expect.poll(() => tab(page, 'browser').evaluate(el => el.offsetWidth)).toBe(width);
+    for (const clippedPixels of [0, 0.5, 1, 12]) {
+      await page.mouse.move(100, 150);
+      const before = await tab(page, 'browser').evaluate((el, clippedPixels) => {
+        const strip = el.closest('.tab-strip');
+        strip.scrollLeft += el.getBoundingClientRect().right - strip.getBoundingClientRect().right - clippedPixels;
+        return strip.scrollLeft;
+      }, clippedPixels);
+      const bounds = await tab(page, 'browser').boundingBox();
+      await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      const close = tab(page, 'browser').locator('.tab__close');
+      if (clippedPixels < 2) {
+        await expect(close).toBeVisible();
+        await expect.poll(() => close.evaluate(el => el.getBoundingClientRect().right <= el.closest('.tab-strip').getBoundingClientRect().right + .5)).toBe(true);
+        const after = await page.locator('.tab-strip').evaluate(el => el.scrollLeft);
+        expect(after - before).toBeGreaterThanOrEqual(0);
+        expect(after - before).toBeLessThanOrEqual(6);
+        if (width === 150 && clippedPixels === 1) await page.screenshot({ path: '/tmp/duo-workspace-tabs-close-edge-light.png', animations: 'disabled' });
+      } else {
+        await expect(close).toBeHidden();
+        expect(await page.locator('.tab-strip').evaluate(el => el.scrollLeft)).toBe(before);
+      }
+    }
+  }
+});
+
 test('connection grouping only appears while a connection has multiple terminal tabs', async ({ page }) => {
   await open(page);
   const groups = page.locator('[data-connection-group]');
@@ -299,6 +348,41 @@ test('pressing the close control cannot start a parent-tab reorder', async ({ pa
   await close.dragTo(tab(page, 'browser'), { targetPosition: { x: 90, y: 12 } });
   expect(await order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
   await expect(page.locator('.is-dragging, .is-drop-target')).toHaveCount(0);
+});
+
+test('the enlarged close target accepts clicks outside its glyph without selecting or dragging a tab', async ({ page }) => {
+  await open(page);
+  for (const [theme, width, grouped] of [['dark', 1280, false], ['light', 490, true]]) {
+    await page.setViewportSize({ width, height: 300 });
+    await page.evaluate(({ theme, grouped }) => {
+      document.documentElement.dataset.theme = theme;
+      window.tabFixture.palette(theme === 'light' ? '#db923d' : null);
+      if (grouped) window.tabFixture.add('A');
+    }, { theme, grouped });
+    const target = tab(page, grouped ? 'A2' : 'B1');
+    await target.hover();
+    const hit = await target.locator('.tab__close').evaluate(el => {
+      const badge = el.getBoundingClientRect();
+      const glyph = el.querySelector('svg').getBoundingClientRect();
+      const style = getComputedStyle(el, '::after');
+      const x = badge.right - parseFloat(style.width) + 2;
+      const y = badge.top + parseFloat(style.height) - 2;
+      return { x, y, hitWidth: parseFloat(style.width), hitHeight: parseFloat(style.height),
+        glyphWidth: glyph.width, glyphHeight: glyph.height,
+        outsideBadge: x < badge.left && y > badge.bottom,
+        ownsPoint: document.elementFromPoint(x, y)?.closest('.tab__close') === el };
+    });
+    expect(hit).toMatchObject({ hitWidth: 28, hitHeight: 28, outsideBadge: true, ownsPoint: true });
+    expect(hit.glyphWidth).toBeCloseTo(16, 3);
+    expect(hit.glyphHeight).toBeCloseTo(16, 3);
+    await page.mouse.move(hit.x, hit.y);
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-close-target-${theme}.png` });
+    await page.mouse.down();
+    await expect(page.locator('.is-dragging, .is-drop-target')).toHaveCount(0);
+    await page.mouse.up();
+    await expect(target).toHaveCount(0);
+    await expect(tab(page, 'A1')).toHaveAttribute('aria-selected', 'true');
+  }
 });
 
 test('a single rounded surface wraps each contiguous connection segment and follows split, merge, close and scroll', async ({ page }) => {

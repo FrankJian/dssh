@@ -196,6 +196,7 @@
   --tabbar-height: 36px;
   --tab-icon-size: 20px;
   --workspace-tab-width: 150px;
+  --workspace-tab-close-hit-size: 28px;
   --browser-empty-icon-size: 64px;
   --browser-empty-icon-opacity: 0.4;
   --browser-empty-icon-stroke-width: 1.5;
@@ -5231,6 +5232,15 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 .tab > .tab__close:hover {
   background: color-mix(in srgb, var(--bg-panel-muted) 88%, var(--text-strong));
   color: var(--text-strong);
+}
+
+.tab > .tab__close::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: var(--workspace-tab-close-hit-size);
+  height: var(--workspace-tab-close-hit-size);
 }
 
 .tab > .tab__close:focus-visible {

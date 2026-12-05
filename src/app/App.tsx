@@ -1,3 +1,4 @@
+import { switchWorkspaceRoot } from "../editor/switchWorkspaceRoot";
 import { isTauri } from "@tauri-apps/api/core";
 import { reuseEmptyEditorWorkspace } from "../editor/reuseEmptyWorkspace";
 import { useSidebarDetails } from "./useSidebarDetails";
@@ -583,6 +584,28 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     if (id && !editorLocked.current && !closingWindowRef.current) {
       setActiveActivity("sessions"); setFileTreeSessionId(null);
     }
+  }
+  const switchingEditorRoots = useRef(new Set<string>());
+  async function setEditorRoot(id: string, path: string) {
+    const tab = getEditorTabs().find((item) => item.id === id);
+    const handle = editorHandles.current.get(id);
+    if (!tab || !handle || path === tab.workspace.rootPath || switchingEditorRoots.current.has(id)) return;
+    const allowed = () => !editorLocked.current && !closingWindowRef.current && !editorHandoffPending
+      && !detachingEditors.current.has(id) && editorHandles.current.get(id) === handle
+      && getEditorTabs().some((item) => item.id === id && item.workspace.id === tab.workspace.id);
+    switchingEditorRoots.current.add(id);
+    try {
+      const changed = await switchWorkspaceRoot({ handle, allowed,
+        open: () => openEditorWorkspace({ source: tab.workspace.source, path, directory: true }),
+        replace: (workspace) => replaceEditorTab(id, tab.workspace.id, workspace, editorBaseName(workspace.source, workspace.rootPath ?? path)),
+        release: closeEditorWorkspace,
+      });
+      if (!changed) return;
+      editorReferences.current.delete(id); setEditorReferenceRevision((n) => n + 1); persistEditorReferences();
+      focusEditorTab(id); setActiveActivity("sessions"); setFileTreeSessionId(null);
+      await closeEditorWorkspace(tab.workspace.id).catch(() => toast("根目录已更新，但旧工作区释放失败。", "info"));
+    } catch (error) { toast(error instanceof Error ? error.message : "设置根目录失败。", "error"); }
+    finally { switchingEditorRoots.current.delete(id); }
   }
   async function closeTextEditor(id: string) {
     const tab = editorTabs.find((item) => item.id === id); if (!tab) return;
@@ -2683,6 +2706,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
           return <div className="editor-workspace-tab" key={tab.id} hidden={!visible}>
             <EditorWorkbench nativeChrome={isTauri()} titlebarContainer={editorTitlebarHost} sidebarVisible={!sidebarCollapsed} onSidebarVisibleChange={(shown) => setSidebarCollapsed(!shown)} key={tab.workspace.id} onDetach={() => { const item = workspaceTabs.find((item) => item.id === tab.id); if (item) void handleDetachTab(item); }} handoffPending={editorHandoffPending && !!tab.restore} onReady={(ready) => { if (initialState.editorHandoffId) void acknowledgeEditorHandoff(tab.id, ready); }} restore={tab.restore} onStateChange={(state) => rememberEditorState(tab.id, tab.workspace.id, state)} onPreferencesChange={(patch) => { if (patch.tabSize !== undefined) editorSettings.setTabSize(patch.tabSize); if (patch.wordWrap !== undefined) editorSettings.setWordWrap(patch.wordWrap === "on"); if (patch.renderWhitespace !== undefined) editorSettings.setRenderWhitespace(patch.renderWhitespace); }} onCommandPalette={() => setIsPaletteOpen(true)} workspace={tab.workspace} title={tab.title} options={editorSettings.options} locked={appLock.status?.locked ?? true} active={visible}
               ref={(handle) => { if (handle) editorHandles.current.set(tab.id, handle); else editorHandles.current.delete(tab.id); }}
+              onSetRoot={(path) => { void setEditorRoot(tab.id, path); }}
               onOpenFolder={(path) => { if (path) void openTextEditor(tab.workspace.source, path, true, undefined, false, undefined, tab.id); else if (tab.workspace.source.kind === "local") void chooseTextEditor(true, tab.id); }} />
           </div>;
         })}{sftpTabSurfaces}{browserTabs.map((tab) => {

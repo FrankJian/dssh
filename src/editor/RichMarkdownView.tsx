@@ -1,3 +1,4 @@
+import { attachRichCaret } from "./richCaret";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -159,6 +160,10 @@ export function RichMarkdownView({ registry, documentId, viewId, disabled, onMou
       setError("此文档暂时无法在所见即所得模式打开，原文已保留。");
     }
   }, [registry, documentId, viewId]);
+  useEffect(() => {
+    if (readOnly || error || !instance.current || !scroller.current) return;
+    return attachRichCaret(instance.current, scroller.current);
+  }, [readOnly, error, registry, documentId, viewId]);
   useEffect(() => { if (readOnly) dialogs.cancel(); instance.current?.setEditable(!readOnly); for (const render of refreshDiagrams.current) render(); }, [readOnly, registry, documentId]);
   async function editLink() {
     const editor = instance.current, file = registry.get(documentId); if (!editor || !file || !allowed.current) return;

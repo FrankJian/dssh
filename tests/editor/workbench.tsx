@@ -61,6 +61,7 @@ const workspace: EditorWorkspace = { id: "workbench-fixture", source: localEntry
 const files = new Map<string, LoadedText>(["a2.ts", "a10.ts", ".hidden", "nested/child.txt", "fail/retry.txt", ...(iconsFixture ? [".gitignore", ".gitattributes", "build.rs", "Cargo.lock", "Cargo.toml", "Info.plist", "tauri.conf.json", "AGENTS.md", "index.html", "package.json", "playwright.editor.config.ts", "pnpm-lock.yaml", "pnpm-workspace.yaml", "README.md", "TODO.md", "tsconfig.json", "tsconfig.node.json", "vite.config.ts", "link.ts"] : [])].map((name) => [`/root/${name}`, { source: workspace.source, path: `/root/${name}`, content: `// ${name}\nconst value = 1;`, encoding: "utf-8", lineEnding: "lf", bom: false, readOnly: false, versionToken: "v1" }]));
 const directories = new Set(["/root", "/root/nested", "/root/fail"]);
 let denyList = true;
+const listGates = new Map<string, Promise<void>>();
 const reads: string[] = []; const writes: unknown[] = [];
 const writeFailure = { enabled: false };
 const provider = new EditorFileProvider(workspace, {
@@ -68,6 +69,7 @@ const provider = new EditorFileProvider(workspace, {
   image: async (_, path) => { imageReads.push(path); return { dataUrl: imageResponses.get(path) ?? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=" }; },
   list: async (_, path) => {
     reads.push(path);
+    await listGates.get(path);
     if (path === "/root/fail" && denyList) { denyList = false; throw new Error("读取目录失败"); }
     const names = [...files.keys(), ...directories].filter((item) => item.startsWith(`${path}/`)).map((item) => item.slice(path.length + 1).split("/")[0]);
     return { path, entries: [...new Set(names)].map((name) => ({ name, path: `${path}/${name}`, isDir: directories.has(`${path}/${name}`), isSymlink: iconsFixture && name === "link.ts", size: 20, modified: null, permissions: null })) };
@@ -116,7 +118,7 @@ const fileOperationsApi: FileOperationsApi = {
   },
 };
 const monaco = await loadMonaco();
-const api = { writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
+const api = { listGates, writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
 Object.assign(window, { workbenchFixture: api });
 function Fixture() {
   api.palette = useAppPalette();

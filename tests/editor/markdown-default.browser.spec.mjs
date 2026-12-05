@@ -35,7 +35,8 @@ for (const local of [false, true]) test(`new ${local ? 'local' : 'SFTP'} Markdow
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.workbenchFixture.palette.setPaletteColor('#986aa6'); }, theme);
     const header = await page.locator('.editor-group__tabs').boundingBox();
     const modes = await page.getByRole('radiogroup', { name: 'Markdown 编辑模式' }).boundingBox();
-    expect(header.height).toBe(32); expect(modes.y).toBeGreaterThanOrEqual(header.y);
+    const headerMargin = await page.locator('.editor-group__tabs').evaluate(element => parseFloat(getComputedStyle(element).marginTop));
+    expect(header.height + headerMargin).toBe(32); expect(modes.y).toBeGreaterThanOrEqual(header.y);
     expect(modes.y + modes.height).toBeLessThanOrEqual(header.y + header.height);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: editorArtifact(`dssh-md-source-${local ? 'local' : 'sftp'}-${theme}.png`), animations: 'disabled' });
@@ -43,4 +44,23 @@ for (const local of [false, true]) test(`new ${local ? 'local' : 'SFTP'} Markdow
   await page.getByRole('button', { name: '关闭 second.md', exact: true }).click();
   await page.getByRole('button', { name: '关闭 first.md', exact: true }).click();
   await open(page, 'first.md'); await expect(source(page)).toBeChecked();
+});
+
+test('rendered caret uses a thin source-style bar and yields to selection, blur and IME', async ({ page }) => {
+  await page.goto('/tests/editor/workbench.html');
+  await expect(page.locator('[data-path="/root/a2.ts"]')).toBeVisible();
+  await open(page, 'caret.md'); await rendered(page).check();
+  await rich(page).locator('p').click(); await page.keyboard.press('End');
+  const caret = page.locator('.editor-rich-caret');
+  await expect(caret).toBeVisible();
+  const geometry = await caret.evaluate(el => ({ width: el.offsetWidth, height: el.offsetHeight, color: getComputedStyle(el).backgroundColor }));
+  expect(geometry.width).toBe(2); expect(geometry.height).toBeGreaterThan(10); expect(geometry.height).toBeLessThan(22);
+  await page.keyboard.press('Shift+ArrowLeft'); await expect(caret).toBeHidden();
+  await page.keyboard.press('ArrowRight'); await expect(caret).toBeVisible();
+  await rich(page).dispatchEvent('compositionstart'); await expect(caret).toBeHidden();
+  await expect(rich(page)).toHaveClass(/is-composing/);
+  await rich(page).dispatchEvent('compositionend'); await expect(caret).toBeVisible();
+  await page.getByRole('button', { name: '切换锁定', exact: true }).click(); await expect(caret).toHaveCount(0);
+  await page.getByRole('button', { name: '切换锁定', exact: true }).click();
+  await source(page).check(); await expect(caret).toHaveCount(0);
 });

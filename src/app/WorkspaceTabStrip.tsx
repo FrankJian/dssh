@@ -147,6 +147,24 @@ export function WorkspaceTabStrip({
       ? current : { overflow, left, right });
   }, []);
 
+  const revealTab = useCallback((tab: HTMLElement, closeEdgeOnly = false) => {
+    const strip = stripRef.current;
+    if (!strip || strip.querySelector(".is-dragging")) return;
+    const viewport = strip.getBoundingClientRect();
+    const bounds = tab.getBoundingClientRect();
+    // The corner close badge extends into the strip's padding. Include that
+    // space when revealing a tab, rather than leaving its badge clipped.
+    const gutter = parseFloat(getComputedStyle(strip).paddingInlineEnd) || 0;
+    const rightOverflow = bounds.right + gutter - viewport.right;
+    if (closeEdgeOnly) {
+      // Hover only supplies a missing few pixels; it must not pull a partly
+      // hidden tab into view or disturb the user's scroll position.
+      if (bounds.left >= viewport.left && rightOverflow > 0 && rightOverflow <= gutter + 1) strip.scrollLeft += rightOverflow;
+    } else if (bounds.left - gutter < viewport.left) strip.scrollLeft += bounds.left - gutter - viewport.left;
+    else if (rightOverflow > 0) strip.scrollLeft += rightOverflow;
+    updateScrollState();
+  }, [updateScrollState]);
+
   useLayoutEffect(() => {
     const strip = stripRef.current;
     if (!strip) return;
@@ -155,12 +173,7 @@ export function WorkspaceTabStrip({
         ? document.activeElement.closest<HTMLElement>('[role="tab"]') : null;
       const active = focused ?? (menuRef.current ? menuTriggerRef.current : null)
         ?? strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-      if (active && !strip.querySelector(".is-dragging")) {
-        const viewport = strip.getBoundingClientRect();
-        const bounds = active.getBoundingClientRect();
-        if (bounds.left < viewport.left) strip.scrollLeft += bounds.left - viewport.left;
-        else if (bounds.right > viewport.right) strip.scrollLeft += bounds.right - viewport.right;
-      }
+      if (active) revealTab(active);
       updateScrollState();
     };
     revealActive();
@@ -168,7 +181,7 @@ export function WorkspaceTabStrip({
     observer.observe(strip);
     for (const child of strip.querySelectorAll('[role="tab"]')) observer.observe(child);
     return () => observer.disconnect();
-  }, [activeTabId, tabLayoutKey, updateScrollState]);
+  }, [activeTabId, tabLayoutKey, updateScrollState, revealTab]);
 
   useEffect(() => {
     const strip = stripRef.current;
@@ -312,6 +325,7 @@ export function WorkspaceTabStrip({
           data-reorderable={Boolean(onReorder) && editingTabId !== tab.id}
           data-tauri-drag-region="false"
           onPointerDown={(event) => { if (editingTabId !== tab.id) { setContextMenu(null); drag.pointerDown(event, tab.id); } }}
+          onPointerEnter={(event) => { if (event.pointerType === "mouse") revealTab(event.currentTarget, true); }}
           onMouseDown={(event) => event.stopPropagation()}
           onDragStart={(event) => event.preventDefault()}
           key={tab.id}
