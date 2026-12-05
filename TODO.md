@@ -179,7 +179,7 @@
 
 ### 8. 原生窗口材质（桌面透视）
 
-- 已迁入 [native-window-material 提案](openspec/changes/native-window-material/proposal.md)与[任务](openspec/changes/native-window-material/tasks.md)，仍为未实现可选增强。已有 CSS 玻璃基线不表示桌面透视完成；Phase 6 保持可选。
+- 已迁入 [native-window-material 提案](openspec/changes/native-window-material/proposal.md)与[任务](openspec/changes/native-window-material/tasks.md)，实施和发布验收以该变更任务为准，原生材质默认关闭；不以应用内磨砂或构建通过代替两平台实机验收。
 
 ### 9. VNC 远程桌面工作区
 

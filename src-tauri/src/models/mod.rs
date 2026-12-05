@@ -6,6 +6,7 @@ pub mod network_scan;
 pub mod s3;
 pub mod ssh_profile;
 pub mod terminal;
+pub mod window_material;
 pub mod workspace;
 
 pub mod browser;

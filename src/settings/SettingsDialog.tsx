@@ -21,6 +21,7 @@ import { AppPaletteSettings } from "./AppPaletteSettings";
 import { TerminalCursorSettings } from "./TerminalCursorSettings";
 import { TerminalSuperKeySettings } from "./TerminalSuperKeySettings";
 import { TerminalScrollbackSettings } from "./TerminalScrollbackSettings";
+import { WindowMaterialSettings } from "./WindowMaterialSettings";
 import {
   clampCommandHistoryLimit,
   clearCommandHistory,
@@ -579,6 +580,7 @@ export function SettingsDialog({
                   />
                 </div>
 
+                <WindowMaterialSettings />
                 <WorkspaceTabSettings />
                 <div className="settings-section__head">
                   <h3>左侧导航栏</h3>

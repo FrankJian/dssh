@@ -6,6 +6,7 @@ import { emptyRdpProfile } from "../../src/models/rdp";
 import { connectionFormFixture } from "./connectionFormFixture";
 import "../../src/theme/global.css";
 const query = new URLSearchParams(location.search);
+if (query.has("glassQA")) Object.assign(globalThis, { isTauri: true });
 const formFixture = connectionFormFixture(query);
 if (query.has("sidebarWidth")) localStorage.setItem("dssh.ssh.panelWidth", query.get("sidebarWidth")!);
 localStorage.setItem("dssh.navigation.icons.v3", JSON.stringify(["sessions", "connections", "tools", "sftp", "s3", "artifactory", "editor", "browser", "assistant"]));
@@ -14,6 +15,8 @@ if (query.has("color")) localStorage.setItem("dssh.app.paletteColor", query.get(
 if (query.has("reset")) { localStorage.removeItem("dssh.sidebar.collapsed"); localStorage.removeItem("dssh.editor.workspaces.v1"); }
 const connectionList = query.has("connectionList");
 const sessionSidebar = query.has("sessionSidebar");
+const shortcutFixture = { writes: [] as unknown[] };
+if (query.has("shortcutQA")) Object.assign(window, { shortcutFixture });
 const sidebarSessions = [
   { id: "ssh-ready", profileId: "ssh-dev", kind: "ssh", title: "开发服务器", status: "connected" },
   { id: "ssh-failed", profileId: "ssh-dev", kind: "ssh", title: "开发服务器", status: "failed",
@@ -34,7 +37,23 @@ const issue = (message: string) => {
 window.addEventListener("error", e => issue(e.message));
 window.addEventListener("unhandledrejection", e => issue(String(e.reason)));
 mockWindows("main");
+const materialFixture = { reduced: false, unsupported: false, fail: false, expanded: false, calls: [] as unknown[] };
+Object.assign(window, { materialFixture });
 mockIPC((command, args) => {
+  if (query.has("shortcutQA")) {
+    if (command === "write_ssh_session") { shortcutFixture.writes.push(args?.request); return; }
+    if (command === "sftp_home" || command === "sftp_local_home") return "/fixture";
+    if (command === "sftp_local_roots") return [{ path: "/", label: "/" }];
+    if (command === "sftp_list" || command === "sftp_local_list") return { path: args?.path ?? "/fixture", entries: [] };
+  }
+  if (command === "apply_window_material" || command === "window_material_support") {
+    const material = args?.material as { enabled: boolean } | undefined;
+    materialFixture.calls.push(material);
+    if (materialFixture.fail && material?.enabled) throw new Error("synthetic native error");
+    return { windowMode: !materialFixture.reduced && !materialFixture.unsupported, kind: materialFixture.unsupported ? "none" : "liquidGlass", reducedTransparency: materialFixture.reduced,
+      reason: materialFixture.reduced ? "系统已启用减少透明度或高对比度。" : materialFixture.unsupported ? "当前系统不支持原生玻璃材质。" : null };
+  }
+  if (command === "plugin:window|is_fullscreen") return materialFixture.expanded;
   const formResult = formFixture?.(command, args);
   if (formResult) return formResult.value;
   if (query.has("artifactoryQA")) {
@@ -90,7 +109,7 @@ mockIPC((command, args) => {
   if (query.has("backgroundPickerError") && command === "plugin:dialog|open") {
     throw new Error("synthetic native picker failure /internal/path fixture-secret");
   }
-  if (sessionSidebar && command === "list_ssh_sessions") return sidebarSessions;
+  if (sessionSidebar && command === "list_ssh_sessions") return query.has("shortcutSingle") ? sidebarSessions.slice(0, 1) : sidebarSessions;
   if (sessionSidebar && command === "subscribe_terminal_output") {
     return { session: sidebarSessions.find((session) => session.id === args?.sessionId), data: "", startOffset: 0, endOffset: 0 };
   }

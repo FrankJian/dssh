@@ -100,6 +100,7 @@ import { defaultSshTerminalTitle } from "../terminal/terminalTitle";
 import { jumpServerSftpTarget, type JumpServerSftpTarget } from "../terminal/terminalTarget";
 import { supportsTerminalWallpaperGlass } from "../terminal/wallpaperGlass";
 import { useTheme } from "../theme/useTheme";
+import { useWindowMaterial } from "../theme/useWindowMaterial";
 import { useAppPalette } from "../theme/useAppPalette";
 import { Icon } from "../ui/Icon";
 import { ToastHost, toast } from "../ui/ToastHost";
@@ -1800,6 +1801,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     const id = cycleItem(workspaceTabs.map((tab) => tab.id), currentWorkspaceTab?.id ?? null, step);
     const tab = workspaceTabs.find((item) => item.id === id);
     if (tab) {
+      const strip = document.activeElement?.closest(".tab-strip");
+      const target = Array.from(strip?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])
+        .find((element) => element.dataset.tabId === id);
+      target?.focus({ preventScroll: true });
       setActiveActivity("sessions");
       handleSelectTab(tab);
     }
@@ -2914,6 +2919,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 }
 
 function App() {
+  useWindowMaterial();
   return getCurrentWindow().label.startsWith("browser-ui-") ? <BrowserWindow /> : <WorkspaceApp />;
 }
 

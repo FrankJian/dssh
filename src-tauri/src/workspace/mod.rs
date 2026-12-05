@@ -314,6 +314,7 @@ impl DetachedWorkspaceManager {
         .title(format!("{} · Duo SSH", workspace.title))
         .inner_size(1080.0, 720.0)
         .min_inner_size(640.0, 460.0)
+        .transparent(true)
         .resizable(true);
 
         // Keep the native macOS window frame available for edge resizing while

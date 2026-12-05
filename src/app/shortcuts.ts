@@ -41,6 +41,8 @@ export type ShortcutInput = "key" | "wheel";
 export interface ShortcutBinding {
   /** `primary` maps to Cmd on macOS and Ctrl on Windows/Linux. */
   primary: boolean;
+  /** Actual Control key, independently of the platform's primary modifier. */
+  control?: boolean;
   shift: boolean;
   alt: boolean;
   /** A normalized KeyboardEvent.key, or `Wheel` for mouse-wheel gestures. */
@@ -148,8 +150,8 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     ["toggleAssistant", "工作区", "显示 / 隐藏 AI 助手", "切换右侧 AI 助手面板。", "a", true, false],
     ["toggleZenMode", "工作区", "进入 / 退出禅模式", "隐藏界面，保留终端分屏。", "z", true, false],
     ["focusTerminal", "工作区", "聚焦当前终端", "从其他面板返回终端。", "j", true, false],
-    ["nextTab", "工作区", "下一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowDown", false, true],
-    ["previousTab", "工作区", "上一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowUp", false, true],
+    ["nextTab", "工作区", "下一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowRight", true, false],
+    ["previousTab", "工作区", "上一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowLeft", true, false],
     ["closeTab", "工作区", "关闭当前标签", "关闭整个终端标签或 SFTP；运行中的任务仍需确认。", "w", true, false],
     ["splitHorizontal", "分屏", "左右分屏", "在当前面板旁新建同一主机的终端。", "e", true, false],
     ["splitVertical", "分屏", "上下分屏", "在当前面板下方新建同一主机的终端。", "o", true, false],
@@ -158,7 +160,9 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     ["closePane", "分屏", "关闭当前面板", "仅关闭当前终端；运行中的任务仍需确认。", "x", true, false],
   ] as const).map(([id, category, label, description, key, shift, alt]): ShortcutDefinition => ({
     id, category, label, description, input: "key",
-    defaultBinding: { primary: true, key, shift, alt },
+    defaultBinding: id === "nextTab" || id === "previousTab"
+      ? { primary: false, control: true, key, shift, alt }
+      : { primary: true, key, shift, alt },
   })),
   ...([
     ["editorNewFile", "新建文本文件", "n", false, false],
@@ -194,7 +198,8 @@ function isBinding(value: unknown): value is ShortcutBinding {
   return typeof candidate.key === "string" &&
     typeof candidate.primary === "boolean" &&
     typeof candidate.shift === "boolean" &&
-    typeof candidate.alt === "boolean";
+    typeof candidate.alt === "boolean" &&
+    (candidate.control === undefined || typeof candidate.control === "boolean");
 }
 
 function readOverrides(): Partial<Record<ShortcutId, ShortcutBinding>> {
@@ -279,8 +284,11 @@ export function findShortcutConflict(
   return SHORTCUT_DEFINITIONS.find((candidate) => {
     if (candidate.id === id || candidate.input !== definition.input) return false;
     const current = bindings[candidate.id];
+    const currentModifiers = shortcutModifiers(current);
+    const modifiers = shortcutModifiers(binding);
     return current.key === binding.key &&
-      current.primary === binding.primary &&
+      currentModifiers.ctrlKey === modifiers.ctrlKey &&
+      currentModifiers.metaKey === modifiers.metaKey &&
       current.shift === binding.shift &&
       current.alt === binding.alt;
   }) ?? null;
@@ -291,13 +299,13 @@ export function hasPrimaryModifier(event: Pick<KeyboardEvent | WheelEvent, "ctrl
   return isMacOS ? event.metaKey : event.ctrlKey;
 }
 
+export function shortcutModifiers(binding: ShortcutBinding): { ctrlKey: boolean; metaKey: boolean } {
+  return { ctrlKey: Boolean(binding.control || (!isMacOS && binding.primary)), metaKey: isMacOS && binding.primary };
+}
+
 function matchesModifiers(event: Pick<KeyboardEvent | WheelEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">, binding: ShortcutBinding): boolean {
-  if (hasPrimaryModifier(event) !== binding.primary || event.altKey !== binding.alt) return false;
-  // Do not let the non-primary command modifier turn a binding into another
-  // platform's shortcut (Ctrl+Cmd on macOS, Ctrl+Meta elsewhere).
-  if (binding.primary ? (isMacOS ? event.ctrlKey : event.metaKey) : event.ctrlKey || event.metaKey) {
-    return false;
-  }
+  const modifiers = shortcutModifiers(binding);
+  if (event.ctrlKey !== modifiers.ctrlKey || event.metaKey !== modifiers.metaKey || event.altKey !== binding.alt) return false;
   return event.shiftKey === binding.shift || (binding.key === "=" && !binding.shift && event.shiftKey);
 }
 
@@ -354,14 +362,13 @@ export function resolveActionShortcut(
 export function bindingFromKeyboardEvent(event: KeyboardEvent): ShortcutBinding | null {
   const key = normalizeKey(event.key);
   if (["Control", "Meta", "Alt", "Shift"].includes(key)) return null;
-  // Bindings intentionally expose one portable primary modifier rather than
-  // separate Ctrl/Cmd variants. Do not save an unreachable Ctrl-on-macOS or
-  // Meta-on-Windows combination.
-  if ((event.ctrlKey || event.metaKey) && !hasPrimaryModifier(event)) return null;
+  // Meta is not an application modifier on Windows/Linux.
+  if (!isMacOS && event.metaKey) return null;
   return {
     alt: event.altKey,
     key,
     primary: hasPrimaryModifier(event),
+    ...(isMacOS && event.ctrlKey ? { control: true } : {}),
     shift: event.shiftKey,
   };
 }
@@ -371,6 +378,7 @@ export function bindingFromWheelEvent(event: WheelEvent): ShortcutBinding {
     alt: event.altKey,
     key: "Wheel",
     primary: hasPrimaryModifier(event),
+    ...(isMacOS && event.ctrlKey ? { control: true } : {}),
     shift: event.shiftKey,
   };
 }
@@ -386,8 +394,10 @@ function displayKey(key: string): string {
 }
 
 export function shortcutDisplayParts(binding: ShortcutBinding): string[] {
+  const { ctrlKey, metaKey } = shortcutModifiers(binding);
   const modifiers = [
-    binding.primary ? (isMacOS ? "⌘" : "Ctrl") : "",
+    ctrlKey ? (isMacOS ? "⌃" : "Ctrl") : "",
+    metaKey ? "⌘" : "",
     binding.shift ? (isMacOS ? "⇧" : "Shift") : "",
     binding.alt ? (isMacOS ? "⌥" : "Alt") : "",
   ].filter(Boolean);

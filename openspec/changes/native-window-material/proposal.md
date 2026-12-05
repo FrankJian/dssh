@@ -2,25 +2,26 @@
 
 ## Why
 
-原 `features/liquid-glass.md` 定义可选的原生窗口材质，尚未实现；默认应用内玻璃已是现有能力。单独管理这个变更可避免把桌面透视的风险与当前配色、布局或默认 CSS 材质混为一谈。
+用户希望 Duo SSH 具有 macOS 27 液态玻璃质感。现有 CSS 磨砂不能透出桌面，旧原生材质方案对 NSGlassEffectView 的私有 API 判断已过时；本次更新并实施该变更。
 
 ## What Changes
 
-- 新增默认关闭的 off/window 原生材质偏好与独立强度，支持能力探测和跨窗口同步。
-- 在可行性验证通过后，由 Rust 为支持的平台施加系统材质，保留实色/减少透明度降级。
-- 先验证透明窗口行为、启动闪烁和性能，失败时修订方案再决定是否发布。
-- Phase 6 的 macOS 私有材质探索保持可选，不进入默认实现或发布门槛；导入不启动实现。
+- 升级 Tauri 核心、API、CLI、build 及配套 dialog 到最新稳定版，更新锁文件。
+- 重整标题栏、导航、标签与浮层的语义材质、圆角和层次，保留深浅外观及自定义应用配色。
+- 外观设置增加默认关闭的原生玻璃 off/window 及 low/medium/high 强度，保存并跨窗口同步。
+- macOS 26+ 使用原生 Liquid Glass，旧 macOS 回退 Vibrancy；Windows 11 使用 Mica，不支持或减少透明度时回退实色。
+- 内容表面保持原有背景配置；实现与实机发布验收分开记录，不以自动测试替代两平台验收。
 
 ## Capabilities
 
 ### New Capabilities
 
-- `native-window-material`：原生桌面透视的能力、模式、降级、同步及内容隔离。
+- `native-window-material`：原生材质偏好、能力探测、跨窗口同步、内容隔离及液态玻璃控制层。
 
 ### Modified Capabilities
 
-无。当前应用配色、终端方案及默认 CSS 玻璃保持原语义。
+无。
 
 ## Impact
 
-未来影响 Tauri 窗口创建、平台材质命令、设置偏好、独立窗口和发布/性能验证。原设计中的 Graphite 色值和旧控件类仅作历史基线，界面实现统一遵守 [设计规范](../../../docs/design.md)。详见 [design.md](design.md)、[tasks.md](tasks.md)。
+影响全局主题、外观设置、Tauri 窗口创建、Rust 命令/DTO、前端服务及依赖锁文件。通过 GitHub Releases 分发；Tauri macOS 透明窗口仍需要 macos-private-api feature，不能据此承诺 Mac App Store 兼容。见 [design.md](design.md)。

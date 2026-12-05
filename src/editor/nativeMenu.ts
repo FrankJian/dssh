@@ -1,6 +1,5 @@
 import type { EditorMenuItem } from './EditorActionMenu';
-import { getShortcutBinding, type ShortcutId } from '../app/shortcuts.ts';
-import { isMacOS } from '../platform.ts';
+import { getShortcutBinding, shortcutModifiers, type ShortcutId } from '../app/shortcuts.ts';
 
 export interface NativeEditorMenuItem { id: string; label: string; enabled: boolean; accelerator?: string; children?: NativeEditorMenuItem[] }
 export interface NativeEditorMenuGroup { id: string; label: string; items: EditorMenuItem[] }
@@ -8,7 +7,8 @@ const bindings: Record<string, ShortcutId> = { new: 'editorNewFile', save: 'edit
 function accelerator(id: string): string | undefined {
   const binding = bindings[id]; if (!binding) return;
   const key = getShortcutBinding(binding);
-  return [key.primary ? isMacOS ? 'Cmd' : 'Ctrl' : '', key.alt ? 'Alt' : '', key.shift ? 'Shift' : '', key.key.length === 1 ? key.key.toUpperCase() : key.key].filter(Boolean).join('+');
+  const { ctrlKey, metaKey } = shortcutModifiers(key);
+  return [ctrlKey ? 'Ctrl' : '', metaKey ? 'Cmd' : '', key.alt ? 'Alt' : '', key.shift ? 'Shift' : '', key.key.length === 1 ? key.key.toUpperCase() : key.key].filter(Boolean).join('+');
 }
 export function nativeMenuModel(groups: NativeEditorMenuGroup[], blocked: boolean) {
   const actions = new Map<string, EditorMenuItem>();

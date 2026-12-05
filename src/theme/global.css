@@ -120,13 +120,19 @@
   --shadow-menu: 0 8px 24px rgb(0 0 0 / 18%);
 
   /* Shared glass material. Only stable chrome and overlays may consume these. */
-  --glass-blur-chrome: 14px;
-  --glass-blur-overlay: 18px;
-  --glass-saturate: 112%;
-  --glass-highlight: rgb(255 255 255 / 5.5%);
+  --glass-blur-chrome: 20px;
+  --glass-blur-overlay: 24px;
+  --glass-saturate: 118%;
+  --glass-highlight: rgb(255 255 255 / 12%);
   --glass-border: var(--border-subtle);
   --glass-shadow-overlay: 0 12px 32px rgb(0 0 0 / 32%);
   --glass-fallback-bg: #202b2c;
+  --glass-chrome-opacity: 86%;
+  --glass-overlay-opacity: 94%;
+  --glass-control-surface: color-mix(in srgb, var(--bg-elevated) 72%, var(--bg-selected));
+  --glass-control-shadow: inset 0 1px 0 var(--glass-highlight), 0 1px 3px color-mix(in srgb, var(--bg-app) 24%, transparent);
+  --window-radius: var(--radius-md);
+  --chrome-radius: var(--radius-md);
   --app-canvas:
     radial-gradient(82% 64% at 100% 0%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 76%),
     var(--bg-app);
@@ -414,6 +420,7 @@ button {
   box-shadow: inset 0 1px 0 var(--glass-highlight);
   -webkit-backdrop-filter: blur(var(--glass-blur-chrome)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur-chrome)) saturate(var(--glass-saturate));
+  background: color-mix(in srgb, var(--bg-toolbar) var(--glass-chrome-opacity), transparent);
 }
 
 .is-glass-overlay {
@@ -423,6 +430,7 @@ button {
     var(--glass-shadow-overlay);
   -webkit-backdrop-filter: blur(var(--glass-blur-overlay)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur-overlay)) saturate(var(--glass-saturate));
+  background: color-mix(in srgb, var(--bg-elevated) var(--glass-overlay-opacity), transparent);
 }
 
 @supports not (backdrop-filter: blur(1px)) {
@@ -453,7 +461,7 @@ button {
   height: 100%;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--window-radius);
   background: var(--app-canvas);
 }
 
@@ -12595,3 +12603,123 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .file-transfer-progress progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); }
 .file-transfer-progress progress::-moz-progress-bar { background: var(--accent); }
 .remote-file-tree > .file-transfer-progress { margin: var(--space-2); }
+
+/* Liquid Glass control plane. Content palettes remain owned by each workspace. */
+.titlebar.is-glass-chrome {
+  background: color-mix(in srgb, var(--bg-titlebar) var(--glass-chrome-opacity), transparent);
+  border-bottom-color: var(--divider);
+}
+.activity-bar.is-glass-chrome {
+  background: color-mix(in srgb, var(--bg-activity) var(--glass-chrome-opacity), transparent);
+  box-shadow: inset -1px 0 0 var(--divider);
+}
+.activity-bar .icon-button {
+  border-radius: var(--chrome-radius);
+}
+.activity-bar .icon-button.is-active {
+  background: var(--glass-control-surface);
+  box-shadow: var(--glass-control-shadow);
+  border-color: var(--border-subtle);
+}
+.tab.is-active {
+  background: var(--glass-control-surface);
+  box-shadow: var(--glass-control-shadow);
+  border-color: var(--glass-border);
+}
+.titlebar .tab-action,
+.titlebar__action,
+.titlebar__lock {
+  border-radius: var(--radius-sm);
+}
+.segmented-control::before {
+  background: var(--glass-control-surface);
+  box-shadow: var(--glass-control-shadow);
+  border-color: var(--border-strong);
+}
+.settings-window {
+  border-radius: var(--radius-xl);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--shadow-soft);
+}
+.settings-window__header {
+  background: color-mix(in srgb, var(--bg-elevated) 65%, var(--bg-toolbar));
+}
+.window-material-settings {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-4);
+  border-block-start: 1px solid var(--divider);
+}
+.window-material-settings__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.window-material-settings__row .segmented-control { min-width: 180px; }
+.window-material-settings__status,
+.window-material-settings__error { margin: 0; font-size: 12px; color: var(--text-muted); }
+.window-material-settings__error { color: var(--danger); }
+
+/* Transparency is exposed only after the native command succeeds. These
+   surfaces are ancestors of content, never new blur layers on scrolling rows. */
+:root[data-window-material="window"] {
+  --glass-chrome-opacity: 82%;
+  --glass-window-opacity: 88%;
+}
+:root[data-window-material="window"][data-window-material-intensity="low"] {
+  --glass-chrome-opacity: 92%;
+  --glass-window-opacity: 94%;
+}
+:root[data-window-material="window"][data-window-material-intensity="high"] {
+  --glass-chrome-opacity: 72%;
+  --glass-window-opacity: 82%;
+}
+:root[data-window-material="window"],
+:root[data-window-material="window"] :is(body, #root, .app-root) {
+  background: transparent;
+}
+/* Anchor native material to the app palette before painting the chrome. A
+   completely clear shell lets macOS regular glass wash dark navigation grey.
+   Paint once per window, preserving content colours and terminal alpha. */
+:root[data-window-material="window"] :is(.app-shell, .detached-workspace, .browser-native-window) {
+  background: color-mix(in srgb, var(--bg-app) var(--glass-window-opacity), transparent);
+}
+:root[data-window-material="window"] .side-dock {
+  background: color-mix(in srgb, var(--bg-sidebar) var(--glass-chrome-opacity), transparent);
+}
+:root[data-window-material="window"] .side-dock .sidebar { background: transparent; }
+:root[data-window-expanded="true"] :is(.app-shell, .detached-workspace) { border-radius: 0; }
+
+/* Native accessibility preferences also reach browsers without this media query. */
+:root[data-reduced-transparency="true"] :is(.app-shell, .detached-workspace, .browser-native-window) { background: var(--bg-app); }
+:root[data-reduced-transparency="true"] :is(
+  .is-glass-chrome, .is-glass-overlay, .settings-popover, .context-menu,
+  .hostkey-dialog, .sftp-create-directory__dialog, .config-password,
+  .s3-acl-dialog, .s3-delete-dialog, .ssh-delete-dialog, .detached-close-dialog,
+  .s3-cleanup-dialog, .s3-open-location-dialog
+) {
+  background: var(--glass-fallback-bg) !important;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .titlebar.is-glass-chrome, .activity-bar.is-glass-chrome { background: var(--glass-fallback-bg) !important; }
+}
+@media (forced-colors: active) {
+  :root, .app-shell, .detached-workspace, .is-glass-chrome, .is-glass-overlay {
+    background: Canvas !important;
+    color: CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+  .tab.is-active, .activity-bar .icon-button.is-active { border-color: Highlight; }
+  .segmented-control::before { border-color: Highlight; background: Canvas; box-shadow: none; }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .titlebar.is-glass-chrome, .activity-bar.is-glass-chrome { background: var(--glass-fallback-bg) !important; }
+}
+@media (max-width: 560px) {
+  .window-material-settings__row { align-items: stretch; flex-direction: column; gap: var(--space-2); }
+}

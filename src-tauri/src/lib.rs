@@ -62,6 +62,8 @@ pub fn run() {
                 .dispatch(app, event.id().as_ref());
         })
         .invoke_handler(browser::guard(tauri::generate_handler![
+            commands::window_material::window_material_support,
+            commands::window_material::apply_window_material,
             native_editor_menu::editor_set_native_context,
             application_exit::application_exit_reply,
             commands::editor_files::editor_begin_file_operation,

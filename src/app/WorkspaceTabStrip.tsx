@@ -352,9 +352,11 @@ export function WorkspaceTabStrip({
             }
           }}
           onKeyDown={(event) => {
-            const nextIndex = event.key === "ArrowLeft" ? (tabIndex - 1 + tabs.length) % tabs.length
-              : event.key === "ArrowRight" ? (tabIndex + 1) % tabs.length
-              : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
+            const navigationKey = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing
+              ? event.key : null;
+            const nextIndex = navigationKey === "ArrowLeft" ? (tabIndex - 1 + tabs.length) % tabs.length
+              : navigationKey === "ArrowRight" ? (tabIndex + 1) % tabs.length
+              : navigationKey === "Home" ? 0 : navigationKey === "End" ? tabs.length - 1 : null;
             if (nextIndex !== null) {
               event.preventDefault();
               onSelect(tabs[nextIndex]);

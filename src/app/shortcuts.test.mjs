@@ -18,7 +18,7 @@ for (const platform of ['Macintosh', 'Windows NT']) {
       const mac = ${platform === 'Macintosh'};
       function key(id, extra = {}) {
         const b = s.getShortcutBinding(id);
-        return { key: b.key, ctrlKey: b.primary && !mac, metaKey: b.primary && mac,
+        return { key: b.key, ctrlKey: Boolean(b.control || (b.primary && !mac)), metaKey: b.primary && mac,
           shiftKey: b.shift, altKey: b.alt, repeat: false, isComposing: false, defaultPrevented: false, ...extra };
       }
       assert.equal(s.getShortcutDefinitions().length, 39);
@@ -67,6 +67,69 @@ for (const platform of ['Macintosh', 'Windows NT']) {
       assert(s.matchesShortcut(key('splitHorizontal'), 'copyTerminalSelection'));
       assert(!s.isAppShortcut(key('splitHorizontal')));
       s.resetShortcutBinding('copyTerminalSelection');
+      for (const [id, arrow] of [['nextTab','ArrowRight'], ['previousTab','ArrowLeft']]) {
+        const event = {...key(id), key:arrow, ctrlKey:true, metaKey:false, altKey:false};
+        assert(s.matchesShortcut(event, id));
+        assert.equal(s.resolveActionShortcut(event, [id]), id);
+        assert.equal(s.resolveActionShortcut({...event, shiftKey:false}, [id]), null);
+        assert.equal(s.resolveActionShortcut({...event, altKey:true}, [id]), null);
+        if (mac) assert(!s.matchesShortcut({...event, ctrlKey:false, metaKey:true}, id));
+        const old = {...event, key:id === 'nextTab' ? 'ArrowDown' : 'ArrowUp', ctrlKey:!mac, metaKey:mac, altKey:true};
+        assert(!s.matchesShortcut(old, id));
+        const custom = {primary:true, key:'y', shift:true, alt:true};
+        s.setShortcutBinding(id, custom);
+        assert(!s.matchesShortcut(event, id));
+        assert(s.matchesShortcut(key(id), id));
+        s.resetShortcutBinding(id);
+        assert(s.matchesShortcut(event, id));
+        s.setShortcutBinding('copyTerminalSelection', {primary:!mac, control:mac, key:arrow, shift:true, alt:false});
+        assert(!s.matchesShortcut(event, id));
+        assert(s.matchesShortcut(event, 'copyTerminalSelection'));
+        s.resetShortcutBinding('copyTerminalSelection');
+      }
+      // Control is distinct from Command on macOS and equivalent to primary on Windows.
+      const control = {primary:false, control:true, shift:false, alt:false, key:'ArrowLeft'};
+      const controlEvent = {...key('previousTab'), key:'ArrowLeft', ctrlKey:true, metaKey:false, altKey:false, shiftKey:false};
+      const recorded = s.bindingFromKeyboardEvent(controlEvent);
+      assert.equal(recorded.primary, !mac);
+      assert.equal(Boolean(recorded.control), mac);
+      s.setShortcutBinding('previousTab', recorded);
+      assert.deepEqual(s.getShortcutBinding('previousTab'), recorded);
+      assert(s.matchesShortcut(controlEvent, 'previousTab'));
+      assert(!s.matchesShortcut({...controlEvent, metaKey:true}, 'previousTab'));
+      assert.equal(s.formatShortcut(control), mac ? '⌃ ←' : 'Ctrl + ←');
+      assert.equal(s.findShortcutConflict('splitHorizontal', control).id, 'previousTab');
+      const primaryLeft = {...control, primary:true, control:false};
+      assert.equal(s.findShortcutConflict('splitHorizontal', primaryLeft)?.id ?? null, mac ? null : 'previousTab');
+      if (mac) {
+        const both = {...controlEvent, metaKey:true};
+        s.setShortcutBinding('previousTab', s.bindingFromKeyboardEvent(both));
+        assert(s.matchesShortcut(both, 'previousTab'));
+        assert(!s.matchesShortcut(controlEvent, 'previousTab'));
+        assert.equal(s.formatShortcut(s.getShortcutBinding('previousTab')), '⌃ ⌘ ←');
+        const wheel = s.bindingFromWheelEvent({...controlEvent});
+        assert.equal(wheel.control, true);
+        s.setShortcutBinding('adjustTerminalFontWheel', wheel);
+        assert(s.matchesWheelShortcut(controlEvent, 'adjustTerminalFontWheel'));
+        s.resetShortcutBinding('adjustTerminalFontWheel');
+      } else {
+        assert.equal(s.bindingFromKeyboardEvent({...controlEvent, metaKey:true}), null);
+      }
+      s.resetShortcutBinding('previousTab');
+      const legacy = {primary:true, shift:false, alt:true, key:'ArrowUp'};
+      s.setShortcutBinding('previousTab', legacy);
+      assert.deepEqual(s.getShortcutBinding('previousTab'), legacy);
+      assert(s.matchesShortcut(key('previousTab'), 'previousTab'));
+      s.resetShortcutBinding('previousTab');
+      data.set('dssh.shortcuts.v1', JSON.stringify({previousTab:{...control, control:'true'}}));
+      assert.notEqual(s.getShortcutBinding('previousTab').control, 'true');
+      data.clear();
+      // Native editor accelerators use the same physical modifier interpretation.
+      const {nativeMenuModel} = await import(${JSON.stringify(new URL('../editor/nativeMenu.ts', import.meta.url).href)});
+      s.setShortcutBinding('editorSave', {...control, key:'s'});
+      const native = nativeMenuModel([{id:'file',label:'文件',items:[{id:'save',label:'保存',run(){}}]}], false);
+      assert.equal(native.menus[0].children[0].accelerator, 'Ctrl+S');
+      s.resetShortcutBinding('editorSave');
       assert.equal(s.cycleItem(['a','b','c'], 'c', 1), 'a');
       assert.equal(s.cycleItem(['a','b','c'], 'a', -1), 'c');
       assert.equal(s.cycleItem(['a','b','c'], null, -1), 'c');

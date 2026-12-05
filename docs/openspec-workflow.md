@@ -22,7 +22,7 @@
 | 变更 | 文档 | 状态 |
 | --- | --- | --- |
 | VNC 工作区 | [proposal](../openspec/changes/vnc-workspace/proposal.md) · [tasks](../openspec/changes/vnc-workspace/tasks.md) | 尚未实现；31 项未完成，Phase 5 可选 |
-| 原生窗口材质 | [proposal](../openspec/changes/native-window-material/proposal.md) · [tasks](../openspec/changes/native-window-material/tasks.md) | 原生能力尚未实现；已完成项仅为 CSS 基线，Phase 6 可选 |
+| 原生窗口材质 | [proposal](../openspec/changes/native-window-material/proposal.md) · [tasks](../openspec/changes/native-window-material/tasks.md) | 液态玻璃与原生材质实施及发布验收见该变更任务 |
 
 纯文档整理不新增产品行为时可设置 `skip_specs: true`，不要为通过校验虚构需求。主规格首次导入有依据的已有行为属于建立基线；未来行为继续用 change 的增量规格管理。
 

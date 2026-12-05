@@ -22,6 +22,8 @@
 
 ## 验收记录
 
+- [液态玻璃与原生窗口材质](window-material.md)
+
 - [工作区标签分组、排序与动效](workspace-tabs.md)
 
 - [大文件传输与视口内进度](large-file-transfers.md)
@@ -57,5 +59,6 @@
 - [Artifactory 验证记录](artifactory.md)
 - [JumpServer 资产工作台验证记录](jumpserver-workspace.md)
 - [快捷键验证记录](keyboard-shortcuts.md)
+- [Ctrl + 方向键标签切换](arrow-tab-shortcuts.md)
 
 - [命令输出记录](terminal-command-output.md)
