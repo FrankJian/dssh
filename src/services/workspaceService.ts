@@ -3,6 +3,7 @@ import type {
   DetachedWorkspace,
   OpenDetachedSftpRequest,
   OpenDetachedTerminalRequest,
+  OpenDetachedDatabaseRequest,
 } from "../models";
 import { invokeCommand } from "./tauri";
 
@@ -16,6 +17,10 @@ export function getDetachedWorkspace(label: string) {
 
 export function openDetachedTerminalWorkspace(request: OpenDetachedTerminalRequest) {
   return invokeCommand<DetachedWorkspace>("open_detached_terminal_workspace", { request });
+}
+
+export function openDetachedDatabaseWorkspace(request: OpenDetachedDatabaseRequest) {
+  return invokeCommand<DetachedWorkspace>("open_detached_database_workspace", { request });
 }
 
 export function openDetachedSftpWorkspace(request: OpenDetachedSftpRequest) {

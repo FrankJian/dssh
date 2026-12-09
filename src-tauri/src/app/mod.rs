@@ -35,6 +35,7 @@ pub struct AppState {
     pub rdp: crate::rdp::RdpManager,
     pub jumpserver: crate::jumpserver::JumpServerManager,
     pub editor: crate::editor::workspaces::EditorManager,
+    pub database: crate::database::manager::DatabaseManager,
 }
 
 impl AppState {
@@ -67,6 +68,10 @@ impl AppState {
         let app_lock = lock::AppLockManager::initialize(profiles.clone(), app_handle.clone())?;
 
         Ok(Self {
+            database: crate::database::manager::DatabaseManager::new(
+                profiles.clone(),
+                ssh_pool.clone(),
+            ),
             profiles,
             sessions: SessionManager::new(ssh_pool.clone()),
             sftp: SftpManager::new(ssh_pool.clone()),

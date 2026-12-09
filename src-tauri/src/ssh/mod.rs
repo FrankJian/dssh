@@ -18,6 +18,8 @@ pub use connection_pool::{
     SshConnectionDiagnostics, SshConnectionPool, SshTransportStatusEvent,
     transport_recovering_error,
 };
+#[cfg(test)]
+pub(crate) use host_keys::HostKeyTestObserver;
 pub use host_keys::HostKeyVerifier;
 pub use session_manager::SessionManager;
 

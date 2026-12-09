@@ -21,13 +21,17 @@ export interface PaletteItem {
 interface CommandPaletteProps {
   items: PaletteItem[];
   onClose: () => void;
+  /** Optional bounded remote search; the latest query supersedes older ones. */
+  searchRemote?(query: string, signal: AbortSignal): Promise<PaletteItem[]>;
 }
 
-export function CommandPalette({ items, onClose }: CommandPaletteProps) {
+export function CommandPalette({ items, onClose, searchRemote }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
+  const [remote, setRemote] = useState<{query: string; items: PaletteItem[]} | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchEpoch = useRef(0);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const previousFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -44,7 +48,28 @@ export function CommandPalette({ items, onClose }: CommandPaletteProps) {
     };
   }, []);
 
-  const results = useMemo(() => filterPaletteItems(items, query), [items, query]);
+  useEffect(() => {
+    setRemote(null);
+    if (!searchRemote || !query.trim()) return;
+    const controller = new AbortController();
+    const epoch = ++searchEpoch.current;
+    const timer = setTimeout(() => {
+      searchRemote(query, controller.signal).then((found) => {
+        if (epoch !== searchEpoch.current || controller.signal.aborted) return;
+        setRemote({ query, items: found });
+      }).catch(() => {
+        if (epoch === searchEpoch.current && !controller.signal.aborted) setRemote({ query, items: [] });
+      });
+    }, 120);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, searchRemote]);
+
+  const localResults = useMemo(() => filterPaletteItems(items, query), [items, query]);
+  const results = useMemo(() => {
+    if (!remote || remote.query !== query.trim()) return localResults;
+    const ids = new Set(localResults.map((item) => item.id));
+    return [...localResults, ...remote.items.filter((item) => !ids.has(item.id))];
+  }, [localResults, remote, query]);
 
   const selectedIndex = Math.min(activeIndex, Math.max(0, results.length - 1));
 

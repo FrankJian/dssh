@@ -16,3 +16,6 @@ pub mod smb;
 pub mod jumpserver;
 
 pub mod connection_folder;
+pub mod database;
+pub mod database_browse;
+pub mod database_catalog;

@@ -112,7 +112,7 @@ impl PromptState {
 }
 
 pub struct SshAuthPromptManager {
-    app_handle: AppHandle,
+    app_handle: Option<AppHandle>,
     state: Mutex<PromptState>,
     counter: AtomicU64,
 }
@@ -120,7 +120,16 @@ pub struct SshAuthPromptManager {
 impl SshAuthPromptManager {
     pub fn new(app_handle: AppHandle) -> Self {
         Self {
-            app_handle,
+            app_handle: Some(app_handle),
+            state: Mutex::new(PromptState::default()),
+            counter: AtomicU64::new(1),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test() -> Self {
+        Self {
+            app_handle: None,
             state: Mutex::new(PromptState::default()),
             counter: AtomicU64::new(1),
         }
@@ -186,7 +195,11 @@ impl SshAuthPromptManager {
                 })
                 .collect(),
         };
-        if self.app_handle.emit(SSH_AUTH_PROMPT_EVENT, event).is_err() {
+        if self
+            .app_handle
+            .as_ref()
+            .is_none_or(|handle| handle.emit(SSH_AUTH_PROMPT_EVENT, event).is_err())
+        {
             return Err(AppError::new(
                 "auth_prompt_error",
                 "无法显示 SSH 多因子认证提示。",
@@ -249,12 +262,14 @@ impl SshAuthPromptManager {
     }
 
     fn emit_closed(&self, prompt_id: &str) {
-        let _ = self.app_handle.emit(
-            SSH_AUTH_PROMPT_CLOSED_EVENT,
-            SshAuthPromptClosedEvent {
-                prompt_id: prompt_id.to_string(),
-            },
-        );
+        if let Some(handle) = &self.app_handle {
+            let _ = handle.emit(
+                SSH_AUTH_PROMPT_CLOSED_EVENT,
+                SshAuthPromptClosedEvent {
+                    prompt_id: prompt_id.to_string(),
+                },
+            );
+        }
     }
 
     /// Clear cancellation only when the pool starts a new user-initiated

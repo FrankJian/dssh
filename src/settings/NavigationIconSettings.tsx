@@ -6,6 +6,7 @@ import { SettingsSwitch } from "../ui/SettingsSwitch";
 const OPTIONS: { id: NavigationIconId; label: string; icon: IconName }[] = [
   { id: "sessions", label: "活动会话", icon: "sessions" },
   { id: "connections", label: "连接管理", icon: "connections" },
+  { id: "database", label: "数据库", icon: "database" },
   { id: "tools", label: "工具箱", icon: "toolbox" },
   { id: "editor", label: "文本编辑器", icon: "fileCode" },
   { id: "sftp", label: "SFTP", icon: "folder" },

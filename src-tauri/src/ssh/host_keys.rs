@@ -21,8 +21,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
-const HOSTKEY_PROMPT_EVENT: &str = "ssh://hostkey-prompt";
-const HOSTKEY_CHANGED_EVENT: &str = "ssh://hostkey-changed";
+pub(crate) const HOSTKEY_PROMPT_EVENT: &str = "ssh://hostkey-prompt";
+pub(crate) const HOSTKEY_CHANGED_EVENT: &str = "ssh://hostkey-changed";
 /// If the UI never answers, treat the prompt as declined rather than hanging.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -49,11 +49,29 @@ struct PendingPrompt {
     waiters: Vec<oneshot::Sender<bool>>,
 }
 
+/// Test-only observer for the same prompt decision path used by the UI.
+/// Production continues to emit Tauri events and requires an explicit response.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct HostKeyTestEvent {
+    pub event: String,
+    pub payload: String,
+}
+
+#[cfg(test)]
+pub(crate) type HostKeyTestObserver = std::sync::Arc<std::sync::Mutex<Vec<HostKeyTestEvent>>>;
+
+enum HostKeyEmitter {
+    App(AppHandle),
+    #[cfg(test)]
+    Test(HostKeyTestObserver),
+}
+
 pub struct HostKeyVerifier {
     path: PathBuf,
     entries: Mutex<HashMap<String, String>>,
     pending: Mutex<HashMap<String, PendingPrompt>>,
-    app_handle: AppHandle,
+    emitter: HostKeyEmitter,
     counter: AtomicU64,
 }
 
@@ -68,8 +86,49 @@ impl HostKeyVerifier {
             path,
             entries: Mutex::new(entries),
             pending: Mutex::new(HashMap::new()),
-            app_handle,
+            emitter: HostKeyEmitter::App(app_handle),
             counter: AtomicU64::new(1),
+        }
+    }
+
+    /// Builds the same verifier with a prompt recorder instead of a window.
+    /// This keeps headless TOFU tests on the production persistence and
+    /// changed-key branches without changing production signatures.
+    #[cfg(test)]
+    pub(crate) fn initialize_test(
+        app_data_dir: impl AsRef<Path>,
+        observer: HostKeyTestObserver,
+    ) -> Self {
+        let path = app_data_dir.as_ref().join("known_hosts.json");
+        let entries = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            entries: Mutex::new(entries),
+            pending: Mutex::new(HashMap::new()),
+            emitter: HostKeyEmitter::Test(observer),
+            counter: AtomicU64::new(1),
+        }
+    }
+
+    fn emit(&self, event: &str, payload: impl Serialize + Clone) {
+        match &self.emitter {
+            HostKeyEmitter::App(app_handle) => {
+                let _ = app_handle.emit(event, payload);
+            }
+            #[cfg(test)]
+            HostKeyEmitter::Test(observer) => {
+                if let Ok(payload) = serde_json::to_string(&payload)
+                    && let Ok(mut events) = observer.lock()
+                {
+                    events.push(HostKeyTestEvent {
+                        event: event.to_string(),
+                        payload,
+                    });
+                }
+            }
         }
     }
 
@@ -94,7 +153,7 @@ impl HostKeyVerifier {
         match stored {
             Some(existing) if existing == fingerprint => return true,
             Some(existing) => {
-                let _ = self.app_handle.emit(
+                self.emit(
                     HOSTKEY_CHANGED_EVENT,
                     HostKeyChangedEvent {
                         host: host.to_string(),
@@ -134,7 +193,7 @@ impl HostKeyVerifier {
         };
 
         if should_emit {
-            let _ = self.app_handle.emit(
+            self.emit(
                 HOSTKEY_PROMPT_EVENT,
                 HostKeyPromptEvent {
                     prompt_id: key.clone(),

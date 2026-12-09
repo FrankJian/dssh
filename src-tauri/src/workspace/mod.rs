@@ -11,12 +11,16 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Windo
 use crate::{
     error::{AppError, AppResult},
     models::workspace::{
-        CommandOutputHandoff, DetachedSftpWorkspace, DetachedTerminalWorkspace, DetachedWorkbench,
-        DetachedWorkspace, DetachedWorkspaceKind,
+        CommandOutputHandoff, DatabaseWindowSpec, DetachedSftpWorkspace, DetachedTerminalWorkspace,
+        DetachedWorkbench, DetachedWorkspace, DetachedWorkspaceKind,
     },
 };
 
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_window_id() -> u64 {
+    NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 pub const DETACHED_WORKSPACE_CLOSED_EVENT: &str = "workspace://detached-window-closed";
 pub const DETACHED_WORKSPACE_UPDATED_EVENT: &str = "workspace://detached-window-updated";
@@ -173,6 +177,30 @@ impl DetachedWorkspaceManager {
             workbench: None,
         };
         self.open(app_handle, workspace)
+    }
+
+    pub fn open_database(
+        &self,
+        app: &AppHandle,
+        window: DatabaseWindowSpec,
+    ) -> AppResult<DetachedWorkspace> {
+        self.open(
+            app,
+            DetachedWorkspace {
+                label: window.label,
+                parent_label: window.parent_label,
+                kind: DetachedWorkspaceKind::Database,
+                title: window.title,
+                terminal: None,
+                sftp: None,
+                workbench: Some(DetachedWorkbench {
+                    database_handoff_id: Some(window.handoff_id),
+                    database_profile_name: Some(window.profile_name),
+                    database_tab_title: Some(window.tab_title),
+                    ..Default::default()
+                }),
+            },
+        )
     }
 
     pub fn open_workbench(&self, app: &AppHandle, title: String) -> AppResult<DetachedWorkspace> {

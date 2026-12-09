@@ -68,6 +68,7 @@ pub enum ChannelOwner {
     Sftp,
     Exec,
     Forward,
+    Database,
 }
 
 /// Authentication method identity without authentication material.
@@ -169,8 +170,19 @@ pub struct SshConnectionDiagnostics {
     transports_closed: AtomicU64,
     channels_opened: AtomicU64,
     channels_closed: AtomicU64,
+    channels_by_owner: [AtomicU64; 5],
     handshake_micros: AtomicU64,
     authentication_micros: AtomicU64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshChannelOwnerDiagnostics {
+    pub terminal: u64,
+    pub sftp: u64,
+    pub exec: u64,
+    pub forward: u64,
+    pub database: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -185,6 +197,21 @@ pub struct SshConnectionDiagnosticsSnapshot {
     /// Latest completed authentication attempt; may belong to a different
     /// transport than last_handshake_micros when attempts run concurrently.
     pub last_authentication_micros: u64,
+    /// Opened-channel totals by consumer kind; excludes profile, endpoint and
+    /// credential fields. Accumulates over the process lifetime.
+    pub channels_by_owner: SshChannelOwnerDiagnostics,
+}
+
+impl ChannelOwner {
+    fn index(self) -> usize {
+        match self {
+            Self::Terminal => 0,
+            Self::Sftp => 1,
+            Self::Exec => 2,
+            Self::Forward => 3,
+            Self::Database => 4,
+        }
+    }
 }
 
 impl SshConnectionDiagnostics {
@@ -200,8 +227,9 @@ impl SshConnectionDiagnostics {
         self.transports_closed.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_channel_opened(&self, _owner: ChannelOwner) {
+    pub fn record_channel_opened(&self, owner: ChannelOwner) {
         self.channels_opened.fetch_add(1, Ordering::Relaxed);
+        self.channels_by_owner[owner.index()].fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_channel_closed(&self, _owner: ChannelOwner) {
@@ -209,6 +237,8 @@ impl SshConnectionDiagnostics {
     }
 
     pub fn snapshot(&self) -> SshConnectionDiagnosticsSnapshot {
+        let count =
+            |owner: ChannelOwner| self.channels_by_owner[owner.index()].load(Ordering::Relaxed);
         SshConnectionDiagnosticsSnapshot {
             handshake_attempts: self.handshake_attempts.load(Ordering::Relaxed),
             transports_opened: self.transports_opened.load(Ordering::Relaxed),
@@ -217,6 +247,13 @@ impl SshConnectionDiagnostics {
             channels_closed: self.channels_closed.load(Ordering::Relaxed),
             last_handshake_micros: self.handshake_micros.load(Ordering::Relaxed),
             last_authentication_micros: self.authentication_micros.load(Ordering::Relaxed),
+            channels_by_owner: SshChannelOwnerDiagnostics {
+                terminal: count(ChannelOwner::Terminal),
+                sftp: count(ChannelOwner::Sftp),
+                exec: count(ChannelOwner::Exec),
+                forward: count(ChannelOwner::Forward),
+                database: count(ChannelOwner::Database),
+            },
         }
     }
 }
@@ -230,12 +267,16 @@ pub struct SshConnectionPool {
 
 struct PoolInner {
     entries: Mutex<HashMap<ConnectionKey, Arc<PoolEntry>>>,
-    host_keys: Arc<HostKeyVerifier>,
-    auth_prompts: Arc<SshAuthPromptManager>,
+    services: Option<PoolServices>,
     diagnostics: Arc<SshConnectionDiagnostics>,
     idle_timeout: Duration,
     max_channels: usize,
-    app_handle: AppHandle,
+}
+
+struct PoolServices {
+    host_keys: Arc<HostKeyVerifier>,
+    auth_prompts: Arc<SshAuthPromptManager>,
+    app_handle: Option<AppHandle>,
 }
 
 struct PoolEntry {
@@ -303,6 +344,27 @@ pub struct ChannelLease {
 }
 
 impl SshConnectionPool {
+    #[cfg(test)]
+    pub(crate) fn test_services(
+        host_keys: Arc<HostKeyVerifier>,
+        auth_prompts: Arc<SshAuthPromptManager>,
+        diagnostics: Arc<SshConnectionDiagnostics>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(PoolInner {
+                entries: Mutex::new(HashMap::new()),
+                services: Some(PoolServices {
+                    host_keys,
+                    auth_prompts,
+                    app_handle: None,
+                }),
+                diagnostics,
+                idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
+                max_channels: DEFAULT_MAX_CHANNELS_PER_TRANSPORT,
+            }),
+        }
+    }
+
     pub fn new(
         host_keys: Arc<HostKeyVerifier>,
         auth_prompts: Arc<SshAuthPromptManager>,
@@ -312,12 +374,14 @@ impl SshConnectionPool {
         Self {
             inner: Arc::new(PoolInner {
                 entries: Mutex::new(HashMap::new()),
-                host_keys,
-                auth_prompts,
+                services: Some(PoolServices {
+                    host_keys,
+                    auth_prompts,
+                    app_handle: Some(app_handle),
+                }),
                 diagnostics,
                 idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
                 max_channels: DEFAULT_MAX_CHANNELS_PER_TRANSPORT,
-                app_handle,
             }),
         }
     }
@@ -353,7 +417,14 @@ impl SshConnectionPool {
         };
 
         if should_connect {
-            self.inner.auth_prompts.begin_profile_attempt(&profile.id);
+            let Some(services) = self.inner.services.as_ref() else {
+                self.remove_if_same(&key, &entry).await;
+                return Err(AppError::new(
+                    "ssh_transport_unavailable",
+                    "共享 SSH 认证服务不可用。",
+                ));
+            };
+            services.auth_prompts.begin_profile_attempt(&profile.id);
             let mut pending = PendingConnection {
                 pool: self.clone(),
                 key: key.clone(),
@@ -379,14 +450,19 @@ impl SshConnectionPool {
     }
 
     fn emit_state(&self, key: &ConnectionKey, state: ConnectionState, message: Option<String>) {
-        let _ = self.inner.app_handle.emit(
-            SSH_TRANSPORT_STATUS_EVENT,
-            SshTransportStatusEvent {
-                profile_id: key.profile_id().to_string(),
-                state,
-                message,
-            },
-        );
+        let Some(services) = &self.inner.services else {
+            return;
+        };
+        if let Some(app_handle) = &services.app_handle {
+            let _ = app_handle.emit(
+                SSH_TRANSPORT_STATUS_EVENT,
+                SshTransportStatusEvent {
+                    profile_id: key.profile_id().to_string(),
+                    state,
+                    message,
+                },
+            );
+        }
     }
 
     /// Start periodic idle eviction once during application initialization.
@@ -438,6 +514,9 @@ impl SshConnectionPool {
         entry: &Arc<PoolEntry>,
         profile: &SshProfile,
     ) -> AppResult<client::Handle<SshClient>> {
+        let services = self.inner.services.as_ref().ok_or_else(|| {
+            AppError::new("ssh_transport_unavailable", "共享 SSH 认证服务不可用。")
+        })?;
         self.inner.diagnostics.record_handshake_attempt();
         let config = Arc::new(client::Config {
             nodelay: true,
@@ -447,7 +526,7 @@ impl SshConnectionPool {
             ..<_>::default()
         });
         let client = SshClient::with_remote_forwards(
-            self.inner.host_keys.clone(),
+            services.host_keys.clone(),
             profile.host.clone(),
             profile.port,
             entry.remote_forwards.clone(),
@@ -462,7 +541,7 @@ impl SshConnectionPool {
         entry.transport_closed.store(false, Ordering::Release);
         self.inner.diagnostics.record_transport_opened();
         let authentication_start = Instant::now();
-        let authenticated = authenticate(&mut handle, profile, &self.inner.auth_prompts).await;
+        let authenticated = authenticate(&mut handle, profile, &services.auth_prompts).await;
         self.inner.diagnostics.authentication_micros.store(
             authentication_start
                 .elapsed()
@@ -1011,6 +1090,33 @@ async fn open_session_on_transport<H: client::Handler>(
 #[path = "connection_pool_concurrency_tests.rs"]
 mod concurrency_tests;
 
+/// Headless integration fixtures provide an already authenticated, pinned wire
+/// transport. Production construction always installs interactive services.
+#[cfg(test)]
+impl SshConnectionPool {
+    pub(crate) fn test_authenticated(
+        profile: SshProfile,
+        handle: client::Handle<SshClient>,
+    ) -> Self {
+        let key = ConnectionKey::from_profile(&profile);
+        let mut entry = PoolEntry::new(profile);
+        entry.handle = RwLock::new(Some(handle));
+        entry.state = Mutex::new(EntryState::Ready);
+        entry.transport_closed.store(false, Ordering::Release);
+        let diagnostics = Arc::new(SshConnectionDiagnostics::default());
+        diagnostics.record_transport_opened();
+        Self {
+            inner: Arc::new(PoolInner {
+                entries: Mutex::new(HashMap::from([(key, Arc::new(entry))])),
+                services: None,
+                diagnostics,
+                idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
+                max_channels: DEFAULT_MAX_CHANNELS_PER_TRANSPORT,
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1018,7 +1124,7 @@ mod tests {
         DEFAULT_MAX_CHANNELS_PER_TRANSPORT, PoolEntry, SshConnectionDiagnostics,
     };
     use crate::models::ssh_profile::{AuthMethod, SshProfile, SshProxy};
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::Ordering};
 
     fn profile() -> SshProfile {
         SshProfile {
@@ -1083,6 +1189,34 @@ mod tests {
         assert_eq!(snapshot.transports_closed, 1);
         assert_eq!(snapshot.channels_opened, 1);
         assert_eq!(snapshot.channels_closed, 1);
+        assert_eq!(snapshot.channels_by_owner.exec, 1);
+        assert_eq!(snapshot.channels_by_owner.database, 0);
+    }
+
+    #[test]
+    fn channel_diagnostics_attribute_opens_to_each_consumer_without_endpoints() {
+        let diagnostics = SshConnectionDiagnostics::default();
+        for owner in [
+            ChannelOwner::Terminal,
+            ChannelOwner::Sftp,
+            ChannelOwner::Exec,
+            ChannelOwner::Forward,
+            ChannelOwner::Database,
+            ChannelOwner::Database,
+        ] {
+            diagnostics.record_channel_opened(owner);
+        }
+        let snapshot = diagnostics.snapshot();
+        assert_eq!(snapshot.channels_opened, 6);
+        assert_eq!(snapshot.channels_by_owner.terminal, 1);
+        assert_eq!(snapshot.channels_by_owner.sftp, 1);
+        assert_eq!(snapshot.channels_by_owner.exec, 1);
+        assert_eq!(snapshot.channels_by_owner.forward, 1);
+        assert_eq!(snapshot.channels_by_owner.database, 2);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        for forbidden in ["profileId", "host", "username", "password", "sql"] {
+            assert!(!json.to_string().contains(forbidden));
+        }
     }
 
     #[test]
@@ -1112,6 +1246,40 @@ mod tests {
         let second = ChannelLease::reserve(entry, ChannelOwner::Sftp, diagnostics, 1)
             .expect("dropping the first permit must free the slot");
         drop(second);
+    }
+
+    #[test]
+    fn database_lease_is_independent_of_terminal_and_sftp_channels() {
+        let entry = Arc::new(PoolEntry::new(profile()));
+        let diagnostics = Arc::new(SshConnectionDiagnostics::default());
+        let terminal = ChannelLease::reserve(
+            entry.clone(),
+            ChannelOwner::Terminal,
+            diagnostics.clone(),
+            3,
+        )
+        .unwrap();
+        let sftp = ChannelLease::reserve(entry.clone(), ChannelOwner::Sftp, diagnostics.clone(), 3)
+            .unwrap();
+        terminal.mark_opened();
+        sftp.mark_opened();
+        let database = ChannelLease::reserve(
+            entry.clone(),
+            ChannelOwner::Database,
+            diagnostics.clone(),
+            3,
+        )
+        .unwrap();
+        assert_eq!(entry.channels.load(Ordering::Acquire), 3);
+        drop(database);
+        assert_eq!(entry.channels.load(Ordering::Acquire), 2);
+        let snapshot = diagnostics.snapshot();
+        assert_eq!(snapshot.channels_by_owner.database, 0);
+        assert_eq!(snapshot.channels_by_owner.terminal, 1);
+        assert_eq!(snapshot.channels_by_owner.sftp, 1);
+        drop(terminal);
+        drop(sftp);
+        assert_eq!(entry.channels.load(Ordering::Acquire), 0);
     }
 
     #[test]

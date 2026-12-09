@@ -1,7 +1,7 @@
 import type { PaneLayout } from "../terminal/usePaneLayout";
 import type { TerminalSnapshot } from "./terminal";
 
-export type DetachedWorkspaceKind = "terminal" | "sftp" | "workbench";
+export type DetachedWorkspaceKind = "terminal" | "sftp" | "workbench" | "database";
 
 export interface DetachedTerminalWorkspace {
   tabSessionId: string;
@@ -39,6 +39,14 @@ export interface OpenDetachedTerminalRequest {
   terminal: DetachedTerminalWorkspace;
 }
 
+export interface OpenDetachedDatabaseRequest {
+  parentLabel: string;
+  title: string;
+  handoffId: string;
+  profileName: string;
+  tabTitle: string;
+}
+
 export interface OpenDetachedSftpRequest extends DetachedSftpWorkspace {
   parentLabel: string;
   title: string;
@@ -46,6 +54,9 @@ export interface OpenDetachedSftpRequest extends DetachedSftpWorkspace {
 
 export interface DetachedWorkbench {
   editorHandoffId?: string;
+  databaseHandoffId?: string;
+  databaseProfileName?: string;
+  databaseTabTitle?: string;
   editorWorkspaces?: import("../editor/layoutReferences").EditorWorkspaceReference[];
   sessionIds: string[];
   runningSessionIds?: string[];

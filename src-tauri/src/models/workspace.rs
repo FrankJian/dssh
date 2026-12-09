@@ -27,6 +27,7 @@ pub enum DetachedWorkspaceKind {
     Terminal,
     Sftp,
     Workbench,
+    Database,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -87,6 +88,31 @@ pub struct OpenDetachedSftpRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OpenDetachedDatabaseRequest {
+    pub parent_label: String,
+    pub title: String,
+    /// Opaque single-use token from `database_handoff_prepare`.
+    pub handoff_id: String,
+    /// Display-only metadata for the new tab; it never contains SQL/results.
+    pub profile_name: String,
+    pub tab_title: String,
+}
+
+/// Server-resolved identity for the detached database window. The window
+/// label and handoff token come from the prepared handoff rather than the
+/// renderer, so a caller cannot redirect ownership to another window.
+#[derive(Debug, Clone)]
+pub struct DatabaseWindowSpec {
+    pub label: String,
+    pub parent_label: String,
+    pub title: String,
+    pub profile_name: String,
+    pub tab_title: String,
+    pub handoff_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateDetachedWorkspaceRequest {
     pub label: String,
     pub terminal: DetachedTerminalWorkspace,
@@ -98,6 +124,14 @@ pub struct UpdateDetachedWorkspaceRequest {
 pub struct DetachedWorkbench {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_handoff_id: Option<String>,
+    /// Database session ownership token for a moved SQL tab. It is single-use
+    /// and never contains SQL, results or credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_handoff_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_profile_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_tab_title: Option<String>,
     #[serde(default)]
     pub editor_workspaces: Vec<crate::editor::contracts::EditorWorkspaceReference>,
     pub session_ids: Vec<String>,

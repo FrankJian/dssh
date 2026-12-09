@@ -15,6 +15,9 @@ export const ACTION_SHORTCUT_IDS = [
 export type ActionShortcutId = typeof ACTION_SHORTCUT_IDS[number];
 export const EDITOR_SHORTCUT_IDS = ["editorNewFile", "editorSave", "editorSaveAll", "editorSaveAs", "editorCloseFile", "editorQuickOpen", "editorCommands", "editorFind", "editorReplace", "editorSearch", "editorSplitHorizontal", "editorSplitVertical", "editorGoToLine"] as const;
 export type EditorShortcutId = typeof EDITOR_SHORTCUT_IDS[number];
+/** Database actions only dispatch while a SQL pane owns focus. */
+export const DATABASE_SHORTCUT_IDS = ["databaseRun", "databaseRunScript", "databaseCancel", "databaseSaveQuery", "databaseExplain", "databaseExport"] as const;
+export type DatabaseShortcutId = typeof DATABASE_SHORTCUT_IDS[number];
 
 export function cycleItem(ids: readonly string[], current: string | null, step: number): string | null {
   if (!ids.length) return null;
@@ -23,7 +26,7 @@ export function cycleItem(ids: readonly string[], current: string | null, step: 
   return ids[((index + step) % ids.length + ids.length) % ids.length];
 }
 
-export type ShortcutId = ActionShortcutId | EditorShortcutId
+export type ShortcutId = ActionShortcutId | EditorShortcutId | DatabaseShortcutId
   | "commandPalette"
   | "lockApp"
   | "toggleTerminalFullscreen"
@@ -35,7 +38,7 @@ export type ShortcutId = ActionShortcutId | EditorShortcutId
   | "pasteTerminalClipboard"
   | "adjustTerminalFontWheel";
 
-export type ShortcutCategory = "全局" | "工作区" | "分屏" | "终端" | "编辑器";
+export type ShortcutCategory = "全局" | "工作区" | "分屏" | "终端" | "编辑器" | "数据库";
 export type ShortcutInput = "key" | "wheel";
 
 export interface ShortcutBinding {
@@ -179,6 +182,14 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     ["editorSplitVertical", "上下拆分编辑器", "\\", false, true],
     ["editorGoToLine", "转到行/列", "g", false, false],
   ] as const).map(([id, label, key, shift, alt]): ShortcutDefinition => ({ id, label, category: "编辑器", description: "仅在当前文本编辑工作台中生效。", input: "key", defaultBinding: { primary: true, key, shift, alt } })),
+  ...([
+    ["databaseRun", "运行 SQL 选区或当前语句", "Enter", false, false],
+    ["databaseRunScript", "运行整个 SQL 脚本", "r", true, false],
+    ["databaseCancel", "取消数据库查询", "Escape", false, false],
+    ["databaseSaveQuery", "保存 SQL 收藏", "k", true, false],
+    ["databaseExplain", "查看执行计划", "p", false, true],
+    ["databaseExport", "导出当前已加载结果", "u", true, false],
+  ] as const).map(([id, label, key, shift, alt]): ShortcutDefinition => ({ id, label, category: "数据库", description: "仅在当前窗口的 SQL 编辑器或结果区获得焦点时生效，不覆盖普通编辑器与终端输入。", input: "key", defaultBinding: { primary: true, key, shift, alt } })),
 ];
 
 const definitionById = new Map(SHORTCUT_DEFINITIONS.map((definition) => [definition.id, definition]));
@@ -337,6 +348,16 @@ export function resolveEditorShortcut(event: KeyboardEvent, available: readonly 
     (!context.editing || ((event.ctrlKey || event.metaKey) && ["editorQuickOpen", "editorCommands", "editorSearch"].includes(id)))) ?? null;
 }
 
+/** Database bindings are separate from shell and editor dispatch. */
+export function resolveDatabaseShortcut(
+  event: KeyboardEvent,
+  available: readonly DatabaseShortcutId[],
+  context: { blocked?: boolean } = {},
+): DatabaseShortcutId | null {
+  if (context.blocked || event.defaultPrevented || event.isComposing || event.repeat) return null;
+  return DATABASE_SHORTCUT_IDS.find((id) => available.includes(id) && matchesShortcut(event, id)) ?? null;
+}
+
 export function matchesWheelShortcut(event: WheelEvent, id: ShortcutId): boolean {
   const definition = definitionById.get(id);
   if (!definition || definition.input !== "wheel") return false;
@@ -438,4 +459,9 @@ export function isAppShortcut(event: KeyboardEvent): boolean {
     isTerminalFullscreenShortcut(event) ||
     isFocusModeExitShortcut(event) ||
     ACTION_SHORTCUT_IDS.some((id) => matchesShortcut(event, id));
+}
+
+/** Terminal key handlers must leave database bindings to the SQL pane. */
+export function isDatabaseShortcut(event: KeyboardEvent): boolean {
+  return DATABASE_SHORTCUT_IDS.some((id) => matchesShortcut(event, id));
 }

@@ -5,6 +5,7 @@ pub mod browser;
 pub mod commands;
 pub mod config;
 pub mod crypto;
+pub mod database;
 pub mod editor;
 pub mod error;
 pub mod forwarding;
@@ -20,6 +21,7 @@ pub mod s3;
 pub mod sftp;
 pub mod ssh;
 pub mod storage;
+mod suspend;
 pub mod terminal;
 pub mod theme;
 pub mod utils;
@@ -53,6 +55,7 @@ pub fn run() {
             app.manage(application_exit::ApplicationExit::default());
             #[cfg(target_os = "macos")]
             native_application_exit::install(app.handle())?;
+            suspend::install()?;
             app.manage(browser::BrowserManager::default());
             app.manage(native_editor_menu::NativeEditorMenus::new(app.handle())?);
             Ok(())
@@ -62,6 +65,57 @@ pub fn run() {
                 .dispatch(app, event.id().as_ref());
         })
         .invoke_handler(browser::guard(tauri::generate_handler![
+            commands::database::database_list_profiles,
+            commands::database::database_save_profile,
+            commands::database::database_delete_profile,
+            commands::database::database_retry_credential_cleanup,
+            commands::database::database_list_spaces,
+            commands::database::database_save_space,
+            commands::database::database_delete_space,
+            commands::database::database_test_connection,
+            commands::database::database_open_session,
+            commands::database::database_list_sessions,
+            commands::database::database_diagnostics,
+            commands::database::database_list_capabilities,
+            commands::database::database_get_capabilities,
+            commands::database::database_catalog,
+            commands::database::database_handoff_prepare,
+            commands::database::database_handoff_claim,
+            commands::database::database_handoff_commit,
+            commands::database::database_handoff_abort,
+            commands::database::database_handoff_status,
+            commands::database::database_browse,
+            commands::database::database_cancel_browse,
+            commands::database::database_browse_state,
+            commands::database::database_save_browse_state,
+            commands::database::database_export_begin,
+            commands::database::database_export_append,
+            commands::database::database_export_finish,
+            commands::database::database_export_commit,
+            commands::database::database_export_cancel,
+            commands::database::database_export_start_full,
+            commands::database::database_export_status,
+            commands::database::database_export_cancel_full,
+            commands::database::database_list_saved_queries,
+            commands::database::database_get_saved_query,
+            commands::database::database_save_query,
+            commands::database::database_delete_saved_query,
+            commands::database::database_list_history,
+            commands::database::database_get_history_entry,
+            commands::database::database_clear_history,
+            commands::database::database_get_sql_history_enabled,
+            commands::database::database_set_sql_history_enabled,
+            commands::database::database_get_session,
+            commands::database::database_close_session,
+            commands::database::database_execute_query,
+            commands::database::database_acknowledge_batch,
+            commands::database::database_cancel_query,
+            commands::database::database_prepare_approval,
+            commands::database::database_confirm_approval,
+            commands::database::database_discard_approval,
+            commands::database::database_production_status,
+            commands::database::database_relock,
+            commands::database::database_rollback_and_close,
             commands::window_material::window_material_support,
             commands::window_material::apply_window_material,
             native_editor_menu::editor_set_native_context,
@@ -215,6 +269,7 @@ pub fn run() {
             commands::workspace::take_terminal_command_outputs,
             commands::workspace::open_detached_terminal_workspace,
             commands::workspace::open_detached_sftp_workspace,
+            commands::workspace::open_detached_database_workspace,
             commands::workspace::update_detached_terminal_workspace,
             commands::workspace::discard_detached_workspace,
             commands::workspace::update_detached_workbench,
@@ -306,6 +361,7 @@ pub fn run() {
                 app.state::<app::AppState>().rdp.close_owner(Some(&label));
                 app.state::<app::AppState>().jumpserver.cancel_owner(&label);
                 let _ = app.state::<app::AppState>().editor.close_owner(&label);
+                app.state::<app::AppState>().database.close_owner(&label);
                 let state = app.state::<app::AppState>().inner().clone();
                 state.ai.cancel_owner(&label);
                 tauri::async_runtime::spawn(async move {
@@ -315,6 +371,10 @@ pub fn run() {
                         }
                     }
                 });
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::MainEventsCleared => {
+                suspend::drain_wakeups(&app.state::<app::AppState>().database);
             }
             tauri::RunEvent::Exit => app.state::<app::AppState>().rdp.close_owner(None),
             _ => {}

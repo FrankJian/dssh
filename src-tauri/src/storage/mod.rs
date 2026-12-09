@@ -1,5 +1,9 @@
 use crate::config::DATABASE_FILE_NAME;
 
+mod database_browse;
+pub mod database_history;
+mod database_library;
+pub mod database_repository;
 pub mod profile_repository;
 pub mod rdp_repository;
 pub mod smb_repository;

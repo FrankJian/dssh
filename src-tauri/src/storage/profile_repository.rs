@@ -52,6 +52,10 @@ pub struct ProfileRepository {
 }
 
 impl ProfileRepository {
+    pub(crate) fn database_file_path(&self) -> &Path {
+        &self.db_path
+    }
+
     pub fn initialize(app_data_dir: impl AsRef<Path>, database_file_name: &str) -> AppResult<Self> {
         fs::create_dir_all(app_data_dir.as_ref())?;
         let db_path = app_data_dir.as_ref().join(database_file_name);
@@ -609,6 +613,23 @@ impl ProfileRepository {
         if !has_credential_id {
             transaction.execute_batch(include_str!("../../migrations/018_ssh_credentials.sql"))?;
         }
+        transaction.execute_batch(include_str!("../../migrations/019_database_workspace.sql"))?;
+        let has_audit_scope: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('database_audit') WHERE name='scope')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_audit_scope {
+            transaction.execute_batch(include_str!(
+                "../../migrations/020_database_audit_scope.sql"
+            ))?;
+        }
+        transaction.execute_batch(include_str!(
+            "../../migrations/021_database_history_privacy.sql"
+        ))?;
+        transaction.execute_batch(include_str!(
+            "../../migrations/022_database_browse_state.sql"
+        ))?;
         transaction.commit()?;
         Ok(())
     }

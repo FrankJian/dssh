@@ -4,8 +4,8 @@ use crate::{
     app::AppState,
     error::AppResult,
     models::workspace::{
-        DetachedWorkbench, DetachedWorkspace, OpenDetachedSftpRequest, OpenDetachedTerminalRequest,
-        UpdateDetachedWorkspaceRequest,
+        DetachedWorkbench, DetachedWorkspace, OpenDetachedDatabaseRequest, OpenDetachedSftpRequest,
+        OpenDetachedTerminalRequest, UpdateDetachedWorkspaceRequest,
     },
 };
 
@@ -56,6 +56,45 @@ pub async fn open_detached_sftp_workspace(
         request.title,
         request.sftp,
     )
+}
+
+#[tauri::command]
+pub async fn open_detached_database_workspace(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    request: OpenDetachedDatabaseRequest,
+    webview: Webview,
+) -> AppResult<DetachedWorkspace> {
+    crate::browser::trusted(&webview)?;
+    // The prepared token already names this exact new window. Claim/commit
+    // happen after the window loads; the source can abort until then.
+    let label = state
+        .database
+        .handoff_target(&request.handoff_id)
+        .ok_or_else(|| {
+            crate::error::AppError::new(
+                "database_handoff_changed",
+                "数据库移窗交接已失效；原窗口保留会话。",
+            )
+        })?;
+    if label.contains('/') {
+        return Err(crate::error::AppError::new(
+            "database_handoff_target",
+            "目标窗口标识无效。",
+        ));
+    }
+    let workspace = state.detached_workspaces.open_database(
+        &app_handle,
+        crate::models::workspace::DatabaseWindowSpec {
+            label,
+            parent_label: request.parent_label,
+            title: request.title,
+            profile_name: request.profile_name,
+            tab_title: request.tab_title,
+            handoff_id: request.handoff_id,
+        },
+    )?;
+    Ok(workspace)
 }
 
 #[tauri::command]

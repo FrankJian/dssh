@@ -1,0 +1,4 @@
+{
+  "query": {"section":"foreignKeys","schema":"main","object":"child","search":"","after":null,"limit":100},
+  "page": {"cacheVersion":"42","status":"complete","columns":["constraint_name","position","column_name","target_schema","target_table","target_column"],"rows":[[{"text":"child_pair","truncated":false},{"text":"1","truncated":false},{"text":"a","truncated":false},{"text":"main","truncated":false},{"text":"parent","truncated":false},{"text":"a","truncated":false}],[{"text":"child_pair","truncated":false},{"text":"2","truncated":false},{"text":"b","truncated":false},{"text":"main","truncated":false},{"text":"parent","truncated":false},{"text":"b","truncated":false}]],"next":null,"visibleOnly":true,"note":null}
+}

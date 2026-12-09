@@ -5,7 +5,7 @@ use std::{
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use rand::RngExt;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
     error::{AppError, AppResult},
@@ -179,6 +179,11 @@ impl AppLockManager {
     }
 
     fn emit(&self, status: &AppLockStatus) {
+        if status.locked
+            && let Some(state) = self.inner.app_handle.try_state::<crate::app::AppState>()
+        {
+            state.database.relock_all();
+        }
         let _ = self.inner.app_handle.emit(APP_LOCK_STATE_EVENT, status);
     }
 }

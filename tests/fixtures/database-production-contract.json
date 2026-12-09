@@ -1,0 +1,83 @@
+{
+  "approval": {
+    "approvalId": "approval-synthetic",
+    "target": {
+      "sessionId": "session-synthetic-1",
+      "sessionGeneration": "9007199254740993"
+    },
+    "profileId": "profile-synthetic-1",
+    "profileRevision": "9007199254740993",
+    "config": {
+      "name": "Synthetic",
+      "engine": "postgres",
+      "environment": "production",
+      "target": {
+        "kind": "network",
+        "host": "database.example.test",
+        "port": 5432,
+        "username": "synthetic",
+        "database": "fixture",
+        "schema": "public",
+        "tls": {
+          "mode": "verifyFull",
+          "caFile": null
+        },
+        "sshProfileId": "ssh-synthetic-1"
+      }
+    },
+    "sql": "DELETE FROM synthetic_orders",
+    "statementCount": 1,
+    "risks": [
+      "missingWhere",
+      "destructiveDdl",
+      "unknownStatement",
+      "multipleStatements",
+      "writeTransaction",
+      "executesAnalysis"
+    ],
+    "expiresInSeconds": 60,
+    "unlockRequired": true,
+    "context": {
+      "database": "fixture",
+      "currentUser": "synthetic",
+      "currentSchema": "public",
+      "searchPath": "public"
+    }
+  },
+  "status": {
+    "production": true,
+    "locked": false,
+    "remainingSeconds": 900,
+    "writeTransaction": true,
+    "auditIncomplete": true,
+    "context": {
+      "database": "fixture",
+      "currentUser": "synthetic",
+      "currentSchema": "public",
+      "searchPath": "public"
+    }
+  },
+  "confirmation": {
+    "target": {
+      "sessionId": "session-synthetic-1",
+      "sessionGeneration": "9007199254740993"
+    },
+    "approvalId": "approval-synthetic",
+    "connectionName": "Synthetic",
+    "scope": {
+      "kind": "once"
+    }
+  },
+  "scopes": [
+    {
+      "kind": "once"
+    },
+    {
+      "kind": "timed",
+      "seconds": 900
+    },
+    {
+      "kind": "current"
+    }
+  ]
+}

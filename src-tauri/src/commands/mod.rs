@@ -3,6 +3,7 @@ pub mod app;
 pub mod app_lock;
 pub mod artifactory;
 pub mod config;
+pub mod database;
 pub mod editor;
 pub mod editor_files;
 pub mod forwarding;

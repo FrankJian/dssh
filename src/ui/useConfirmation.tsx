@@ -46,5 +46,9 @@ export function useConfirmation() {
   >
     <p>{options.message}</p>
   </Dialog> : null;
-  return { requestConfirmation, confirmationDialog };
+  const cancelConfirmation = useCallback(() => {
+    const resolve=resolver.current;resolver.current=null;
+    if(resolve){setOptions(null);resolve(false);}
+  },[]);
+  return { requestConfirmation, confirmationDialog, cancelConfirmation };
 }

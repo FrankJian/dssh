@@ -9,7 +9,7 @@ import { useWorkspaceTabMotion } from "./useWorkspaceTabMotion";
 import { handleMenuNavigation } from "../ui/menuNavigation";
 import { getWorkspaceTabWidth, subscribeWorkspaceTabWidth } from "../settings/workspaceTabWidthStore";
 
-export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor";
+export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor" | "database";
 
 export interface WorkspaceTabItem {
   id: string;
@@ -22,8 +22,9 @@ export interface WorkspaceTabItem {
   /** The user-editable name, without display-only decorations such as the SFTP prefix. */
   renameValue: string;
   active: boolean;
-  /** True when one of this terminal tab's panes is executing a command. */
+  /** True while the surface is running a terminal command or database query. */
   running?: boolean;
+  detachable?: boolean;
 }
 
 interface WorkspaceTabStripProps {
@@ -40,7 +41,7 @@ interface WorkspaceTabStripProps {
   onReorder?: (draggedId: string, targetId: string, side: TabDropSide) => void;
 }
 
-function TabKindIcon({ icon, running = false }: Pick<WorkspaceTabItem, "icon" | "running">) {
+function TabKindIcon({ icon, running = false, kind }: Pick<WorkspaceTabItem, "icon" | "running" | "kind">) {
   const [sustained, setSustained] = useState(false);
   useEffect(() => {
     if (!running) {
@@ -54,7 +55,7 @@ function TabKindIcon({ icon, running = false }: Pick<WorkspaceTabItem, "icon" | 
   }, [running]);
   return <span
     className="tab__kind-icon"
-    title={running ? "命令正在运行" : undefined}
+    title={running ? kind==="database"?"查询正在运行":"命令正在运行" : undefined}
   ><Icon name={icon} className={running && sustained ? "is-running" : undefined} /></span>;
 }
 
@@ -309,7 +310,7 @@ export function WorkspaceTabStrip({
       </span> : null}
       {tabs.map((tab, tabIndex) => (
         <div
-          aria-label={`${tab.title}${tab.connectionKey && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? "，命令正在运行" : ""}`}
+          aria-label={`${tab.title}${(tab.connectionKey||tab.kind==="database") && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? tab.kind==="database"?"，查询正在运行":"，命令正在运行" : ""}`}
           aria-selected={tab.active}
           data-tab-id={tab.id}
           style={{ order: tabIndex * 2 }}
@@ -379,7 +380,7 @@ export function WorkspaceTabStrip({
           role="tab"
           tabIndex={0}
         >
-          <TabKindIcon icon={tab.icon} running={tab.running} />
+          <TabKindIcon icon={tab.icon} running={tab.running} kind={tab.kind} />
           {editingTabId === tab.id ? (
             <input
               aria-label="标签名称"
@@ -479,7 +480,7 @@ export function WorkspaceTabStrip({
             <Icon name="edit" height="16" width="16" />
             <span>修改标签名称</span>
           </button>
-          {onDetach ? (
+          {onDetach && contextTab.detachable!==false ? (
             <button
               className="context-menu__item"
               onClick={() => {

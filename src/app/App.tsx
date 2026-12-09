@@ -1,3 +1,4 @@
+import type {DatabaseWorkspaceHandle} from "../database/workspaceBridge";
 import { switchWorkspaceRoot } from "../editor/switchWorkspaceRoot";
 import { isTauri } from "@tauri-apps/api/core";
 import { reuseEmptyEditorWorkspace } from "../editor/reuseEmptyWorkspace";
@@ -6,7 +7,7 @@ import { editorWorkspaceLabels } from "../editor/workspaceLabels";
 import { initialEditorFile, editorRestoreRequest, readEditorWorkspaceReferences, readEditorFolderLayout, storeEditorFolderLayout, EDITOR_WORKSPACES_KEY, type EditorLayoutReference, type EditorWorkspaceReference } from "../editor/layoutReferences";
 import { editorBaseName, canReuseEditorWorkspace } from "../editor/editorPaths";
 import { useApplicationExit } from "../editor/useApplicationExit";
-import { prepareEditorWindowClose, coordinateEditorWindowClose } from "../editor/closeWorkspace";
+import { prepareEditorWindowClose } from "../editor/closeWorkspace";
 import { isEditorImage } from "../editor/fileTypes";
 import { transferEditorWorkspace } from "../editor/transferWorkspace";
 import type { EditorWorkbenchHandle } from "../editor/EditorWorkbench";
@@ -113,6 +114,9 @@ import {
 } from "./ActivityBar";
 import { AppLayout } from "./AppLayout";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
+import {databasePaletteItems,loadPaletteCatalog,mergeDatabaseObjectGroups,paletteConnectionAvailable,searchPaletteCatalog,type DatabasePaletteSource} from "../database/databasePalette";
+import {databaseSessionId} from "../database/workspaceBridge";
+import * as databaseApi from "../services/database";
 import {
   cycleItem,
   formatShortcut,
@@ -156,6 +160,7 @@ const AiConfigModal = lazyFeature("AI 配置", async () => ({ default: (await im
 const HostToolsPanel = lazyFeature("主机工具", async () => ({ default: (await import("../hosttools/HostToolsPanel")).HostToolsPanel }));
 const S3Workspace = lazyFeature("对象存储", async () => ({ default: (await import("../s3/S3Workspace")).S3Workspace }));
 const ArtifactoryWorkspace = lazyFeature("Artifactory", async () => ({ default: (await import("../artifactory/ArtifactoryWorkspace")).ArtifactoryWorkspace }));
+const DatabaseWorkspace = lazyFeature("数据库", async () => ({ default: (await import("../database/DatabaseWorkspace")).DatabaseWorkspace }));
 const JumpServerWorkspace = lazyFeature("JumpServer", async () => ({ default: (await import("../jumpserver/JumpServerWorkspace")).JumpServerWorkspace }));
 const ProfileEditor = lazyFeature("连接配置", async () => ({ default: (await import("../ssh/ProfileEditor")).ProfileEditor }));
 
@@ -246,6 +251,15 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const [activeActivity, setActiveActivity] = useState<ActivityId>("sessions");
   const [toolId, setToolId] = useState<ToolId>("json-format");
   const [toolsVisited, setToolsVisited] = useState(false);
+  const [databaseVisited, setDatabaseVisited] = useState(false);
+  const [databaseHandoffId,setDatabaseHandoffId]=useState<string|null>(()=>initialWorkspace?.workbench?.databaseHandoffId??null);
+  const [databaseHandoffError,setDatabaseHandoffError]=useState("");
+  const databaseWorkspace=useRef<DatabaseWorkspaceHandle|null>(null);
+  const [databaseTabs,setDatabaseTabs]=useState<WorkspaceTabItem[]>([]);
+  const databasePaletteEpoch=useRef(0);
+  const [databasePalette,setDatabasePalette]=useState<DatabasePaletteSource|null>(null);
+  const [databasePaletteEngineInfos,setDatabasePaletteEngineInfos]=useState<import("../models/database").DatabaseEngineInfo[]>([]);
+  const receiveDatabaseTabs=useCallback((tabs:WorkspaceTabItem[])=>setDatabaseTabs(current=>JSON.stringify(current)===JSON.stringify(tabs)?current:tabs),[]);
   const [rightPanel, setRightPanel] = useState<RightPanelId | null>(() => loadRightPanel());
   const [navigationIcons, setNavigationIcons] = useNavigationIcons();
   const connectionGroupSequence = useRef(0);
@@ -281,6 +295,26 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   useEffect(() => {
     localStorage.setItem("dssh.zenMode", String(zenMode));
   }, [zenMode]);
+
+  useEffect(()=>{
+    const id=databaseHandoffId;
+    if(!id)return;
+    let cancelled=false;
+    setDatabaseVisited(true);setActiveActivity("database");
+    void import("../database/handoffTarget").then(({acceptDatabaseHandoff})=>acceptDatabaseHandoff(id)).then(()=>{
+      if(cancelled)return;
+      setDatabaseHandoffId(null);
+      setDatabaseHandoffError("");
+      // The workspace may have mounted before ownership moved; reload after
+      // commit so it lists the session under this window's new generation.
+      databaseWorkspace.current?.reload();
+    }).catch(error=>{
+      if(cancelled)return;
+      setDatabaseHandoffId(null);
+      setDatabaseHandoffError(error instanceof Error?error.message:"数据库标签移窗失败，原窗口保留会话。");
+    });
+    return()=>{cancelled=true;};
+  },[databaseHandoffId]);
 
   // This service is a no-op unless the opt-in setting is enabled. Update
   // failures stay silent here: a startup network error should not block SSH
@@ -353,11 +387,13 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     }
   }, [rightPanel]);
   useEffect(() => {
+    // Hiding a navigation entry must not make an already-open SQL tab unreachable.
+    if(activeActivity==="database"&&databaseTabs.length)return;
     const fallback = navigationActivityFallback(activeActivity, navigationIcons);
     if (fallback) {
       setActiveActivity(fallback);
     }
-  }, [activeActivity, navigationIcons]);
+  }, [activeActivity, navigationIcons,databaseTabs.length]);
 
   const { setThemeMode, themeMode } = useTheme();
   const { paletteColor, setPaletteColor } = useAppPalette();
@@ -827,6 +863,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 
   const isS3 = activeActivity === "s3";
   const isArtifactory = activeActivity === "artifactory";
+  const isDatabase = activeActivity === "database";
   const isConnections = activeActivity === "connections";
   const isTools = activeActivity === "tools";
   const isSftpActive = activeSftpId != null && sftpTabs.some((tab) => tab.id === activeSftpId);
@@ -837,7 +874,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   // alive while the user temporarily switches to a terminal or another tab.
   const sftpTabSurfaces = sftpTabs
     .map((tab) => {
-      const isActive = isSftpActive && tab.id === activeSftpId && !isConnections && !isS3 && !isArtifactory && !isTools && !appLock.status?.locked;
+      const isActive = isSftpActive && tab.id === activeSftpId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
       const terminal = tab.asset ? undefined : findSftpTerminal(sessions, tab.profileId, activeSessionId);
       const profile = profiles.find((item) => item.id === tab.profileId);
       const directAsset = profile && jumpServerSftpTarget(profile.username);
@@ -1500,6 +1537,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   function handleSelectActivity(next: ActivityId) {
+    if (next === "database") setDatabaseVisited(true);
     if (next === "sessions" || next === "sftp") focusTerminal();
     if (next === "tools") {
       openTools();
@@ -1625,17 +1663,17 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         ...terminalTabConnection(session, profiles.find((profile) => profile.id === session.profileId)),
         title: terminalTabTitle(session),
         renameValue: terminalName(session),
-        active: !isEditorActive && !isBrowserActive && !isSftpActive && (session.id === activeSessionId || session.id === paneTabBySession.get(activeSessionId ?? "")),
+        active: !isDatabase && !isEditorActive && !isBrowserActive && !isSftpActive && (session.id === activeSessionId || session.id === paneTabBySession.get(activeSessionId ?? "")),
         running: (panes.findLayout(session.id)
           ? paneSessionIds(panes.findLayout(session.id))
           : [session.id]
         ).some((paneId) => commandActivity.has(paneId)),
       })),
-    ...editorTabs.map((tab) => { const label = editorTabLabelMap.get(tab.id)!; return { id: tab.id, kind: "editor" as const, icon: "editor" as const, title: label.title, sourceLabel: label.source, description: label.description, renameValue: tab.title, active: tab.id === activeEditorId }; }),
+    ...editorTabs.map((tab) => { const label = editorTabLabelMap.get(tab.id)!; return { id: tab.id, kind: "editor" as const, icon: "editor" as const, title: label.title, sourceLabel: label.source, description: label.description, renameValue: tab.title, active: !isDatabase && tab.id === activeEditorId }; }),
     ...browserTabs.map((tab) => ({
       id: tab.id, kind: "browser" as const, icon: "globe" as const,
       title: tab.title || "浏览器", renameValue: tab.title || "浏览器",
-      active: isBrowserActive && tab.id === activeBrowserId,
+      active: !isDatabase && isBrowserActive && tab.id === activeBrowserId,
     })),
     ...sftpTabs.map((tab) => ({
       id: tab.id,
@@ -1643,8 +1681,9 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       icon: sftpConnectionIconName(profiles.find((profile) => profile.id === tab.profileId)?.icon),
       title: `SFTP · ${tab.title}`,
       renameValue: tab.title,
-      active: isSftpActive && tab.id === activeSftpId,
+      active: !isDatabase && isSftpActive && tab.id === activeSftpId,
     })),
+    ...databaseTabs.map(tab=>({...tab,active:isDatabase&&tab.active})),
   ];
 
   const visibleTabOrder = reconcileWorkspaceTabOrder(tabOrder, workspaceTabs);
@@ -1657,8 +1696,9 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }, [visibleTabOrderKey, isSessionsLoaded, syncTabOrder]);
 
   const tabFocusHistory = useRef<string[]>([]);
-  const selectedTabId = activeEditorId ?? activeBrowserId ?? activeSftpId ?? workspaceTabs.find((tab) => tab.active)?.id ?? null;
+  const selectedTabId = isDatabase ? databaseTabs.find(tab=>tab.active)?.id??null : activeEditorId ?? activeBrowserId ?? activeSftpId ?? workspaceTabs.find((tab) => tab.active)?.id ?? null;
   useLayoutEffect(() => {
+    if(isDatabase&&!databaseTabs.some(tab=>tab.active))return;
     const next = reconcileWorkspaceTabFocus(tabFocusHistory.current, selectedTabId, workspaceTabs.map((tab) => tab.id));
     tabFocusHistory.current = next.history;
     if (next.activeId === selectedTabId) return;
@@ -1668,14 +1708,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   });
 
   function handleSelectTab(tab: WorkspaceTabItem) {
-    if (tab.kind === "editor") { setActiveActivity("sessions"); setFileTreeSessionId(null); focusEditorTab(tab.id); return; }
-    if (tab.kind === "browser") {
-      setFileTreeSessionId(null); setActiveActivity("sessions"); focusBrowserTab(tab.id); return;
-    }
-    if (tab.kind === "sftp") {
-      handleFocusSftpTab(tab.id);
-      return;
-    }
+    if(tab.kind==="database"){setFileTreeSessionId(null);setActiveActivity("database");databaseWorkspace.current?.select(tab.id);return;}
     if (tab.id !== fileTreeSessionId) {
       setFileTreeSessionId(null);
     }
@@ -1700,7 +1733,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     if (!sessions.some((session) => session.id === sessionId)) return;
     const tab = workspaceTabs.find((item) => item.id === tabId);
     if (!tab) return;
-    const terminalVisible = !isConnections && !isS3 && !isTools && !isArtifactory && !activeRemoteFilePath;
+    const terminalVisible = !isConnections && !isS3 && !isTools && !isArtifactory && !isDatabase && !activeRemoteFilePath;
     if (terminalVisible && tab.active) return;
     commandCompletionNoticesRef.current?.show({ tabId, sessionId, title: tab.title });
   }
@@ -1727,6 +1760,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   async function handleDuplicateTab(tab: WorkspaceTabItem) {
+    if(tab.kind==="database"){setActiveActivity("database");databaseWorkspace.current?.duplicate(tab.id);return;}
     if (tab.kind === "editor") { const source = editorTabs.find((item) => item.id === tab.id); if (source) await openTextEditor(source.workspace.source, source.workspace.rootPath ?? source.workspace.initialFile ?? undefined, Boolean(source.workspace.rootPath), undefined, true); return; }
     if (tab.kind === "browser") {
       const source = browserTabs.find((item) => item.id === tab.id);
@@ -1761,6 +1795,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   function handleRenameTab(tab: WorkspaceTabItem, name: string) {
+    if(tab.kind==="database"){databaseWorkspace.current?.rename(tab.id,name);return;}
     if (tab.kind === "editor") { renameEditorTab(tab.id, name); return; }
     if (tab.kind === "browser") {
       void renameBrowserTab(tab.id, name).catch((error: Error) => toast(error.message, "error"));
@@ -1772,6 +1807,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   async function handleCloseTab(tab: WorkspaceTabItem) {
+    if(tab.kind==="database"){setActiveActivity("database");databaseWorkspace.current?.select(tab.id);await databaseWorkspace.current?.close(tab.id);return;}
     if (tab.kind === "editor") { await closeTextEditor(tab.id); return; }
     if (tab.kind === "browser") {
       try { await closeBrowserTab(tab.id); }
@@ -1795,7 +1831,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     }
   }
 
-  const terminalShortcutsAvailable = Boolean(!isEditorActive && activeSession && !isConnections && !isS3 && !isArtifactory && !isTools && !isSftpActive && !isBrowserActive && !activeRemoteFilePath);
+  const terminalShortcutsAvailable = Boolean(!isEditorActive && activeSession && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isSftpActive && !isBrowserActive && !activeRemoteFilePath);
   const currentWorkspaceTab = workspaceTabs.find((tab) => tab.active);
   function switchWorkspaceTab(step: number) {
     const id = cycleItem(workspaceTabs.map((tab) => tab.id), currentWorkspaceTab?.id ?? null, step);
@@ -1836,7 +1872,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     closePane: terminalShortcutsAvailable && activeSession ? () => handleClosePane(activeSession.id) : undefined,
     nextTab: !isTools && workspaceTabs.length > 1 ? () => switchWorkspaceTab(1) : undefined,
     previousTab: !isTools && workspaceTabs.length > 1 ? () => switchWorkspaceTab(-1) : undefined,
-    closeTab: !isEditorActive && !isConnections && !isS3 && !isArtifactory && !isTools && !activeRemoteFilePath && currentWorkspaceTab ? () => handleCloseTab(currentWorkspaceTab) : undefined,
+    closeTab: currentWorkspaceTab && (isDatabase ? currentWorkspaceTab.kind==="database" : !isEditorActive && !isConnections && !isS3 && !isArtifactory && !isTools && !activeRemoteFilePath) ? () => handleCloseTab(currentWorkspaceTab) : undefined,
   }, appLock.status?.locked);
 
   function closeHandles() {
@@ -1846,16 +1882,20 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     });
   }
   const exitSessionIds = useRef<string[]>([]); exitSessionIds.current = visibleSessions.map((session) => session.id);
-  const prepareApplicationExit = async () => {
+  const prepareWorkspaceClose = async (title:string) => {
     if (!isSessionsLoaded || closingWindowRef.current) return null;
     closingWindowRef.current = true;
     const tabIds = editorTabs.map((tab) => tab.id).join("\n");
     const sessionIds = visibleSessions.map((session) => session.id);
+    let databasePlan:Awaited<ReturnType<DatabaseWorkspaceHandle["prepareWindowClose"]>>=null;
     try {
+      if(databaseVisited&&!databaseWorkspace.current)throw new Error("数据库工作区正在加载，请稍后关闭。");
+      if(databaseTabs.length)setActiveActivity("database");
+      if(databaseWorkspace.current){databasePlan=await databaseWorkspace.current.prepareWindowClose();if(!databasePlan){closingWindowRef.current=false;return null;}}
       const prepared = await prepareEditorWindowClose({
         editors: closeHandles(),
         allowed: () => !editorLocked.current && editorTabsRef.current.map((tab) => tab.id).join("\n") === tabIds && exitSessionIds.current.join("\n") === sessionIds.join("\n"),
-        confirmTerminals: () => confirmClose(sessionIds, "退出应用"),
+        confirmTerminals: () => confirmClose(sessionIds, title),
         commit: async () => {
           await Promise.all(sessionIds.map((id) => closeSession(id)));
           for (const tab of editorTabs) await closeEditorWorkspace(tab.workspace.id);
@@ -1864,33 +1904,27 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
           if (initialWorkspace) await discardDetachedWorkspace();
         },
       });
-      if (!prepared) { closingWindowRef.current = false; return null; }
-      return { ...prepared, cancel: () => { prepared.cancel(); closingWindowRef.current = false; } };
-    } catch (error) { closingWindowRef.current = false; throw error; }
+      if (!prepared) { databasePlan?.cancel();closingWindowRef.current = false; return null; }
+      const database=databasePlan;
+      const valid=()=>prepared.valid()&&(!database||database.valid());
+      return {valid,cancel:()=>{database?.cancel();prepared.cancel();closingWindowRef.current=false;},commit:async()=>{
+        if(!valid())throw new Error("工作内容已变化，请重新确认关闭。");
+        // Database failure must leave SSH/editor resources intact.
+        await database?.commit();if(!prepared.valid())throw new Error("编辑工作内容已变化，窗口保持打开，请重新确认。");await prepared.commit();
+      }};
+    } catch (error) { databasePlan?.cancel();closingWindowRef.current = false; throw error; }
   };
-  const applicationExitPending = useApplicationExit(prepareApplicationExit, () => {
+  const applicationExitPending = useApplicationExit(()=>prepareWorkspaceClose("退出应用"), () => {
+    databaseWorkspace.current?.cancelWindowClose();
     for (const handle of editorHandles.current.values()) handle.cancelClose();
     cancelTerminalClose();
   }, appLock.status?.locked !== false);
   windowCloseRef.current = async () => {
-    if (applicationExitPending.current) return false;
+    if (applicationExitPending.current||closingWindowRef.current) return false;
     if (!isSessionsLoaded) { toast("工作区正在加载，请稍后关闭。", "info"); return false; }
-    closingWindowRef.current = true;
-    try {
-      const sessionIds = visibleSessions.map((session) => session.id);
-      return await coordinateEditorWindowClose({
-        editors: closeHandles(),
-        allowed: () => !editorLocked.current,
-        confirmTerminals: () => confirmClose(sessionIds, "应用窗口"),
-        commit: async () => {
-          await Promise.all(sessionIds.map((id) => closeSession(id)));
-          for (const tab of editorTabs) await closeEditorWorkspace(tab.workspace.id);
-          for (const tab of browserTabs) await closeBrowserTab(tab.id);
-          await aiChat.flush();
-          if (initialWorkspace) await discardDetachedWorkspace();
-        },
-      });
-    } finally { closingWindowRef.current = false; }
+    const prepared=await prepareWorkspaceClose("应用窗口");
+    if(!prepared)return false;
+    try {await prepared.commit();return true;}finally{prepared.cancel();}
   };
   useEffect(() => {
     const appWindow = getCurrentWindow();
@@ -1913,6 +1947,25 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }, []);
 
   async function handleDetachTab(tab: WorkspaceTabItem) {
+    if(tab.kind==="database"){
+      const sessionId=databaseSessionId(tab.id);
+      if(!sessionId)return;
+      try{
+        const [database,service,{detachDatabaseTab}]=await Promise.all([import("../services/database"),import("../services/workspaceService"),import("../database/detachSource")]);
+        databaseWorkspace.current?.beginDetach(tab.id);
+        const result=await detachDatabaseTab(sessionId,tab.title,Boolean(tab.running),{
+          listSessions:database.listDatabaseSessions,
+          prepare:database.prepareDatabaseHandoff,
+          abort:database.abortDatabaseHandoff,
+          status:database.getDatabaseHandoffStatus,
+          open:request=>service.openDetachedDatabaseWorkspace({parentLabel:windowLabel,...request}),
+        });
+        if(!result.ok){databaseWorkspace.current?.abortDetach(tab.id);throw new Error(result.message);}
+        addWorkspace(result.workspace);
+        databaseWorkspace.current?.forget(tab.id);
+      }catch(error){databaseWorkspace.current?.abortDetach(tab.id);toast(error instanceof Error?error.message:"数据库标签移窗失败，原标签保留。","error");}
+      return;
+    }
     try {
       if (tab.kind === "editor") {
         if (detachingEditors.current.has(tab.id) || editorHandoffPending || editorLocked.current) return;
@@ -2151,6 +2204,8 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         onRenameTag={handleRenameConnectionTag}
       />
     );
+  } else if (isDatabase) {
+    mainSurface = null;
   } else if (isArtifactory) {
     mainSurface = <ArtifactoryWorkspace sidebarVisible={!sidebarCollapsed} />;
   } else if (isS3) {
@@ -2254,6 +2309,57 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   function handleOpenBrowser() {
     void openBrowser().catch((error: Error) => toast(error.message, "error"));
   }
+  async function searchDatabasePalette(query:string,signal:AbortSignal){
+    if(!databasePalette||!isDatabase)return [];
+    const groups=await searchPaletteCatalog(databasePalette.sessions,databasePalette.profiles,databasePalette.engineInfos,query,()=>signal.aborted===false,signal);
+    if(signal.aborted)return [];
+    const objects=mergeDatabaseObjectGroups(groups,[],200);
+    const actions={
+      open:()=>handleSelectActivity("database"),
+      connect:()=>{},
+      edit:()=>{},
+      selectSession:()=>{},
+      run:()=>{},
+      openObject:(session:import("../models/database").DatabaseSession,schema:string|null,table:string)=>{setActiveActivity("database");void databaseWorkspace.current?.openPaletteItem("object",table,{sessionId:session.id,schema,table});},
+      openSaved:()=>{},
+      openHistory:()=>{},
+    };
+    return databasePaletteItems({...databasePalette,objects,selectedSessionId:databasePalette.selectedSessionId},actions).filter(item=>item.id.startsWith("database:object:"));
+  }
+  async function refreshDatabasePalette(){
+    const generation=++databasePaletteEpoch.current;
+    try{
+      const [profileList,spaceList,sessionList,infos,savedPage,historyPage]=await Promise.all([
+        databaseApi.listDatabaseProfiles(),databaseApi.listDatabaseSpaces(),databaseApi.listDatabaseSessions(),databaseApi.listDatabaseCapabilities(),
+        databaseApi.listSavedDatabaseQueries({profileId:null,spaceId:null,search:"",cursor:null,limit:100}),
+        databaseApi.listDatabaseHistory({profileId:null,spaceId:null,search:"",cursor:null,limit:100}),
+      ]);
+      if(generation!==databasePaletteEpoch.current)return;
+      setDatabasePaletteEngineInfos(infos);
+      const activeTab=databaseTabs.find(tab=>tab.active)??databaseTabs[0];
+      const selectedSession=sessionList.find(item=>item.id===databaseSessionId(activeTab?.id??""));
+      const objects:{session:import("../models/database").DatabaseSession;schema:string|null;objects:ReadonlyArray<import("../database/catalogView").CatalogObject>}[]=[];
+      const sessions=sessionList.slice(0,8);
+      await Promise.all(sessions.map(async session=>{
+        const profile=profileList.find(item=>item.id===session.profileId);
+        if(!profile||!paletteConnectionAvailable(profile,infos))return;
+        try{
+          const groups=await loadPaletteCatalog(session);
+          for(const group of groups){
+            if(objects.length>=200)break;
+            objects.push({session,...group,objects:group.objects.slice(0,Math.max(0,200-objects.reduce((sum,item)=>sum+item.objects.length,0)))});
+          }
+        }catch{/* A single inaccessible connection must not hide the rest of the palette. */}
+      }));
+      if(generation!==databasePaletteEpoch.current)return;
+      setDatabasePalette({profiles:profileList,spaces:spaceList,sessions:sessionList,selectedSessionId:selectedSession?.id??"",objects,saved:savedPage.items.map(item=>({id:item.id,spaceId:item.spaceId,profileId:item.profileId,name:item.name})),history:historyPage.items,engineInfos:infos});
+    }catch(error){if(generation===databasePaletteEpoch.current&&isDatabase)toast(error instanceof Error?error.message:"数据库命令索引无法读取。","error");}
+  }
+
+  useEffect(()=>{
+    if(!isPaletteOpen){databasePaletteEpoch.current++;return;}
+    void refreshDatabasePalette();
+  },[isPaletteOpen]);
 
   function openConnectionGroup(scope: ConnectionGroupRequest["scope"]) {
     setJumpServerOpen(null);
@@ -2278,6 +2384,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       { id: "act:new-ssh", label: "新建 SSH 连接", hint: "连接", icon: "ssh", keywords: "profile server", run: openCreateProfile },
       { id: "act:jumpserver", label: "新建 JumpServer 连接", hint: "连接", icon: "stackedHexagon", keywords: "jumpserver 堡垒机 资产", run: () => setJumpServerEditor({ profile: null }) },
       { id: "act:connections", label: "打开连接管理", hint: "导航", icon: "connections", keywords: "connections profiles", run: () => setActiveActivity("connections") },
+      { id: "act:database", label: "打开数据库", hint: "导航", icon: "database", keywords: "database sql postgres mysql sqlite 数据库", run: () => handleSelectActivity("database") },
       { id: "act:sessions", label: "打开活动会话", hint: "导航", icon: "sessions", keywords: "sessions terminal", run: () => handleSelectActivity("sessions") },
       { id: "act:s3", label: "打开 S3 对象浏览器", hint: "导航", icon: "bucket", keywords: "object storage", run: () => { setActiveActivity("s3"); } },
       { id: "act:sftp-library", label: "打开 SFTP 连接库", hint: "导航", icon: "folder", keywords: "sftp files 文件 连接库", run: () => handleSelectActivity("sftp") },
@@ -2305,6 +2412,16 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     );
     items.push(...connectionActionPaletteItems(managedProfiles, { onOpen: connectManagedProfile, onEdit: editManagedProfile }));
     items.push(...connectionGroupPaletteItems(managedProfiles, openConnectionGroup));
+    if(databasePalette)databasePaletteItems({...databasePalette,engineInfos:databasePaletteEngineInfos},{
+      open:()=>handleSelectActivity("database"),
+      connect:profile=>{setActiveActivity("database");void databaseWorkspace.current?.openProfile(profile.id);},
+      edit:profile=>{setActiveActivity("database");void databaseWorkspace.current?.editProfile(profile.id);},
+      selectSession:session=>{setActiveActivity("database");databaseWorkspace.current?.select(`database:${session.id}`);},
+      run:action=>{setActiveActivity("database");databaseWorkspace.current?.paletteAction(action);},
+      openObject:(session,schema,table)=>{setActiveActivity("database");void databaseWorkspace.current?.openPaletteItem("object",table,{sessionId:session.id,schema,table});},
+      openSaved:(id,session)=>{setActiveActivity("database");void databaseWorkspace.current?.openPaletteItem("saved",id,{sessionId:session?.id});},
+      openHistory:(id,session)=>{setActiveActivity("database");void databaseWorkspace.current?.openPaletteItem("history",id,{sessionId:session?.id});},
+    }).forEach(item=>items.push(item));
     for (const category of SETTINGS_CATEGORIES) {
       if (category.id === "s3" && !navigationIcons.includes("s3")) continue;
       if (category.id === "ai" && !navigationIcons.includes("assistant")) continue;
@@ -2467,10 +2584,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       });
     }
     for (const tab of workspaceTabs) {
-      items.push({
+      if(tab.detachable!==false)items.push({
         id: `workspace:detach:${tab.id}`,
         label: `移至独立窗口：${tab.title}`,
-        hint: tab.kind === "browser" ? "浏览器" : tab.kind === "sftp" ? "SFTP" : "终端",
+        hint: tab.kind === "database" ? "SQL" : tab.kind === "browser" ? "浏览器" : tab.kind === "sftp" ? "SFTP" : "终端",
         icon: "externalWindow",
         keywords: "detach external window 新窗口",
         run: () => void handleDetachTab(tab),
@@ -2478,7 +2595,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       items.push({
         id: `workspace:duplicate:${tab.id}`,
         label: `新建同类标签：${tab.title}`,
-        hint: tab.kind === "browser" ? "浏览器" : tab.kind === "sftp" ? "SFTP" : "终端",
+        hint: tab.kind === "database" ? "SQL" : tab.kind === "browser" ? "浏览器" : tab.kind === "sftp" ? "SFTP" : "终端",
         icon: tab.icon,
         keywords: "duplicate copy new tab 双击 复制标签 新建终端 同一主机",
         run: () => void handleDuplicateTab(tab),
@@ -2615,7 +2732,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             )}
             <div className="titlebar__drag" data-tauri-drag-region />
             {isTauri() && isEditorActive && activeActivity === "sessions" ? <div className="titlebar__editor-center" ref={setEditorTitlebarHost} /> : null}
-            {!isS3 && !isConnections && !isArtifactory && !isTools ? (
+            {!isS3 && !isConnections && !isArtifactory && !isDatabase && !isTools ? (
               <>
                 <button
                   className="tab-action titlebar__new-terminal"
@@ -2704,10 +2821,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             />
           )
         }
-        main={<>{mainSurface}{toolsVisited ? (
+        main={<>{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace ref={databaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} sidebarVisible={!sidebarCollapsed} layoutScope={windowLabel} /> : null}{toolsVisited ? (
           <ToolsWorkspace sidebarVisible={!sidebarCollapsed} active={isTools && !appLock.status?.locked} selected={toolId} onSelect={setToolId} />
         ) : null}{editorTabs.map((tab) => {
-          const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isTools && !appLock.status?.locked;
+          const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
           return <div className="editor-workspace-tab" key={tab.id} hidden={!visible}>
             <EditorWorkbench nativeChrome={isTauri()} titlebarContainer={editorTitlebarHost} sidebarVisible={!sidebarCollapsed} onSidebarVisibleChange={(shown) => setSidebarCollapsed(!shown)} key={tab.workspace.id} onDetach={() => { const item = workspaceTabs.find((item) => item.id === tab.id); if (item) void handleDetachTab(item); }} handoffPending={editorHandoffPending && !!tab.restore} onReady={(ready) => { if (initialState.editorHandoffId) void acknowledgeEditorHandoff(tab.id, ready); }} restore={tab.restore} onStateChange={(state) => rememberEditorState(tab.id, tab.workspace.id, state)} onPreferencesChange={(patch) => { if (patch.tabSize !== undefined) editorSettings.setTabSize(patch.tabSize); if (patch.wordWrap !== undefined) editorSettings.setWordWrap(patch.wordWrap === "on"); if (patch.renderWhitespace !== undefined) editorSettings.setRenderWhitespace(patch.renderWhitespace); }} onCommandPalette={() => setIsPaletteOpen(true)} workspace={tab.workspace} title={tab.title} options={editorSettings.options} locked={appLock.status?.locked ?? true} active={visible}
               ref={(handle) => { if (handle) editorHandles.current.set(tab.id, handle); else editorHandles.current.delete(tab.id); }}
@@ -2715,7 +2832,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
               onOpenFolder={(path) => { if (path) void openTextEditor(tab.workspace.source, path, true, undefined, false, undefined, tab.id); else if (tab.workspace.source.kind === "local") void chooseTextEditor(true, tab.id); }} />
           </div>;
         })}{sftpTabSurfaces}{browserTabs.map((tab) => {
-          const visible = isBrowserActive && tab.id === activeBrowserId && !isConnections && !isS3 && !isArtifactory && !isTools && !appLock.status?.locked;
+          const visible = isBrowserActive && tab.id === activeBrowserId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
           return <div className="browser-tab" hidden={!visible} key={tab.id}><BrowserWorkspace tab={tab} visible={visible} /></div>;
         })}</>}
       />
@@ -2856,7 +2973,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       ) : null}
       <AppLockScreen locked={appLock.status?.locked ?? false} onUnlock={appLock.unlock} />
       {isPaletteOpen ? (
-        <CommandPalette items={buildPaletteItems()} onClose={() => setIsPaletteOpen(false)} />
+        <CommandPalette items={buildPaletteItems()} onClose={() => setIsPaletteOpen(false)} searchRemote={isDatabase?searchDatabasePalette:undefined} />
       ) : null}
       {hostKeyChanges.length > 0 ? <HostKeyChangedDialog
         key={`${hostKeyChanges[0].host}:${hostKeyChanges[0].port}:${hostKeyChanges[0].presentedFingerprint}`}

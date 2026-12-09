@@ -5,6 +5,7 @@ export type SidebarContext = ActivityId | "editor" | "files";
 export const SIDEBAR_LABELS: Record<SidebarContext, string> = {
   sessions: "会话", connections: "连接管理", tools: "工具箱", sftp: "SFTP",
   s3: "S3", artifactory: "Artifactory", editor: "文件编辑器", files: "文件列表",
+  database: "数据库",
 };
 
 /** Page-level activities take priority over a background workspace tab. */

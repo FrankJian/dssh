@@ -22,6 +22,8 @@
 
 ## 验收记录
 
+- [数据库工作区验证记录](database-workspace.md)
+
 - [液态玻璃与原生窗口材质](window-material.md)
 
 - [工作区标签分组、排序与动效](workspace-tabs.md)

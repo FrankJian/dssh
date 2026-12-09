@@ -397,8 +397,14 @@ fn classify_channel_end(
 }
 
 #[derive(Clone)]
+enum SshIdentity {
+    Interactive(Arc<HostKeyVerifier>),
+    #[cfg(test)]
+    Pinned(russh::keys::PublicKey),
+}
+#[derive(Clone)]
 pub struct SshClient {
-    verifier: Arc<HostKeyVerifier>,
+    verifier: SshIdentity,
     host: String,
     port: u16,
     remote_forwards: Option<RemoteForwardTargets>,
@@ -415,7 +421,7 @@ pub(crate) type RemoteForwardTargets = Arc<AsyncMutex<HashMap<(String, u32), Rem
 impl SshClient {
     pub fn new(verifier: Arc<HostKeyVerifier>, host: impl Into<String>, port: u16) -> Self {
         Self {
-            verifier,
+            verifier: SshIdentity::Interactive(verifier),
             host: host.into(),
             port,
             remote_forwards: None,
@@ -429,7 +435,7 @@ impl SshClient {
         remote_forwards: RemoteForwardTargets,
     ) -> Self {
         Self {
-            verifier,
+            verifier: SshIdentity::Interactive(verifier),
             host: host.into(),
             port,
             remote_forwards: Some(remote_forwards),
@@ -444,16 +450,18 @@ impl Handler for SshClient {
         &mut self,
         server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        // Continue pinning the exact host key, including when transported in a
-        // certificate. A certificate never implicitly trusts its issuing CA.
-        let fingerprint = server_public_key
-            .public_key()
-            .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
-            .to_string();
-        Ok(self
-            .verifier
-            .verify(&self.host, self.port, &fingerprint)
-            .await)
+        match &self.verifier {
+            SshIdentity::Interactive(verifier) => {
+                // Pin the exact host key even when carried by a certificate.
+                let fingerprint = server_public_key
+                    .public_key()
+                    .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+                    .to_string();
+                Ok(verifier.verify(&self.host, self.port, &fingerprint).await)
+            }
+            #[cfg(test)]
+            SshIdentity::Pinned(expected) => Ok(server_public_key.public_key() == *expected),
+        }
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -4480,6 +4488,18 @@ fn queue_approved_input(
 
 fn lock_error(error: impl std::fmt::Display) -> AppError {
     AppError::new("state_lock_error", error.to_string())
+}
+
+#[cfg(test)]
+impl SshClient {
+    pub(crate) fn test_pinned(key: russh::keys::PublicKey) -> Self {
+        Self {
+            verifier: SshIdentity::Pinned(key),
+            host: "synthetic-loopback".into(),
+            port: 0,
+            remote_forwards: None,
+        }
+    }
 }
 
 #[cfg(test)]

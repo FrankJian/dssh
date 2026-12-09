@@ -1,6 +1,6 @@
 [package]
 name = "dssh"
-version = "0.7.6"
+version = "0.8.0"
 description = "A lightweight cross-platform SSH manager"
 authors = ["Jian-Frank Xie"]
 edition = "2024"
@@ -26,11 +26,17 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 percent-encoding = "2.3.2"
 serde_yaml = "0.9"
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks", "limits", "column_decltype"] }
 russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-sftp = "4.0.0"
 tokio = { version = "1.54.1", features = ["sync", "io-util", "process", "fs", "net", "rt", "time", "macros"] }
 tokio-util = { version = "0.7.20", features = ["io", "rt"] }
+tokio-postgres = "=0.7.19"
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false, features = ["ring"] }
+mysql_async = { version = "=0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+same-file = "=1.0.6"
+sqlparser = { version = "=0.64.0", default-features = false, features = ["std", "visitor"] }
 zmodem2 = "=0.7.3"
 futures = "0.3.34"
 portable-pty = "0.9.0"
@@ -67,4 +73,11 @@ libc = "0.2.191"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSView", "NSAppearance"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSNotification", "NSOperation", "NSString"] }
+block2 = "0.6.2"
+
+[patch.crates-io]
+mysql_async = { path = "vendor/mysql_async" }
+
+[dev-dependencies]
+tauri = { version = "2.13.0", features = ["unstable", "test"] }

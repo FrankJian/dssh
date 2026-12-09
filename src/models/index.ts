@@ -22,5 +22,6 @@ export type {
   DetachedWorkspace,
   DetachedWorkspaceKind,
   OpenDetachedSftpRequest,
+  OpenDetachedDatabaseRequest,
   OpenDetachedTerminalRequest,
 } from "./workspace";

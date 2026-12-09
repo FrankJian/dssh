@@ -6,6 +6,7 @@
 
 - [工程结构与工作区架构](project-structure.md)
 - [SSH 传输与安全边界](ssh-transport.md)
+- [数据库工作区实现](database-workspace.md)
 
 - [AI 助手停靠布局](assistant-docking.md)
 - [智能助手模型配置](assistant-providers.md)
