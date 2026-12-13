@@ -189,3 +189,25 @@ test('screenshot panel in a minimized active terminal requests a generic native 
   await expect(page.getByRole('button',{name:'需要你处理，前往终端 终端 a'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.attentionQA.errors)).toEqual([]);
 });
+
+
+test('native authorization errors remain visible and leave the notification toggle off',async({page})=>{
+  await ready(page,'?native=1');
+  const message='macOS 通知授权请求失败（UNErrorDomain/1）。请检查 Duo SSH 应用包签名及系统通知设置后重新检查。';
+  await page.evaluate(message=>{window.permissionQA.state='prompt';window.permissionQA.failure=message;},message);
+  const toggle=page.getByRole('switch',{name:'智能体后台桌面通知'});
+  await toggle.click();await expect(page.getByRole('alert')).toHaveText(message);
+  await expect(toggle).not.toBeChecked();await expect(toggle).toBeEnabled();
+});
+
+
+test('waiting authorization explains the next action and can open OS settings',async({page})=>{
+  await ready(page,'?native=1');
+  await page.evaluate(()=>{window.permissionQA.state='prompt';window.permissionQA.hold=true;});
+  await page.getByRole('switch',{name:'智能体后台桌面通知'}).click();
+  await expect(page.getByText(/正在等待系统通知授权/)).toBeVisible();
+  await page.getByRole('button',{name:'打开系统通知设置',exact:true}).click();
+  expect(await page.evaluate(()=>window.permissionQA.settingsOpened)).toBe(1);
+  await page.evaluate(()=>{window.permissionQA.state='granted';for(const reply of window.permissionQA.replies.splice(0))reply();});
+  await expect(page.getByRole('switch',{name:'智能体后台桌面通知'})).toBeChecked();
+});

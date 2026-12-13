@@ -137,16 +137,18 @@ jobs:
 
       - uses: ./.github/actions/build-rdp
 
-      - name: Build unsigned test installer
+      - name: Build test installer
         # The native runtime is bundled using the RDP overlay below.
-        # Test builds intentionally do not consume release signing secrets or
-        # generate updater artifacts. The tag-triggered Release workflow remains
+        # Test builds use local macOS ad-hoc signing and do not consume release
+        # signing secrets or generate updater artifacts. The tag-triggered Release workflow remains
         # responsible for signed, published releases.
-        run: pnpm tauri build --target ${{ matrix.rust_target }} --no-sign --config src-tauri/tauri.ci.conf.json --config src-tauri/tauri.rdp.conf.json
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --config src-tauri/tauri.ci.conf.json --config src-tauri/tauri.rdp.conf.json
 
       - name: Verify macOS local network declaration
         if: matrix.name == 'macOS'
-        run: python3 scripts/check-macos-network.py src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/dssh.app
+        run: |
+          python3 scripts/check-macos-network.py src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/dssh.app
+          python3 scripts/check-macos-signature.py src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/dssh.app
 
       - name: Upload macOS test installer
         if: matrix.name == 'macOS'

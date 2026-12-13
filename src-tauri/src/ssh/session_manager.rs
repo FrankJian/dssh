@@ -3425,6 +3425,8 @@ fn run_local_session(
     let shell = default_shell();
     let mut command = CommandBuilder::new(shell.program);
     command.args(shell.args);
+    #[cfg(target_os = "macos")]
+    configure_macos_local_environment(&mut command);
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -4199,6 +4201,28 @@ fn publish_status(app_handle: &AppHandle, event: TerminalStatusEvent) {
 fn is_background(app: AppHandle, id: &str) -> bool {
     app.try_state::<crate::app::AppState>()
         .is_some_and(|state| state.sessions.is_background(id))
+}
+
+/// Finder/LaunchServices do not inherit a terminal's locale. A byte-oriented
+/// zsh miscounts Unicode prompts and moves the cursor incorrectly on backspace.
+/// Set defaults on this child only; explicit locale choices remain authoritative.
+#[cfg(any(target_os = "macos", test))]
+fn configure_macos_local_environment(command: &mut CommandBuilder) {
+    let has_locale = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|key| {
+        command
+            .get_env(key)
+            .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    });
+    if !has_locale {
+        command.env("LANG", "en_US.UTF-8");
+        command.env("LC_CTYPE", "en_US.UTF-8");
+    }
+    if command
+        .get_env("TERM")
+        .is_none_or(|value| value.is_empty() || value == "dumb")
+    {
+        command.env("TERM", "xterm-256color");
+    }
 }
 
 struct LocalShell {
@@ -5399,6 +5423,42 @@ mod tests {
             assert_eq!(shell.program, program);
             assert_eq!(shell.args, expected_args, "arguments for {program}");
         }
+    }
+
+    #[test]
+    fn macos_local_environment_defaults_are_child_scoped_and_preserve_explicit_locales() {
+        use portable_pty::CommandBuilder;
+        let mut command = CommandBuilder::new("/bin/zsh");
+        command.env_clear();
+        super::configure_macos_local_environment(&mut command);
+        assert_eq!(command.get_env("LANG").unwrap(), "en_US.UTF-8");
+        assert_eq!(command.get_env("LC_CTYPE").unwrap(), "en_US.UTF-8");
+        assert_eq!(command.get_env("TERM").unwrap(), "xterm-256color");
+        for (key, value) in [
+            ("LANG", "zh_CN.UTF-8"),
+            ("LC_ALL", "C"),
+            ("LC_CTYPE", "UTF-8"),
+        ] {
+            let mut explicit = CommandBuilder::new("/bin/zsh");
+            explicit.env_clear();
+            explicit.env(key, value);
+            explicit.env("TERM", "screen-256color");
+            super::configure_macos_local_environment(&mut explicit);
+            assert_eq!(explicit.get_env(key).unwrap(), value);
+            assert_eq!(explicit.get_env("TERM").unwrap(), "screen-256color");
+            if key != "LANG" {
+                assert!(explicit.get_env("LANG").is_none());
+            }
+        }
+        let mut empty = CommandBuilder::new("/bin/zsh");
+        empty.env_clear();
+        empty.env("LANG", "");
+        empty.env("LC_ALL", "");
+        empty.env("LC_CTYPE", "");
+        empty.env("TERM", "dumb");
+        super::configure_macos_local_environment(&mut empty);
+        assert_eq!(empty.get_env("LANG").unwrap(), "en_US.UTF-8");
+        assert_eq!(empty.get_env("TERM").unwrap(), "xterm-256color");
     }
 
     #[test]

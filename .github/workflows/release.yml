@@ -126,7 +126,9 @@ jobs:
 
       - name: Verify macOS local network declaration before publishing
         if: runner.os == 'macOS'
-        run: python3 scripts/check-macos-network.py src-tauri/target/${{ matrix.rust_targets }}/release/bundle/macos/dssh.app
+        run: |
+          python3 scripts/check-macos-network.py src-tauri/target/${{ matrix.rust_targets }}/release/bundle/macos/dssh.app
+          python3 scripts/check-macos-signature.py src-tauri/target/${{ matrix.rust_targets }}/release/bundle/macos/dssh.app
 
   publish:
     name: Publish GitHub Release

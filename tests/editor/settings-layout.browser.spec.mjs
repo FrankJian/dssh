@@ -44,3 +44,22 @@ test("background picker failure is readable and preserves current setting", asyn
   await expect(page.locator("#fixture-error")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "选择背景图", exact: true })).toBeEnabled();
 });
+
+
+for(const width of [960,1100,1440]) {
+  test(`terminal color controls fit packaged window width ${width}`,async({page})=>{
+    await page.setViewportSize({width,height:800});
+    await page.goto('/tests/sidebar/index.html?reset&theme=light');
+    await page.getByRole('button',{name:'设置',exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'设置',exact:true});
+    await dialog.getByRole('button',{name:'终端',exact:true}).click();
+    const controls=dialog.locator('.terminal-color-settings__controls');
+    const preview=dialog.locator('.terminal-color-settings__preview');
+    await expect(controls).toBeVisible();
+    const a=await controls.boundingBox(),b=await preview.boundingBox();
+    const available=await dialog.locator('.terminal-settings').evaluate(n=>n.clientWidth);
+    if(available<=900)expect(b.y).toBeGreaterThanOrEqual(a.y+a.height-1);
+    expect(await dialog.locator('.settings-content').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);
+    expect(a.width).toBeGreaterThan(300);
+  });
+}

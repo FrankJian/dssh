@@ -77,6 +77,41 @@ pub async fn agent_attention_permission(
     notification_permission(&app, request).await
 }
 
+/// Only a fixed OS settings destination is accepted; no URL comes from IPC.
+#[tauri::command]
+pub fn agent_attention_open_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    webview: Webview,
+) -> AppResult<()> {
+    crate::browser::trusted(&webview)?;
+    if state.app_lock.status()?.locked {
+        return Err(AppError::new("app_locked", "请先解锁 Duo SSH。"));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        #[cfg(target_os = "macos")]
+        let url = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.dssh.desktop";
+        #[cfg(windows)]
+        let url = "ms-settings:notifications";
+        app.opener().open_url(url, None::<&str>).map_err(|_| {
+            AppError::new(
+                "agent_notification_settings",
+                "无法打开系统通知设置，请在系统设置中找到 Duo SSH 的通知权限。",
+            )
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = app;
+        Err(AppError::new(
+            "agent_notification_settings",
+            "请在操作系统设置中检查通知权限。",
+        ))
+    }
+}
+
 const EVENT: &str = "terminal://agent-attention";
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

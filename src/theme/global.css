@@ -12257,7 +12257,7 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
   .terminal-settings__inline-field { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 }
 
-.terminal-settings .terminal-color-settings { grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.2fr); align-items: start; column-gap: var(--space-5); }
+.terminal-settings .terminal-color-settings { grid-template-columns: minmax(320px, 0.8fr) minmax(0, 1.2fr); align-items: start; column-gap: var(--space-5); }
 .terminal-color-settings__heading, .terminal-settings .terminal-color-settings > .terminal-color-settings__error, .terminal-settings .terminal-color-settings > .terminal-color-editor { grid-column: 1 / -1; }
 .terminal-color-settings__controls { display: grid; min-width: 0; align-content: start; gap: var(--space-3); }
 .terminal-color-settings__controls > .settings-field__hint { margin: 0; font-size: 11px; line-height: 1.6; }
@@ -12270,7 +12270,7 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .terminal-color-settings__background .settings-field__hint { margin: 0; font-size: 11px; line-height: 1.5; }
 .terminal-color-settings__background .terminal-color-settings__warning { line-height: 1.5; }
 .terminal-settings .terminal-color-settings__preview { grid-column: 2; grid-row: 2; margin-top: 0; }
-@container terminal-preferences (max-width: 740px) {
+@container terminal-preferences (max-width: 900px) {
   .terminal-settings .terminal-color-settings { grid-template-columns: minmax(0, 1fr); }
   .terminal-settings .terminal-color-settings__preview { grid-column: 1; grid-row: auto; }
 }

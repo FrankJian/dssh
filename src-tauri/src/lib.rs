@@ -68,6 +68,7 @@ pub fn run() {
         })
         .invoke_handler(browser::guard(tauri::generate_handler![
             terminal::attention::agent_attention_permission,
+            terminal::attention::agent_attention_open_settings,
             terminal::attention::agent_attention_attach,
             terminal::attention::agent_attention_update,
             terminal::attention::agent_attention_open,

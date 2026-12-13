@@ -19,3 +19,5 @@ export const getAgentNotificationPermission = (request: boolean) => isTauri()
   : Promise.resolve<AgentNotificationPermission>("unavailable");
 
 export const onExpiredAgentAttention = (handler: () => void) => listen("terminal://agent-attention-expired", handler);
+
+export const openAgentNotificationSettings = () => invokeCommand<void>("agent_attention_open_settings");

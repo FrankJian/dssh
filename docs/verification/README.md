@@ -66,3 +66,5 @@
 - [命令输出记录](terminal-command-output.md)
 
 - [编程智能体终端交互提醒](terminal-agent-attention.md)
+
+- [macOS 安装版运行修复](macos-installed-runtime.md)

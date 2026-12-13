@@ -4,7 +4,8 @@
   "bundle": {
     "macOS": {
       "bundleName": "Duo SSH",
-      "infoPlist": "Info.plist"
+      "infoPlist": "Info.plist",
+      "signingIdentity": "-"
     }
   },
   "app": {
