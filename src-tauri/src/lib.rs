@@ -34,6 +34,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init());
 
     // The updater and process plugins are desktop-only.
@@ -51,6 +52,7 @@ pub fn run() {
             })?;
             app.manage(state.detached_workspaces.clone());
             app.manage(state);
+            terminal::attention::install(app.handle())?;
             app.manage(network_scan::ScanManager::default());
             app.manage(application_exit::ApplicationExit::default());
             #[cfg(target_os = "macos")]
@@ -65,13 +67,14 @@ pub fn run() {
                 .dispatch(app, event.id().as_ref());
         })
         .invoke_handler(browser::guard(tauri::generate_handler![
+            terminal::attention::agent_attention_permission,
+            terminal::attention::agent_attention_attach,
+            terminal::attention::agent_attention_update,
+            terminal::attention::agent_attention_open,
             commands::database::database_list_profiles,
             commands::database::database_save_profile,
             commands::database::database_delete_profile,
             commands::database::database_retry_credential_cleanup,
-            commands::database::database_list_spaces,
-            commands::database::database_save_space,
-            commands::database::database_delete_space,
             commands::database::database_test_connection,
             commands::database::database_open_session,
             commands::database::database_list_sessions,
@@ -81,6 +84,7 @@ pub fn run() {
             commands::database::database_catalog,
             commands::database::database_handoff_prepare,
             commands::database::database_handoff_claim,
+            commands::database::database_handoff_snapshot,
             commands::database::database_handoff_commit,
             commands::database::database_handoff_abort,
             commands::database::database_handoff_status,
@@ -108,13 +112,11 @@ pub fn run() {
             commands::database::database_get_session,
             commands::database::database_close_session,
             commands::database::database_execute_query,
+            commands::database::database_execution_context,
+            commands::database::database_prepare_grid_edit,
+            commands::database::database_execute_grid_edit,
             commands::database::database_acknowledge_batch,
             commands::database::database_cancel_query,
-            commands::database::database_prepare_approval,
-            commands::database::database_confirm_approval,
-            commands::database::database_discard_approval,
-            commands::database::database_production_status,
-            commands::database::database_relock,
             commands::database::database_rollback_and_close,
             commands::window_material::window_material_support,
             commands::window_material::apply_window_material,

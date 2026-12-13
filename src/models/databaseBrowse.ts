@@ -12,7 +12,9 @@ export interface DatabaseBrowseRequest {
   filters:DatabaseBrowseFilter[]; sorts:DatabaseBrowseSort[];
   after:(string|null)[]|null; offset:number; limit:number; count:boolean;
 }
+export interface DatabaseBrowseStatement {sql:string;parameters:string[]}
 export interface DatabaseBrowsePage {
+  statements?:DatabaseBrowseStatement[];
   mode:DatabaseBrowseMode; offset:number; columns:string[]; rows:DatabaseCatalogCell[][];
   hasMore:boolean; next:(string|null)[]|null; count:string|null; live:boolean; note:string|null;
 }

@@ -1,14 +1,23 @@
+import {DatabaseTreeGlyph} from './DatabaseTreeGlyph';
+import { DatabaseConsolePicker } from './DatabaseConsolePicker';
+import { DatabaseEngineIcon } from './DatabaseEngineIcon';
+import {DatabaseConnectionDetails} from './DatabaseConnectionDetails';
+import type {BrowseFilterDraft} from './catalogView';
+import {DatabaseExplorer} from './DatabaseExplorer';
+import {DatabaseTablePane,type DatabaseTableTab} from './DatabaseTablePane';
+import {DatabaseResizeHandle} from './DatabaseResizeHandle';
+import {readWorkbenchGeometry,writeWorkbenchGeometry,defaultWorkbenchGeometry} from './workbenchGeometry';
+import {IconButton} from '../ui/IconButton';
+import {parseDatabasePaneSnapshot,type DatabasePaneSnapshot} from './handoffSnapshot';
 import {prepareDatabaseWindowClose,type DatabaseWindowClosePlan} from './windowClose';
 import { useCallback, useEffect, useMemo, useRef, useState, useImperativeHandle, type Ref, type CSSProperties } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { DatabaseEngineInfo, DatabaseProfile, DatabaseSession, DatabaseSpace } from "../models/database";
+import type { DatabaseEngineInfo, DatabaseProfile, DatabaseSession } from "../models/database";
 import * as api from "../services/database";
 import { listSshProfiles } from "../services/sshProfileService";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
-import { SelectMenu } from "../ui/SelectMenu";
-import { WorkspaceToolbar } from "../ui/WorkspaceToolbar";
 import { useConfirmation } from "../ui/useConfirmation";
 import { DatabaseProfileEditor } from "./DatabaseProfileEditor";
 import {emptyDatabaseLayout,readDatabaseLayout,writeDatabaseLayout,rememberDatabaseEditorRatio,databaseEditorRatio} from "./layoutPreferences";
@@ -21,19 +30,48 @@ import { DatabaseQueryPane } from "./DatabaseQueryPane";
 import {DatabaseCapabilitiesDialog} from "./DatabaseCapabilitiesDialog";
 import {databaseEngineAvailable,databaseEngineLabel} from "./engineInfo";
 
-const environmentLabels = { local: "LOCAL", development: "DEV", staging: "STAGING", production: "PROD" };
 const message = (error: unknown) => error instanceof Error ? error.message : "数据库操作失败。";
 
-export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",ref,onTabsChange }: {ref?:Ref<DatabaseWorkspaceHandle>;onTabsChange?:(tabs:WorkspaceTabItem[])=>void; active: boolean; sidebarVisible: boolean;layoutScope?:string }) {
+export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="main",ref,onTabsChange }: {ref?:Ref<DatabaseWorkspaceHandle>;onTabsChange?:(tabs:WorkspaceTabItem[])=>void; active: boolean; sidebarVisible?:boolean; layoutScope?:string }) {
+  const [geometry,setGeometry]=useState(()=>{try{return readWorkbenchGeometry(localStorage,layoutScope);}catch{return {...defaultWorkbenchGeometry};}});
+  const geometryRef=useRef(geometry);geometryRef.current=geometry;
+  function changeGeometry(key:'sidebar'|'tableTop',value:number,commit=false){const next={...geometryRef.current,[key]:value};geometryRef.current=next;setGeometry(next);if(commit){try{writeWorkbenchGeometry(localStorage,layoutScope,next);}catch{setError("工作台尺寸保存失败，当前内容仍保留。");}}}
+  const [outputHost,setOutputHost]=useState<HTMLDivElement|null>(null);
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const [outputMax,setOutputMax]=useState(500);
+  const [sidebarMax, setSidebarMax] = useState(520);
+  const [consolePickerId, setConsolePickerId] = useState<string | null>(null);
+  useEffect(() => {
+    const element = workbenchRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      setOutputMax(Math.max(100,(element.parentElement?.clientHeight??700)-200));
+      if (element.clientWidth > 0) setSidebarMax(Math.max(180, Math.min(520, Math.floor(element.clientWidth * .45))));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const [managementVisible,setManagementVisible]=useState(false);
+  const [managementListVisible,setManagementListVisible]=useState(false);
+  const [selectedProfile,setSelectedProfile]=useState('');
+  const [tableTabs,setTableTabs]=useState<DatabaseTableTab[]>([]);
+  const [selectedTable,setSelectedTable]=useState('');
+  function openTable(session:DatabaseSession,schema:string|null,table:string,filters?:BrowseFilterDraft[],autoLoad=true){setManagementVisible(false);const id=JSON.stringify([session.id,session.generation,schema,table]);if(tableTabs.length>=16&&!tableTabs.some(tab=>tab.id===id)){setError("最多同时打开 16 个表标签，请先关闭不需要的标签。");return;}setTableTabs(old=>old.some(tab=>tab.id===id)?old.map(tab=>tab.id===id?{...tab,filters,autoLoad}:tab):[...old,{id,sessionId:session.id,generation:session.generation,schema,table,filters,autoLoad}]);setSelectedTable(id);setSelectedSession(session.id);}
+  function selectConsole(id:string){if(id)setManagementVisible(false);setSelectedTable('');setSelectedSession(id);}
   const [layout,setLayout]=useState(()=>{try{return readDatabaseLayout(localStorage,layoutScope);}catch{return {layout:emptyDatabaseLayout(),error:"数据库布局无法读取，已使用默认布局。"};}});
   const layoutRef=useRef(layout.layout);
   function saveLayout(next:typeof layout.layout){layoutRef.current=next;let error="";try{writeDatabaseLayout(localStorage,layoutScope,next);}catch(reason){error=message(reason);}setLayout({layout:next,error});}
-  function selectSpace(id:string){setSelectedSpace(id);saveLayout({...layoutRef.current,spaceId:id});}
   const [engineInfos,setEngineInfos]=useState<DatabaseEngineInfo[]>([]);
   const [titles,setTitles]=useState<Record<string,string>>({});
   const [running,setRunning]=useState<Record<string,boolean>>({});
+  const stagedHandoff=useRef<DatabasePaneSnapshot|null>(null);
+  const [handoffSnapshots,setHandoffSnapshots]=useState<Record<string,DatabasePaneSnapshot>>({});
   const [initialSql,setInitialSql]=useState<Record<string,string>>({});
   const cloneSequence=useRef(0);const cloneSql=useRef<string|null>(null);const panes=useRef(new Map<string,DatabaseQueryPaneHandle>());
+  const consumeHandoff=useCallback((id:string)=>{
+    setHandoffSnapshots(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==id)));
+    setInitialSql(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==id)));
+  },[]);
   const onRunning=useCallback((id:string,value:boolean)=>setRunning(current=>current[id]===value?current:{...current,[id]:value}),[]);
   const [showCapabilities,setShowCapabilities]=useState(false);
   const [selectedSession, setSelectedSession] = useState("");
@@ -43,9 +81,10 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
   const draftsRef=useRef(new Set<string>());
   const onDirty = useCallback((id: string, dirty: boolean) => {const next=new Set(draftsRef.current);if(dirty)next.add(id);else next.delete(id);draftsRef.current=next;setDrafts(next);}, []);
   const [profiles, setProfiles] = useState<DatabaseProfile[]>([]);
-  const [spaces, setSpaces] = useState<DatabaseSpace[]>([]);
   const [ssh, setSsh] = useState<{ id: string; name: string; host: string }[]>([]);
   const [sessions, setSessions] = useState<DatabaseSession[]>([]);
+  useEffect(()=>{setTableTabs(old=>old.filter(tab=>sessions.some(session=>session.id===tab.sessionId&&session.generation===tab.generation)));if(selectedTable&&!tableTabs.some(tab=>tab.id===selectedTable&&sessions.some(session=>session.id===tab.sessionId&&session.generation===tab.generation)))setSelectedTable('');},[sessions]);
+
   const tabsChanged=useRef(onTabsChange);tabsChanged.current=onTabsChange;
   useEffect(()=>{tabsChanged.current?.(databaseWorkspaceTabs(sessions,profiles,titles,drafts,running,selectedSession,active));},[sessions,profiles,titles,drafts,running,selectedSession,active]);
   const closePreparation=useRef<DatabaseWindowClosePlan|null>(null);const closeEpoch=useRef(0);
@@ -54,16 +93,23 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
   useImperativeHandle(ref,()=>({
     prepareWindowClose,
     cancelWindowClose:()=>{closeEpoch.current++;closePreparation.current?.cancel();cancelConfirmation();},
-    select:id=>{const sessionId=databaseSessionId(id);if(latest.current.sessions.some(session=>session.id===sessionId))setSelectedSession(sessionId!);},
+    select:id=>{const sessionId=databaseSessionId(id);if(latest.current.sessions.some(session=>session.id===sessionId))selectConsole(sessionId!);},
     rename:(id,title)=>{const sessionId=databaseSessionId(id);const value=title.trim();if(!sessionId||!latest.current.sessions.some(session=>session.id===sessionId))return;if(!value||new TextEncoder().encode(value).byteLength>256||/[\x00-\x1f\x7f]/.test(value)){setError("SQL 标签名称无效，原名称保留。");return;}setTitles(current=>({...current,[sessionId]:value}));},
     close:async id=>{const session=latest.current.sessions.find(session=>session.id===databaseSessionId(id));if(session)await disconnect(session);},
     duplicate:id=>{const session=latest.current.sessions.find(session=>session.id===databaseSessionId(id));const profile=latest.current.profiles.find(profile=>profile.id===session?.profileId);if(!session||!profile||operationBusy.current)return;try{const source=panes.current.get(session.id);if(!source)throw new Error("SQL 页面尚未准备好，请稍后重试。");cloneSql.current=source.getSql();if(profile.hasPassword||profile.config.target.kind==="file")void connect(profile,null);else {setPassword("");setPasswordTarget(profile);}}catch(reason){setError(message(reason));}},
-    openProfile:async id=>{const profile=latest.current.profiles.find(item=>item.id===id);if(!profile||operationBusy.current)return;cloneSql.current=null;if(profile.config.target.kind==="file"||profile.hasPassword)await connect(profile,null);else{setPassword("");setPasswordTarget(profile);}},
+    openProfile:async id=>{const profile=latest.current.profiles.find(item=>item.id===id);if(!profile||operationBusy.current||!databaseEngineAvailable(profile.config,engineInfos))return;cloneSql.current=null;if(profile.config.target.kind==="file"||profile.hasPassword)await connect(profile,null);else{setPassword("");setPasswordTarget(profile);}},
     editProfile:async id=>{const profile=latest.current.profiles.find(item=>item.id===id);if(profile)setEditor({profile});},
     reload:()=>{void reload();},
-    beginDetach:id=>{const sessionId=databaseSessionId(id);if(sessionId)panes.current.get(sessionId)?.freeze();},
+    beginDetach:id=>{const sessionId=databaseSessionId(id);const pane=sessionId?panes.current.get(sessionId):undefined;if(!pane)throw new Error("数据库页面尚未准备好，原标签保留。");return pane.snapshotHandoff();},
+    stageHandoff:text=>{stagedHandoff.current=parseDatabasePaneSnapshot(text);},
+    completeHandoff:session=>{
+      const snapshot=stagedHandoff.current;if(!snapshot)throw new Error("数据库移窗快照未准备好。");
+      setInitialSql(current=>({...current,[session.id]:snapshot.sql}));setHandoffSnapshots(current=>({...current,[session.id]:snapshot}));
+      saveLayout(rememberDatabaseEditorRatio(layoutRef.current,session.profileId,snapshot.layout.ratio));
+      generation.current++;setSessions(current=>[...current.filter(item=>item.id!==session.id),session]);selectConsole(session.id);stagedHandoff.current=null;void reload();
+    },
     abortDetach:id=>{const sessionId=databaseSessionId(id);if(sessionId)panes.current.get(sessionId)?.thaw();},
-    forget:id=>{const sessionId=databaseSessionId(id);if(!sessionId)return;panes.current.get(sessionId)?.detach();setSessions(current=>current.filter(item=>item.id!==sessionId));setSelectedSession(current=>current===sessionId?'':current);onDirty(sessionId,false);setTitles(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));setInitialSql(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));setRunning(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));},
+    forget:id=>{const sessionId=databaseSessionId(id);if(!sessionId)return;panes.current.get(sessionId)?.detach();setSessions(current=>current.filter(item=>item.id!==sessionId));setSelectedSession(current=>current===sessionId?'':current);onDirty(sessionId,false);setTitles(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));setInitialSql(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));setRunning(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));setHandoffSnapshots(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key!==sessionId)));},
     editSession:sessionId=>{const profileId=latest.current.sessions.find(item=>item.id===sessionId)?.profileId;const profile=latest.current.profiles.find(item=>item.id===profileId);if(profile)setEditor({profile});},
     paletteAction:action=>{const selected=latest.current.selectedSession;const pane=selected?panes.current.get(selected):undefined;pane?.run(action);},
     openPaletteItem:async(kind,id,source)=>{
@@ -72,14 +118,14 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
         ? latest.current.sessions.find(item=>item.id===source.sessionId)
         : latest.current.sessions.find(item=>item.id===latest.current.selectedSession);
       if(session){
-        setSelectedSession(session.id);
+        if(kind==="object"){openTable(session,source?.schema??null,source?.table??id);return;}
+        selectConsole(session.id);
         setPaletteRequest({kind,id,schema:source?.schema??null,table:source?.table??id,nonce:++paletteRequestSequence.current});
         return;
       }
       setNotice("请先选择一个 SQL 会话，再打开收藏或历史。");
     },
   }));
-  const [selectedSpace, setSelectedSpace] = useState(layout.layout.spaceId);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -87,9 +133,6 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
   const [busy, setBusy] = useState(false);
   const operationBusy=useRef(false);
   const [editor, setEditor] = useState<{ profile: DatabaseProfile | null; copy?: boolean } | null>(null);
-  const [spaceEditor, setSpaceEditor] = useState<DatabaseSpace | null>(null);
-  const [spacePosition,setSpacePosition]=useState(0);
-  const [spaceError,setSpaceError]=useState("");
   const [passwordTarget, setPasswordTarget] = useState<DatabaseProfile | null>(null);
   const [password, setPassword] = useState("");
   const { requestConfirmation, confirmationDialog, cancelConfirmation } = useConfirmation();
@@ -102,15 +145,15 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
   const reload = useCallback(async () => {
     const version = ++generation.current;
     try {
-      const [profiles, spaces, sessions, ssh, infos] = await Promise.all([api.listDatabaseProfiles(), api.listDatabaseSpaces(), api.listDatabaseSessions(), listSshProfiles(),api.listDatabaseCapabilities()]);
+      const [profiles, sessions, ssh, infos] = await Promise.all([api.listDatabaseProfiles(), api.listDatabaseSessions(), listSshProfiles(),api.listDatabaseCapabilities()]);
       if (!mounted.current || version !== generation.current) return;
       const live = new Set(sessions.map(session => session.id));
       const runnable = new Set(sessions.filter(session => session.status !== "invalidated" && session.status !== "closed").map(session => session.id));
-      setEngineInfos(infos);setProfiles(profiles); setSpaces(spaces); setSessions(sessions); setSsh(ssh.filter(p => !p.id.startsWith("jms:")));
+      setEngineInfos(infos);setProfiles(profiles); setSessions(sessions); setSsh(ssh.filter(p => !p.id.startsWith("jms:")));
       // A resume-invalidated session cannot have a running query. Drop local
       // busy flags so tabs expose reconnect instead of a stale spinner.
       setRunning(current => Object.fromEntries(Object.entries(current).filter(([id, running]) => running && runnable.has(id))));
-      setSelectedSession(current => current && !live.has(current) ? "" : current);
+      setSelectedSession(current => current && live.has(current) ? current : sessions[0]?.id??"");
     } catch (error) { if (mounted.current && version === generation.current) setError(message(error)); }
   }, []);
   useEffect(() => { if (active) void reload(); return () => { generation.current++; }; }, [active, reload]);
@@ -126,10 +169,14 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
       window.removeEventListener("pageshow", refresh);
     };
   }, [active, reload]);
-  const space = spaces.find(s => s.id === selectedSpace);
   const needle = search.trim().toLocaleLowerCase();
-  const members = useMemo(() => space ? new Set(space.profileIds) : null, [space]);
-  const filtered = useMemo(() => profiles.filter(p => (!members || members.has(p.id)) && `${p.config.name} ${p.config.engine} ${p.config.target.kind === "network" ? p.config.target.host : p.config.target.path}`.toLocaleLowerCase().includes(needle)), [profiles, members, needle]);
+  const filtered = useMemo(() => profiles.filter(p => `${p.config.name} ${p.config.engine} ${p.config.target.kind === "network" ? p.config.target.host : p.config.target.path}`.toLocaleLowerCase().includes(needle)), [profiles, needle]);
+  const detailProfile=filtered.find(profile=>profile.id===selectedProfile)??filtered[0]??(needle?profiles.find(profile=>profile.id===selectedProfile)??profiles[0]:undefined);
+  useEffect(()=>{if(detailProfile&&detailProfile.id!==selectedProfile)setSelectedProfile(detailProfile.id);},[detailProfile?.id,selectedProfile]);
+  const consoleProfile = profiles.find(profile => profile.id === consolePickerId);
+  const pickerSessions = consoleProfile ? sessions.filter(session => session.profileId === consoleProfile.id) : [];
+  const consoleSource = detailProfile ?? profiles.find(profile => profile.id === sessions.find(session => session.id === selectedSession)?.profileId);
+  function connectProfile(profile:DatabaseProfile|undefined){if(!profile||operationBusy.current||!databaseEngineAvailable(profile.config,engineInfos))return;cloneSql.current=null;if(profile.config.target.kind==='file'||profile.hasPassword)void connect(profile,null);else{setPassword('');setPasswordTarget(profile);}}
   const rows = useVirtualizer({ count: filtered.length, getScrollElement: () => scroll.current, estimateSize: () => compact ? 108 : 78, overscan: 5, getItemKey: i => filtered[i].id });
   useEffect(()=>{rows.measure();},[compact,rows]);
   async function act(operation: () => Promise<unknown>) {
@@ -139,12 +186,27 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
     catch (error) { if (mounted.current) setError(message(error)); }
     finally {operationBusy.current=false; if (mounted.current) setBusy(false); }
   }
+  async function openDatabase(source:DatabaseSession,database:string){
+    const profile=profiles.find(profile=>profile.id===source.profileId);
+    if(!profile)return;
+    await act(async()=>{
+      for(const session of sessions.filter(session=>session.profileId===profile.id&&session.status==='ready')){
+        const status=await api.getDatabaseExecutionContext({sessionId:session.id,sessionGeneration:session.generation});
+        if(status.database===database){selectConsole(session.id);return;}
+      }
+      const opened=await api.openDatabaseSession({
+        profileId:profile.id,expectedRevision:profile.revision,password:null,database,
+        sourceSession:{sessionId:source.id,sessionGeneration:source.generation},
+      });
+      if(mounted.current)selectConsole(opened.id);
+    });
+  }
   async function connect(profile: DatabaseProfile, temporaryPassword: string | null) {
     const copiedSql=cloneSql.current;
-    await act(async () => { const session = await api.openDatabaseSession({ profileId: profile.id, expectedRevision: profile.revision, password: temporaryPassword }); if (mounted.current) {if(copiedSql!==null){const sql=copiedSql;const copiedTitle=`${profile.config.name} · 副本 ${++cloneSequence.current}`;setInitialSql(current=>({...current,[session.id]:sql}));setTitles(current=>({...current,[session.id]:copiedTitle}));}setSelectedSession(session.id);}cloneSql.current=null; setPassword(""); setPasswordTarget(null); });
+    await act(async () => { const session = await api.openDatabaseSession({ profileId: profile.id, expectedRevision: profile.revision, password: temporaryPassword }); if (mounted.current) {if(copiedSql!==null){const sql=copiedSql;const copiedTitle=`${profile.config.name} · 副本 ${++cloneSequence.current}`;setInitialSql(current=>({...current,[session.id]:sql}));setTitles(current=>({...current,[session.id]:copiedTitle}));}selectConsole(session.id);}cloneSql.current=null; setPassword(""); setPasswordTarget(null); });
   }
   async function prepareWindowClose():Promise<DatabaseWindowClosePlan|null> {
-    if(operationBusy.current||editor||spaceEditor||passwordTarget)throw new Error("数据库操作尚未完成，请先完成或取消后关闭窗口。");
+    if(operationBusy.current||editor||passwordTarget||consoleProfile)throw new Error("数据库操作尚未完成，请先完成或取消后关闭窗口。");
     const token=++closeEpoch.current;operationBusy.current=true;setBusy(true);setError("");
     const release=()=>{operationBusy.current=false;setBusy(false);closePreparation.current=null;};
     try {
@@ -170,7 +232,7 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
     }catch(reason){release();setError(message(reason));throw reason;}
   }
   async function remove(profile: DatabaseProfile) {
-    if (!await requestConfirmation({ title: "删除数据库连接", message: `删除“${profile.config.name}”的配置、空间引用和关联收藏，并关闭使用该配置的数据库会话？`, confirmLabel: "删除", destructive: true })) return;
+    if (!await requestConfirmation({ title: "删除数据库连接", message: `删除“${profile.config.name}”的配置和关联收藏，并关闭使用该配置的数据库会话？`, confirmLabel: "删除", destructive: true })) return;
     await act(async () => { if (await api.deleteDatabaseProfile(profile.id, profile.revision)) {setNotice("配置已删除，部分系统凭据待清理。可重试清理。");setNeedsCleanup(true);} });
   }
   async function disconnect(session: DatabaseSession) {
@@ -181,12 +243,14 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
     let current:DatabaseSession;
     try{current=await api.getDatabaseSession(target);}catch(error){setError(message(error));return;}
     if(current.status==="running"||current.status==="cancelling"){setError("数据库会话仍在处理当前任务。请先取消运行中的查询，或等待清理完成后再关闭。");return;}
+    const relatedCount=tableTabs.filter(tab=>tab.sessionId===session.id).length;
+    const relatedNotice=relatedCount?`同时关闭 ${relatedCount} 个关联表标签及其临时浏览结果。`:"";
     const transaction=current.transactionState!=="idle" && current.status!=="invalidated" && current.status!=="closed";
     const disconnected=current.status==="invalidated" || current.status==="closed";
     if(transaction) {
-      if(!await requestConfirmation({title:"回滚并关闭数据库会话",message:`关闭“${title}”？当前事务尚未结束。回滚确认后关闭会话；若无法确认，会隔离并关闭连接，不能据此认定操作已撤销。${draftsRef.current.has(session.id)?"未保存 SQL 草稿也会丢失。":""}`,confirmLabel:"回滚并关闭",destructive:true}))return;
-    }else if(disconnected || draftsRef.current.has(session.id)) {
-      if(!await requestConfirmation({title:"关闭 SQL 会话",message:`关闭“${title}”？${disconnected?"连接已失效，事务或执行结果可能未知；关闭页面不会证明已回滚。":""}${draftsRef.current.has(session.id)?"未保存的 SQL 草稿将丢失。":""}`,confirmLabel:"关闭会话",destructive:true}))return;
+      if(!await requestConfirmation({title:"回滚并关闭数据库会话",message:`关闭“${title}”？${relatedNotice}当前事务尚未结束。回滚确认后关闭会话；若无法确认，会隔离并关闭连接，不能据此认定操作已撤销。${draftsRef.current.has(session.id)?"未保存 SQL 草稿也会丢失。":""}`,confirmLabel:"回滚并关闭",destructive:true}))return;
+    }else if(disconnected || draftsRef.current.has(session.id) || relatedCount>0) {
+      if(!await requestConfirmation({title:"关闭 SQL 会话",message:`关闭“${title}”？${relatedNotice}${disconnected?"连接已失效，事务或执行结果可能未知；关闭页面不会证明已回滚。":""}${draftsRef.current.has(session.id)?"未保存的 SQL 草稿将丢失。":""}`,confirmLabel:"关闭会话",destructive:true}))return;
     }
     if(pane?.revision()!==revision){setError("SQL 已变化，请重新确认关闭；当前草稿保留。");return;}
     pane?.freeze();
@@ -197,51 +261,62 @@ export function DatabaseWorkspace({ active, sidebarVisible, layoutScope="main",r
       setTitles(current=>Object.fromEntries(Object.entries(current).filter(([id])=>id!==session.id)));setInitialSql(current=>Object.fromEntries(Object.entries(current).filter(([id])=>id!==session.id)));setRunning(current=>Object.fromEntries(Object.entries(current).filter(([id])=>id!==session.id)));
     });}finally{pane?.thaw();}
   }
-  function newSpace() {setSpacePosition(spaces.length);setSpaceError("");setSpaceEditor({ id: crypto.randomUUID(), name: "", color: "#84c6ae", icon: "database", profileIds: [] }); }
-  function editSpace(space:DatabaseSpace) {setSpacePosition(Math.max(0,spaces.findIndex(item=>item.id===space.id)));setSpaceError("");setSpaceEditor(structuredClone(space));}
-  async function removeSpace(space:DatabaseSpace) {
-    const runningSql=sessions.some(session=>running[session.id]);
-    const draftsAtRisk=drafts.size>0;
-    if(!await requestConfirmation({title:"删除数据库空间",message:`删除“${space.name}”的空间与收藏？数据库连接、凭据及已打开 SQL 会话保留。${runningSql?"当前仍有运行中的数据库任务；删除空间不取消任务。":""}${draftsAtRisk?"未保存的 SQL 草稿仍保留在已打开标签中，删除空间不会清除草稿。":""}`,destructive:true,confirmLabel:"删除"}))return;
-    await act(async()=>{await api.deleteDatabaseSpace(space.id);if(mounted.current&&selectedSpace===space.id)selectSpace("");});
-  }
   return <section className="database-workspace" hidden={!active} aria-label="数据库工作区">
-    <WorkspaceToolbar label="数据库" identity={<><Icon name="database" /><strong>{space?.name ?? "数据库连接"}</strong><span className="database-muted">{filtered.length}</span></>}>
-      {onTabsChange&&selectedSession?<Button variant="ghost" onClick={()=>setSelectedSession("")}>连接管理</Button>:null}<Button variant="ghost" disabled={!engineInfos.length} onClick={()=>setShowCapabilities(true)}>引擎能力</Button><Button variant="ghost" disabled={busy} onClick={() => void reload()}>刷新</Button><Button variant="primary" disabled={busy} onClick={() => setEditor({ profile: null })}>新建连接</Button>
-    </WorkspaceToolbar>
+    <div ref={workbenchRef} className="database-workbench" data-explorer-visible={sidebarVisible} style={{'--database-sidebar-width':`${Math.min(geometry.sidebar, sidebarMax)}px`} as CSSProperties}>
+    <div className="database-explorer-slot" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
+    <DatabaseExplorer selectedSessionId={selectedSession} onOpenDatabase={(session,database)=>void openDatabase(session,database)} profiles={profiles} sessions={sessions} engines={engineInfos} busy={busy} search={search} onSearch={setSearch} selectedProfile={detailProfile?.id??''} onSelect={id=>{setSelectedProfile(id);setManagementVisible(false);}} onConsolePicker={()=>{if(consoleSource)setConsolePickerId(consoleSource.id);}} onConnect={id=>connectProfile(profiles.find(profile=>profile.id===id))} onOpen={openTable} onManage={()=>setEditor({profile:detailProfile??null})} onRefresh={()=>void reload()} onNew={()=>setEditor({profile:null})}/>
+    </div>
+    {sidebarVisible?<DatabaseResizeHandle axis="x" value={Math.min(geometry.sidebar,sidebarMax)} min={180} max={sidebarMax} label="调整数据库资源管理器宽度" onChange={value=>changeGeometry('sidebar',value)} onCommit={value=>changeGeometry('sidebar',value,true)}/>:null}
+    <main className="database-workbench-main">
+    <nav className="database-operation-tabs" role="tablist" aria-label="数据库操作标签" onKeyDown={event=>{if(!(event.target instanceof HTMLElement)||event.target.getAttribute('role')!=='tab')return;const tabs=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'));const index=tabs.indexOf(event.target as HTMLButtonElement);const next=event.key==='ArrowRight'?(index+1)%tabs.length:event.key==='ArrowLeft'?(index-1+tabs.length)%tabs.length:event.key==='Home'?0:event.key==='End'?tabs.length-1:null;if(next!==null){event.preventDefault();tabs[next]?.focus();tabs[next]?.click();}}}>
+      {sessions.map(session=><div key={session.id} className="database-operation-tab"><button role="tab" aria-selected={!selectedTable&&selectedSession===session.id} onClick={()=>selectConsole(session.id)}><DatabaseEngineIcon engine={profiles.find(p=>p.id===session.profileId)?.config.engine??""}/><span>{titles[session.id]??`Console · ${profiles.find(p=>p.id===session.profileId)?.config.name??'数据库'}`}{drafts.has(session.id)?' •':''}</span></button><IconButton label={`关闭 Console ${profiles.find(p=>p.id===session.profileId)?.config.name??''}`} onClick={()=>void disconnect(session)}><Icon name="close"/></IconButton></div>)}
+      {tableTabs.map(tab=><div key={tab.id} className="database-operation-tab"><button role="tab" aria-selected={selectedTable===tab.id} title={`${tab.schema??''}.${tab.table}`} onClick={()=>{setSelectedTable(tab.id);setSelectedSession(tab.sessionId);}}><DatabaseTreeGlyph name="table"/><span>{tab.table}</span></button><IconButton label={`关闭表 ${tab.table}`} onClick={()=>{setTableTabs(old=>old.filter(item=>item.id!==tab.id));if(selectedTable===tab.id)selectConsole(tab.sessionId);}}><Icon name="close"/></IconButton></div>)}
+    </nav>
     {layout.error?<p className="database-warning" role="status">{layout.error}</p>:null}
     {error?<p className="database-error" role="alert">{error}</p>:null}
-    {sessions.length&&!onTabsChange ? <nav className="database-query-tabs" aria-label="数据库会话选择"><Button variant="ghost" aria-pressed={!selectedSession} onClick={() => setSelectedSession("")}>连接管理</Button>{sessions.map(session => <Button key={session.id} variant="ghost" aria-pressed={selectedSession === session.id} onClick={() => setSelectedSession(session.id)}>{profiles.find(p => p.id === session.profileId)?.config.name ?? "会话"}{drafts.has(session.id) ? " •" : ""}</Button>)}</nav> : null}
-    <div className="database-library" hidden={sessions.some(session => session.id === selectedSession)}>
-      {sidebarVisible ? <aside className="database-spaces" aria-label="数据库空间">
-        <div className="database-spaces__heading"><strong>空间</strong><Button variant="ghost" disabled={busy} onClick={newSpace} aria-label="新建数据库空间">+</Button></div>
-        <button type="button" className={!space ? "is-selected" : ""} onClick={() => selectSpace("")}>全部连接</button>
-        {spaces.map(s => <button type="button" key={s.id} className={s.id === space?.id ? "is-selected" : ""} onClick={() => selectSpace(s.id)}><span className="database-space-dot" style={{ "--database-space-color": /^#[\da-f]{6}$/i.test(s.color) ? s.color : "var(--accent)" } as CSSProperties} /><Icon name={s.icon === "star" ? "star" : s.icon === "folder" ? "folder" : "database"} width="14" height="14" /><span>{s.name}</span></button>)}
-        {space ? <><Button variant="ghost" disabled={busy} onClick={() => editSpace(space)}>编辑空间</Button><Button variant="ghost" disabled={busy} onClick={() => void removeSpace(space)}>删除空间</Button></> : null}
-      </aside> : null}
+    {!selectedSession&&!selectedTable&&!managementVisible?<DatabaseConnectionDetails profile={detailProfile} available={!!detailProfile&&databaseEngineAvailable(detailProfile.config,engineInfos)} busy={busy} onConnect={()=>connectProfile(detailProfile)} onEdit={()=>{if(detailProfile)setEditor({profile:detailProfile});}} onCopy={()=>{if(detailProfile)setEditor({profile:detailProfile,copy:true});}} onDelete={()=>{if(detailProfile)void remove(detailProfile);}} onNew={()=>setEditor({profile:null})} onCapabilities={()=>setShowCapabilities(true)}/>:null}
+    <div className="database-management" hidden={!managementVisible||!!selectedSession||!!selectedTable}>
+    <div className="database-management-toolbar" role="toolbar" aria-label="数据库管理">
+      <IconButton label="引擎能力" title="引擎能力" disabled={!engineInfos.length} onClick={()=>setShowCapabilities(true)}><Icon name="gauge"/></IconButton>
+      <IconButton label="刷新连接" title="刷新连接" disabled={busy} onClick={() => void reload()}><Icon name="refresh"/></IconButton>
+      <span className="database-toolbar-divider"/>
+      <IconButton label="新建连接" title="新建连接" disabled={busy} onClick={() => setEditor({ profile: null })}><Icon name="plus"/></IconButton>
+      <IconButton className="database-management-list-toggle" label="连接列表" title="连接列表" active={managementListVisible} onClick={()=>setManagementListVisible(value=>!value)}><Icon name="connections"/></IconButton>
+      <span className="database-management-toolbar__identity"><Icon name="database" width="14" height="14"/>全部连接<span className="database-muted">{profiles.length}</span></span>
+    </div>
+    <div className="database-library" data-expanded={managementListVisible?"true":"false"} hidden={sessions.some(session => session.id === selectedSession)}>
       <div className="database-library__main">
-        <div className="database-library__search"><input type="search" aria-label="搜索数据库连接" placeholder="搜索连接…" value={search} onChange={e => setSearch(e.target.value)} /><SelectMenu className={sidebarVisible ? "database-mobile-space" : undefined} ariaLabel="当前数据库空间" value={space?.id ?? ""} onChange={selectSpace} options={[{ value: "", label: "全部连接" }, ...spaces.map(s => ({ value: s.id, label: s.name }))]} /><div className={`database-space-actions${sidebarVisible?" database-mobile-space-actions":""}`}><Button variant="ghost" aria-label="新建数据库空间" disabled={busy} onClick={newSpace}>新建空间</Button>{space?<><Button variant="ghost" disabled={busy} onClick={()=>editSpace(space)}>编辑空间</Button><Button variant="ghost" disabled={busy} onClick={()=>void removeSpace(space)}>删除空间</Button></>:null}</div></div>
+        <label className="database-library__search"><Icon name="search" width="15" height="15"/><input type="search" aria-label="搜索连接或对象" placeholder="搜索连接或对象" value={search} onChange={e => setSearch(e.target.value)} /></label>
         {notice ? <div role="status" className="database-notice">{notice}{needsCleanup?<Button variant="ghost" disabled={busy} onClick={() => void act(async () => { const pending = await api.retryDatabaseCredentialCleanup(); setNeedsCleanup(pending);setNotice(pending ? "部分凭据仍待清理，请稍后重试。" : "系统凭据清理完成。"); })}>重试清理</Button>:null}</div> : null}
         <div ref={scroll} className="database-profile-list" aria-label="数据库连接列表">
           {!filtered.length ? <div className="database-empty"><Icon name="database" width="28" height="28" /><h2>{search ? "没有匹配的连接" : "添加数据库连接"}</h2><Button onClick={() => setEditor({ profile: null })}>新建连接</Button></div> : <div style={{ height: rows.getTotalSize(), position: "relative" }}>{rows.getVirtualItems().map(row => {
             const profile = filtered[row.index]; const target = profile.config.target;
             return <div className={`database-profile-row${compact ? " is-compact" : ""}`} key={profile.id} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: row.size, transform: `translateY(${row.start}px)` }}>
               <Icon name="database" /><div className="database-profile-row__identity"><strong>{profile.config.name}</strong><span>{target.kind === "network" ? `${target.username}@${target.host}:${target.port} / ${target.database}` : target.path}</span>{profile.unavailableReason ? <span className="database-warning">{profile.unavailableReason}</span> : null}</div>
-              <span className="database-engine-label" title={databaseEngineLabel(profile.config.engine)}>{databaseEngineLabel(profile.config.engine)}</span><span className="database-environment">{profile.config.environment === "production" ? <Icon name="lock" width="12" height="12" /> : null}{environmentLabels[profile.config.environment]}</span>
+              <span className="database-engine-label" title={databaseEngineLabel(profile.config.engine)}>{databaseEngineLabel(profile.config.engine)}</span>
               <div className="database-profile-row__actions"><Button variant="ghost" disabled={busy || !!profile.unavailableReason || !databaseEngineAvailable(profile.config,engineInfos)} onClick={() => {cloneSql.current=null;if(profile.config.target.kind==="file" || profile.hasPassword)void connect(profile,null);else{setPassword("");setPasswordTarget(profile);}}}>连接</Button><Button variant="ghost" disabled={busy} onClick={() => setEditor({ profile })}>编辑</Button><Button variant="ghost" disabled={busy} onClick={() => setEditor({ profile, copy: true })}>复制</Button><Button variant="ghost" disabled={busy} onClick={() => void remove(profile)}>删除</Button></div>
             </div>;
           })}</div>}
         </div>
-    {sessions.length ? <section className="database-session-list" aria-label="数据库会话"><h3>当前窗口会话</h3>{sessions.map(session => <div key={session.id}><span>{profiles.find(p => p.id === session.profileId)?.config.name ?? "已失效连接"}</span><span>{session.status === "ready" ? "已连接" : session.status === "connecting" ? "连接中" : "连接已失效"}{session.productionLocked ? " · 生产锁定" : ""}{session.status === "invalidated" ? " · 请重新连接；事务或结果可能未知" : ""}</span><Button variant="ghost" onClick={() => setSelectedSession(session.id)}>SQL</Button><Button variant="ghost" disabled={busy} onClick={() => void disconnect(session)}>断开</Button></div>)}</section> : null}
+    {sessions.length ? <section className="database-session-list" aria-label="数据库会话"><h3>当前窗口会话</h3>{sessions.map(session => <div key={session.id}><span>{profiles.find(p => p.id === session.profileId)?.config.name ?? "已失效连接"}</span><span>{session.status === "ready" ? "已连接" : session.status === "connecting" ? "连接中" : "连接已失效"}{session.status === "invalidated" ? " · 请重新连接；事务或结果可能未知" : ""}</span><Button variant="ghost" onClick={() => setSelectedSession(session.id)}>SQL</Button><Button variant="ghost" disabled={busy} onClick={() => void disconnect(session)}>断开</Button></div>)}</section> : null}
       </div>
     </div>
-    {sessions.map(session => <DatabaseQueryPane key={session.id} ref={handle=>{if(handle)panes.current.set(session.id,handle);else panes.current.delete(session.id);}} onRunning={onRunning} initialSql={initialSql[session.id]??""} session={session} profile={profiles.find(p => p.id === session.profileId)} active={active && selectedSession === session.id} openRequest={selectedSession===session.id?paletteRequest:null} onDirty={onDirty} spaces={spaces} spaceId={selectedSpace} editorRatio={databaseEditorRatio(layout.layout,session.profileId)} onEditorRatioChange={ratio=>saveLayout(rememberDatabaseEditorRatio(layoutRef.current,session.profileId,ratio))} />)}
-    {active && editor ? <DatabaseProfileEditor key={`${editor.profile?.id ?? "new"}:${!!editor.copy}`} {...editor} engineInfos={engineInfos} sshProfiles={ssh} onClose={() => setEditor(null)} onSaved={(_, cleanupPending) => { setEditor(null); setNeedsCleanup(cleanupPending);setNotice(cleanupPending?"配置已保存，部分旧凭据待清理。可重试清理。":""); void reload(); }} /> : null}
-    {active && passwordTarget ? <Dialog title={`连接 · ${passwordTarget.config.name}`} onClose={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }} busy={busy} footer={<><Button disabled={busy} onClick={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }}>取消</Button><Button variant="primary" disabled={busy} onClick={() => void connect(passwordTarget, password)}>连接</Button></>}><label className="database-password-label">本次密码<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} /></label></Dialog> : null}
-    {active && spaceEditor ? <Dialog title={spaces.some(s => s.id === spaceEditor.id) ? "编辑数据库空间" : "新建数据库空间"} busy={busy} onClose={() => setSpaceEditor(null)} footer={<><Button disabled={busy} onClick={() => setSpaceEditor(null)}>取消</Button><Button variant="primary" disabled={busy || !spaceEditor.name.trim()} onClick={() => void act(async () => { setSpaceError("");try {await api.saveDatabaseSpace(spaceEditor,spacePosition);selectSpace(spaceEditor.id);setSpaceEditor(null);}catch(error){setSpaceError(message(error));throw error;} })}>保存</Button></>}>
-      {spaceError?<p role="alert" className="database-error">{spaceError}</p>:null}
-      <fieldset className="database-form" disabled={busy}><label>名称<input value={spaceEditor.name} maxLength={256} onChange={e => setSpaceEditor(s => s && { ...s, name: e.target.value })} /></label><label>颜色<input type="color" value={spaceEditor.color} onChange={e => setSpaceEditor(s => s && { ...s, color: e.target.value })} /></label><label>图标<SelectMenu ariaLabel="数据库空间图标" value={spaceEditor.icon} onChange={icon => setSpaceEditor(s => s && { ...s, icon })} options={[{ value: "database", label: "数据库" }, { value: "folder", label: "文件夹" }, { value: "star", label: "星标" }]} /></label><label>位置<SelectMenu ariaLabel="空间位置" value={String(spacePosition)} onChange={value=>setSpacePosition(Number(value))} options={[{value:"0",label:"最前"},...spaces.filter(item=>item.id!==spaceEditor.id).map((item,index)=>({value:String(index+1),label:`在“${item.name}”之后`}))]}/></label><legend>包含连接</legend>{profiles.map(p => <label className="database-space-profile" key={p.id}><input type="checkbox" checked={spaceEditor.profileIds.includes(p.id)} onChange={e => setSpaceEditor(s => s && { ...s, profileIds: e.target.checked ? [...s.profileIds, p.id] : s.profileIds.filter(id => id !== p.id) })} />{p.config.name}</label>)}</fieldset>
-    </Dialog> : null}
+    </div>
+    {sessions.map(session => <DatabaseQueryPane outputHost={outputHost} key={session.id} ref={handle=>{if(handle)panes.current.set(session.id,handle);else panes.current.delete(session.id);}} onRunning={onRunning} onOpenTable={(schema,table,filters,autoLoad)=>openTable(session,schema,table,filters,autoLoad)} onHandoffRestored={consumeHandoff} handoffSnapshot={handoffSnapshots[session.id]} initialSql={initialSql[session.id]??""} session={session} profile={profiles.find(p => p.id === session.profileId)} active={active && !selectedTable && selectedSession === session.id} openRequest={selectedSession===session.id?paletteRequest:null} onDirty={onDirty} editorRatio={databaseEditorRatio(layout.layout,session.profileId)} onEditorRatioChange={ratio=>saveLayout(rememberDatabaseEditorRatio(layoutRef.current,session.profileId,ratio))} />)}
+    {tableTabs.map(tab=>{const session=sessions.find(session=>session.id===tab.sessionId&&session.generation===tab.generation);return session?<DatabaseTablePane outputHost={outputHost} key={tab.id} tab={tab} session={session} engine={profiles.find(profile=>profile.id===session.profileId)?.config.engine??'postgres'} active={active&&selectedTable===tab.id} height={geometry.tableTop} onHeight={value=>changeGeometry('tableTop',value)} onHeightCommit={value=>changeGeometry('tableTop',value,true)} onConsole={sql=>{selectConsole(session.id);panes.current.get(session.id)?.insertSql(sql);requestAnimationFrame(()=>panes.current.get(session.id)?.focusSql());}}/>:null;})}
+    </main></div>
+    {selectedSession||selectedTable?<DatabaseResizeHandle reverse axis="y" value={Math.min(geometry.tableTop,outputMax)} min={100} max={outputMax} label="调整数据库输出高度" onChange={value=>changeGeometry('tableTop',value)} onCommit={value=>changeGeometry('tableTop',value,true)}/>:null}
+    <div ref={setOutputHost} className="database-workspace-output" hidden={!selectedSession&&!selectedTable} style={{height:Math.min(geometry.tableTop,outputMax)}}/>
+
+    {active && editor ? <DatabaseProfileEditor profiles={profiles} onChoose={profile=>setEditor({profile})} key={`${editor.profile?.id ?? "new"}:${!!editor.copy}`} {...editor} engineInfos={engineInfos} sshProfiles={ssh} onClose={() => setEditor(null)} onSaved={(saved, cleanupPending) => {setSelectedProfile(saved.id); setEditor(null); setNeedsCleanup(cleanupPending);setNotice(cleanupPending?"配置已保存，部分旧凭据待清理。可重试清理。":""); void reload(); }} /> : null}
+    {active && consoleProfile && <DatabaseConsolePicker profile={consoleProfile}
+      sessions={pickerSessions}
+      titleFor={id => titles[id] ?? `Console ${pickerSessions.findIndex(session => session.id === id) + 1}`}
+      canCreate={!busy && !consoleProfile.unavailableReason && databaseEngineAvailable(consoleProfile.config, engineInfos)}
+      onClose={() => setConsolePickerId(null)}
+      onSelect={id => { setConsolePickerId(null); selectConsole(id); requestAnimationFrame(() => panes.current.get(id)?.focusSql()); }}
+      onCreate={() => { setConsolePickerId(null); connectProfile(consoleProfile); }}/>}
+    {active && passwordTarget ? <Dialog className="database-password-dialog" initialFocusSelector="input[type=password]" title={`连接 · ${passwordTarget.config.name}`} onClose={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }} busy={busy} footer={<><Button disabled={busy} onClick={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }}>取消</Button><Button variant="primary" disabled={busy} onClick={() => void connect(passwordTarget, password)}>连接</Button></>}><label className="database-password-label">本次密码<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} /></label></Dialog> : null}
     {active && showCapabilities?<DatabaseCapabilitiesDialog items={engineInfos} onClose={()=>setShowCapabilities(false)}/>:null}
     {active ? confirmationDialog : null}
   </section>;

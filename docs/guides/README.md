@@ -19,3 +19,5 @@
 - [终端多配色方案与自定义颜色](terminal-appearance.md)
 
 - [复制命令输出](terminal-command-output.md)
+
+- [编程智能体终端交互提醒](terminal-agent-attention.md)

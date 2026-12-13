@@ -1,4 +1,4 @@
-use super::production_tests::{target, terminal};
+use super::execution_tests::{target, terminal};
 use super::*;
 use mysql_async::prelude::Queryable;
 #[tokio::test]
@@ -14,7 +14,7 @@ async fn synthetic_mysql_and_mariadb_cancel_permission_failure_reports_unknown_w
         let manager = test_manager(repository.clone());
         let mut config = crate::database::postgres::tests::synthetic_config(port);
         config.engine = DatabaseEngine(engine.into());
-        config.environment = DatabaseEnvironment::Development;
+        config.read_only = false;
         if let DatabaseTarget::Network { username, .. } = &mut config.target {
             *username = "dssh_no_attrs".into();
         }
@@ -25,6 +25,8 @@ async fn synthetic_mysql_and_mariadb_cancel_permission_failure_reports_unknown_w
             .open(
                 "mysql-no-cancel-rights",
                 OpenDatabaseSessionRequest {
+                    database: None,
+                    source_session: None,
                     profile_id: profile.id,
                     expected_revision: profile.revision,
                     password: Some(zeroize::Zeroizing::new("dssh_synthetic".into())),
@@ -61,7 +63,6 @@ async fn synthetic_mysql_and_mariadb_cancel_permission_failure_reports_unknown_w
                 ExecuteDatabaseQueryRequest {
                     target: target(&session),
                     sql: "SELECT SLEEP(30)".into(),
-                    approval_id: None,
                 },
                 Arc::new(move |event| {
                     let finished = matches!(event.body, DatabaseQueryEventBody::Finished { .. });
@@ -129,7 +130,6 @@ async fn synthetic_mysql_and_mariadb_cancel_permission_failure_reports_unknown_w
                     ExecuteDatabaseQueryRequest {
                         target: target(&session),
                         sql: "SELECT 42".into(),
-                        approval_id: None
                     },
                     Arc::new(|_| Ok(()))
                 )

@@ -1,3 +1,6 @@
+import { flushAgentAttention } from "../terminal/agentAttentionStore";
+import { useAgentAttention } from "../terminal/useAgentAttention";
+import { AgentAttentionNotices } from "../terminal/AgentAttentionNotices";
 import type {DatabaseWorkspaceHandle} from "../database/workspaceBridge";
 import { switchWorkspaceRoot } from "../editor/switchWorkspaceRoot";
 import { isTauri } from "@tauri-apps/api/core";
@@ -255,6 +258,9 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const [databaseHandoffId,setDatabaseHandoffId]=useState<string|null>(()=>initialWorkspace?.workbench?.databaseHandoffId??null);
   const [databaseHandoffError,setDatabaseHandoffError]=useState("");
   const databaseWorkspace=useRef<DatabaseWorkspaceHandle|null>(null);
+  const [databaseWorkspaceReady,setDatabaseWorkspaceReady]=useState(false);
+  const captureDatabaseWorkspace=useCallback((handle:DatabaseWorkspaceHandle|null)=>{databaseWorkspace.current=handle;setDatabaseWorkspaceReady(!!handle);},[]);
+  const databaseHandoffStarted=useRef<string|null>(null);
   const [databaseTabs,setDatabaseTabs]=useState<WorkspaceTabItem[]>([]);
   const databasePaletteEpoch=useRef(0);
   const [databasePalette,setDatabasePalette]=useState<DatabasePaletteSource|null>(null);
@@ -295,26 +301,6 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   useEffect(() => {
     localStorage.setItem("dssh.zenMode", String(zenMode));
   }, [zenMode]);
-
-  useEffect(()=>{
-    const id=databaseHandoffId;
-    if(!id)return;
-    let cancelled=false;
-    setDatabaseVisited(true);setActiveActivity("database");
-    void import("../database/handoffTarget").then(({acceptDatabaseHandoff})=>acceptDatabaseHandoff(id)).then(()=>{
-      if(cancelled)return;
-      setDatabaseHandoffId(null);
-      setDatabaseHandoffError("");
-      // The workspace may have mounted before ownership moved; reload after
-      // commit so it lists the session under this window's new generation.
-      databaseWorkspace.current?.reload();
-    }).catch(error=>{
-      if(cancelled)return;
-      setDatabaseHandoffId(null);
-      setDatabaseHandoffError(error instanceof Error?error.message:"数据库标签移窗失败，原窗口保留会话。");
-    });
-    return()=>{cancelled=true;};
-  },[databaseHandoffId]);
 
   // This service is a no-op unless the opt-in setting is enabled. Update
   // failures stay silent here: a startup network error should not block SSH
@@ -396,8 +382,25 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }, [activeActivity, navigationIcons,databaseTabs.length]);
 
   const { setThemeMode, themeMode } = useTheme();
-  const { paletteColor, setPaletteColor } = useAppPalette();
+  const { paletteColor, setPaletteColor, palettePreset, setPalettePreset } = useAppPalette();
   const appLock = useAppLock();
+  useEffect(()=>{
+    const id=databaseHandoffId;
+    if(!id)return;
+    setDatabaseVisited(true);setActiveActivity("database");
+    if(!databaseWorkspaceReady||appLock.status?.locked!==false||databaseHandoffStarted.current===id)return;
+    databaseHandoffStarted.current=id;
+    const workspace=databaseWorkspace.current!;
+    void Promise.all([import("../database/handoffTarget"),import("../services/database")]).then(([{acceptDatabaseHandoff},api])=>acceptDatabaseHandoff(id,api,snapshot=>workspace.stageHandoff(snapshot))).then(session=>{
+      workspace.completeHandoff(session);
+      setDatabaseHandoffId(null);setDatabaseHandoffError("");
+    }).catch(error=>{
+      setDatabaseHandoffId(null);
+      setDatabaseHandoffError(error instanceof Error?error.message:"数据库标签移窗失败，原窗口保留会话。");
+    });
+  },[databaseHandoffId,databaseWorkspaceReady,appLock.status?.locked]);
+
+
   const rdp = useRdp(appLock.status?.locked ?? true);
   const reloadSmb = useCallback(async () => { if (!appLock.status?.locked) setSmbProfiles(await listSmbProfiles()); }, [appLock.status?.locked]);
   useEffect(() => {
@@ -1537,7 +1540,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   function handleSelectActivity(next: ActivityId) {
-    if (next === "database") setDatabaseVisited(true);
+    if (next === "database") {setDatabaseVisited(true);setSidebarCollapsed(false);}
     if (next === "sessions" || next === "sftp") focusTerminal();
     if (next === "tools") {
       openTools();
@@ -1685,6 +1688,28 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     })),
     ...databaseTabs.map(tab=>({...tab,active:isDatabase&&tab.active})),
   ];
+
+  const attentionTerminalVisible = !isConnections && !isS3 && !isTools && !isArtifactory && !isDatabase && !isEditorActive && !isBrowserActive && !isSftpActive && !activeRemoteFilePath;
+  const attentionVisibleIds = attentionTerminalVisible
+    ? terminalFullscreenPaneId ? [terminalFullscreenPaneId]
+      : activePaneLayout ? paneSessionIds(activePaneLayout) : activeSessionId ? [activeSessionId] : []
+    : [];
+  const agentAttention = useAgentAttention({
+    locked: appLock.status?.locked !== false,
+    sessionIds: sessions.map(session => session.id),
+    visibleSessionIds: attentionVisibleIds,
+    title: id => { const session = sessions.find(item => item.id === id); return session ? terminalName(session) : "终端"; },
+    navigate: id => {
+      setActiveActivity("sessions");
+      setActiveRemoteFilePath(null);
+      setTerminalFullscreenPaneId(null);
+      handleFocusTerminal(id);
+      requestAnimationFrame(() => focusTerminalSession(id));
+    },
+  });
+  for (const tab of workspaceTabs) {
+    if (tab.kind === "local" || tab.kind === "ssh") tab.attention = (panes.findLayout(tab.id) ? paneSessionIds(panes.findLayout(tab.id)) : [tab.id]).some(id => agentAttention.pending.has(id));
+  }
 
   const visibleTabOrder = reconcileWorkspaceTabOrder(tabOrder, workspaceTabs);
   const tabRank = new Map(visibleTabOrder.map((id, index) => [id, index]));
@@ -1952,10 +1977,11 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       if(!sessionId)return;
       try{
         const [database,service,{detachDatabaseTab}]=await Promise.all([import("../services/database"),import("../services/workspaceService"),import("../database/detachSource")]);
-        databaseWorkspace.current?.beginDetach(tab.id);
+        const snapshot=databaseWorkspace.current?.beginDetach(tab.id);
+        if(!snapshot)throw new Error("数据库页面尚未准备好，原标签保留。");
         const result=await detachDatabaseTab(sessionId,tab.title,Boolean(tab.running),{
           listSessions:database.listDatabaseSessions,
-          prepare:database.prepareDatabaseHandoff,
+          prepare:target=>database.prepareDatabaseHandoff(target,snapshot),
           abort:database.abortDatabaseHandoff,
           status:database.getDatabaseHandoffStatus,
           open:request=>service.openDetachedDatabaseWorkspace({parentLabel:windowLabel,...request}),
@@ -2001,6 +2027,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       }
       const layout = panes.findLayoutByTab(tab.id);
       const sessionIds = layout ? paneSessionIds(layout) : [tab.id];
+      await flushAgentAttention(sessionIds);
       const workspace = await openDetachedTerminalWorkspace({
         commandOutputs: exportCommandOutputs(sessionIds),
         parentLabel,
@@ -2276,6 +2303,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   } else if (activePaneLayout) {
     mainSurface = (
       <PaneGrid
+        attentionSessionIds={agentAttention.pending}
         layout={activePaneLayout}
         focusedPaneId={activePaneLayout.focusedPaneId}
         zoomedPaneId={terminalFullscreenPaneId}
@@ -2329,10 +2357,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   async function refreshDatabasePalette(){
     const generation=++databasePaletteEpoch.current;
     try{
-      const [profileList,spaceList,sessionList,infos,savedPage,historyPage]=await Promise.all([
-        databaseApi.listDatabaseProfiles(),databaseApi.listDatabaseSpaces(),databaseApi.listDatabaseSessions(),databaseApi.listDatabaseCapabilities(),
-        databaseApi.listSavedDatabaseQueries({profileId:null,spaceId:null,search:"",cursor:null,limit:100}),
-        databaseApi.listDatabaseHistory({profileId:null,spaceId:null,search:"",cursor:null,limit:100}),
+      const [profileList,sessionList,infos,savedPage,historyPage]=await Promise.all([
+        databaseApi.listDatabaseProfiles(),databaseApi.listDatabaseSessions(),databaseApi.listDatabaseCapabilities(),
+        databaseApi.listSavedDatabaseQueries({profileId:null,search:"",cursor:null,limit:100}),
+        databaseApi.listDatabaseHistory({profileId:null,search:"",cursor:null,limit:100}),
       ]);
       if(generation!==databasePaletteEpoch.current)return;
       setDatabasePaletteEngineInfos(infos);
@@ -2352,7 +2380,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         }catch{/* A single inaccessible connection must not hide the rest of the palette. */}
       }));
       if(generation!==databasePaletteEpoch.current)return;
-      setDatabasePalette({profiles:profileList,spaces:spaceList,sessions:sessionList,selectedSessionId:selectedSession?.id??"",objects,saved:savedPage.items.map(item=>({id:item.id,spaceId:item.spaceId,profileId:item.profileId,name:item.name})),history:historyPage.items,engineInfos:infos});
+      setDatabasePalette({profiles:profileList,sessions:sessionList,selectedSessionId:selectedSession?.id??"",objects,saved:savedPage.items.map(item=>({id:item.id,profileId:item.profileId,name:item.name})),history:historyPage.items,engineInfos:infos});
     }catch(error){if(generation===databasePaletteEpoch.current&&isDatabase)toast(error instanceof Error?error.message:"数据库命令索引无法读取。","error");}
   }
 
@@ -2821,7 +2849,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             />
           )
         }
-        main={<>{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace ref={databaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} sidebarVisible={!sidebarCollapsed} layoutScope={windowLabel} /> : null}{toolsVisited ? (
+        main={<>{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace sidebarVisible={!sidebarCollapsed} ref={captureDatabaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} layoutScope={windowLabel} /> : null}{toolsVisited ? (
           <ToolsWorkspace sidebarVisible={!sidebarCollapsed} active={isTools && !appLock.status?.locked} selected={toolId} onSelect={setToolId} />
         ) : null}{editorTabs.map((tab) => {
           const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
@@ -2957,6 +2985,8 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
           terminalWorkspaceBottomInset={terminalWorkspaceBottomInset}
           onTerminalWorkspaceBottomInsetChange={setTerminalWorkspaceBottomInset}
           onThemeChange={setThemeMode}
+          appPalettePreset={palettePreset}
+          onAppPalettePresetChange={setPalettePreset}
           appPaletteColor={paletteColor}
           onAppPaletteColorChange={setPaletteColor}
           rightClick={rightClick}
@@ -3018,6 +3048,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         </button>
       ) : null}
       <ToastHost />
+      <AgentAttentionNotices requestIds={agentAttention.requestIds} notices={agentAttention.notices} onOpen={target => void agentAttention.onOpen(target)} />
       {commandNotifications && appLock.status?.locked === false ? (
         <CommandCompletionNotices ref={commandCompletionNoticesRef} onOpen={openCompletedCommand} />
       ) : null}

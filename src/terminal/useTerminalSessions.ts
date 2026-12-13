@@ -1,3 +1,4 @@
+import { attachAttentionDetector, hasAttentionDetector, attentionOutput, attentionInput, attentionResize, forgetAttentionDetector, resetAgentAttention } from "./agentAttentionStore";
 import { attachCommandOutput, commandOutputTracker, forgetCommandOutput, invalidateCommandOutputs } from "./commandOutputStore";
 import { onJumpServerTargetsClosed } from "../services/jumpserverService";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -209,6 +210,7 @@ export function useTerminalSessions(
   const liveOutputRef = useRef<(event: { sessionId: string; data: string }) => void | Promise<void>>(() => {});
   liveOutputRef.current = (event) => {
     commandOutputTracker(event.sessionId)?.output(event.data);
+    attentionOutput(event.sessionId, event.data);
     const pushed = pushOutput(event.sessionId, event.data);
     if (pushed?.activity === "idle") {
       const status = latestSessionStatusesRef.current.get(event.sessionId)?.status;
@@ -232,6 +234,7 @@ export function useTerminalSessions(
   const connectOutput = useCallback((sessionId: string, restoreActivity = false, activityHint?: CommandActivity, resetDisplay = false) =>
     outputStream().start(sessionId, async (snapshot) => {
       attachCommandOutput(sessionId, snapshot.data);
+      await attachAttentionDetector(sessionId, snapshot.data, terminalSizesRef.current.get(sessionId)).catch(() => {});
       buffersRef.current.set(sessionId, createBacklog(snapshot.data));
       const displayReady = resetDisplay ? replaceTerminalOutput(sessionId, snapshot.data) : undefined;
       const tracker = new TerminalTargetTracker();
@@ -254,6 +257,7 @@ export function useTerminalSessions(
 
   outputPausedRef.current = (sessionId) => {
     commandOutputTracker(sessionId)?.reset();
+    resetAgentAttention(sessionId);
     showTerminalOutputPaused(sessionId, async () => {
       await connectOutput(sessionId, true, undefined, true);
       if (!outputStream().isPaused(sessionId)) clearTerminalOutputPaused(sessionId);
@@ -262,7 +266,7 @@ export function useTerminalSessions(
 
   useEffect(() => () => {
     outputStreamRef.current?.stopAll();
-    for (const id of buffersRef.current.keys()) forgetCommandOutput(id);
+    for (const id of buffersRef.current.keys()) { forgetCommandOutput(id); forgetAttentionDetector(id); }
   }, []);
 
   const connectCreatedOutput = useCallback(async (created: TerminalSession) => {
@@ -355,7 +359,11 @@ export function useTerminalSessions(
         session.id === event.sessionId ? { ...session, status, failure } : session,
       ),
     );
+    if (event.status === "connected" && !hasAttentionDetector(event.sessionId)) {
+      void attachAttentionDetector(event.sessionId, getBacklog(event.sessionId), terminalSizesRef.current.get(event.sessionId)).catch(() => {});
+    }
     if (event.status !== "connected") {
+      resetAgentAttention(event.sessionId);
       // Keep the parser and public activity set in sync across transport
       // recovery; otherwise a stale "running" tracker suppresses the next start.
       activityTrackersRef.current.delete(event.sessionId);
@@ -384,6 +392,7 @@ export function useTerminalSessions(
     const inputPromise = onTerminalInputObserved((event) => {
       if (!outputStreamRef.current?.has(event.sessionId)) return;
       commandOutputTracker(event.sessionId)?.input(event.data);
+      attentionInput(event.sessionId, event.data);
       updateCommandActivity(event.sessionId, trackerForSession(event.sessionId).observeInput(event.data));
       targetTrackerForSession(event.sessionId).observeInput(event.data);
     });
@@ -533,7 +542,7 @@ export function useTerminalSessions(
       commandOutputTracker(activeSessionId)?.input(data);
       updateCommandActivity(activeSessionId, trackerForSession(activeSessionId).observeInput(data));
       targetTrackerForSession(activeSessionId).observeInput(data);
-      try { await writeSshSession({ data, sessionId: activeSessionId }); }
+      try { await writeSshSession({ data, sessionId: activeSessionId }); attentionInput(activeSessionId, data); }
       catch (error) { commandOutputTracker(activeSessionId)?.reset(); throw error; }
     },
     [activeSessionId, targetTrackerForSession, trackerForSession, updateCommandActivity],
@@ -552,18 +561,20 @@ export function useTerminalSessions(
     commandOutputTracker(sessionId)?.input(data);
     updateCommandActivity(sessionId, trackerForSession(sessionId).observeInput(data));
     targetTrackerForSession(sessionId).observeInput(data);
-    try { await writeSshSession({ data, sessionId }); }
+    try { await writeSshSession({ data, sessionId }); attentionInput(sessionId, data); }
     catch (error) { commandOutputTracker(sessionId)?.reset(); throw error; }
   }, [targetTrackerForSession, trackerForSession, updateCommandActivity]);
 
   const resizeSession = useCallback(async (sessionId: string, size: TerminalSize) => {
     terminalSizesRef.current.set(sessionId, size);
+    attentionResize(sessionId, size.cols, size.rows);
     await resizeSshSession({ sessionId, size });
   }, []);
 
   const forgetSession = useCallback((sessionId: string) => {
     outputStreamRef.current?.stop(sessionId);
     forgetCommandOutput(sessionId);
+    forgetAttentionDetector(sessionId);
     terminalSizesRef.current.delete(sessionId);
     buffersRef.current.delete(sessionId);
     listenersRef.current.delete(sessionId);

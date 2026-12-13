@@ -196,12 +196,8 @@ fn keyset_sql(
                 };
                 if nulls_first {
                     format!("({column} {operator} {param})")
-                } else if engine == KnownDatabaseEngine::Postgres {
-                    // PostgreSQL honours the explicit `NULLS LAST` ordering,
-                    // so a non-NULL cursor cannot be followed by NULLs.
-                    format!("({column} {operator} {param})")
                 } else {
-                    // SQLite/MySQL have no explicit NULLS LAST, so the NULL
+                    // With NULLS LAST, the NULL
                     // group follows every non-NULL value.
                     format!("({column} {operator} {param} OR {column} IS NULL)")
                 }
@@ -342,12 +338,12 @@ impl BrowsePlan {
         // A keyset cursor must be a unique, stable ordering. It also needs the
         // sort values in the projection to build the next cursor; otherwise a
         // bounded OFFSET page remains the honest fallback.
-        let keyset = request.after.is_some()
-            && unique.is_some()
+        let eligible = unique.is_some()
             && request
                 .sorts
                 .iter()
                 .all(|sort| request.columns.iter().any(|column| column == &sort.column));
+        let keyset = eligible && request.after.is_some();
         if keyset && let Some(cursor) = &request.after {
             let unique = unique.ok_or_else(|| invalid("键集分页缺少唯一索引。"))?;
             where_terms.push(keyset_sql(engine, request, cursor, unique, &mut params));
@@ -389,7 +385,7 @@ impl BrowsePlan {
         Ok(Self {
             sql,
             params,
-            mode: if keyset {
+            mode: if eligible {
                 DatabaseBrowseMode::Keyset
             } else {
                 DatabaseBrowseMode::Offset
@@ -614,6 +610,8 @@ mod tests {
         );
         assert!(!built.sql.contains("CAST(\"id\" AS"));
         assert_eq!(built.params, vec!["7"]);
+        // PostgreSQL NULLS LAST must include the NULL suffix after a non-NULL cursor.
+        assert!(built.sql.contains("OR \"id\" IS NULL"));
     }
 
     #[test]

@@ -129,11 +129,23 @@ impl Worker {
         let mut statement = self.connection.prepare(sql).map_err(|e| self.error(e))?;
         let columns: Vec<_> = statement
             .columns()
-            .map(|column| DatabaseColumn {
+            .zip(statement.columns_with_metadata())
+            .map(|(column, metadata)| DatabaseColumn {
                 name: column.name().to_owned(),
                 type_name: column.decl_type().unwrap_or("dynamic").to_owned(),
                 nullable: None,
-                origin: None,
+                origin: match (
+                    metadata.database_name(),
+                    metadata.table_name(),
+                    metadata.origin_name(),
+                ) {
+                    (Some(schema), Some(table), Some(column)) => Some(DatabaseColumnOrigin {
+                        schema: schema.into(),
+                        table: table.into(),
+                        column: column.into(),
+                    }),
+                    _ => None,
+                },
             })
             .collect();
         let column_count = statement.column_count();
@@ -143,7 +155,12 @@ impl Worker {
             statement
                 .execute(rusqlite::params_from_iter(values.iter()))
                 .map_err(|e| self.error(e))?;
-            let changed = self.connection.total_changes().saturating_sub(before);
+            // changes() counts the direct row; total_changes() also includes triggers.
+            let changed = if self.connection.total_changes() > before {
+                self.connection.changes()
+            } else {
+                0
+            };
             control(
                 &send,
                 DatabaseQueryEventBody::Affected {
@@ -252,11 +269,23 @@ impl Worker {
             }
             let columns: Vec<_> = statement
                 .columns()
-                .map(|column| DatabaseColumn {
+                .zip(statement.columns_with_metadata())
+                .map(|(column, metadata)| DatabaseColumn {
                     name: column.name().to_owned(),
                     type_name: column.decl_type().unwrap_or("dynamic").to_owned(),
                     nullable: None,
-                    origin: None,
+                    origin: match (
+                        metadata.database_name(),
+                        metadata.table_name(),
+                        metadata.origin_name(),
+                    ) {
+                        (Some(schema), Some(table), Some(column)) => Some(DatabaseColumnOrigin {
+                            schema: schema.into(),
+                            table: table.into(),
+                            column: column.into(),
+                        }),
+                        _ => None,
+                    },
                 })
                 .collect();
             let before_changes = self.connection.total_changes();

@@ -40,7 +40,7 @@ impl CatalogPlan {
         query.validate()?;
         use DatabaseCatalogSection::*;
         if engine == KnownDatabaseEngine::Sqlite
-            && !matches!(query.section, Databases | Schemas)
+            && !matches!(query.section, Databases | Schemas | Collations)
             && query.schema.as_deref() != Some("main")
         {
             return Err(AppError::new(
@@ -48,7 +48,7 @@ impl CatalogPlan {
                 "SQLite 结构查询仅针对配置文件的 main 数据库。",
             ));
         }
-        let directory = matches!(query.section, Databases | Schemas | Objects);
+        let directory = matches!(query.section, Databases | Schemas | Collations | Objects);
         let s = literal(engine, query.schema.as_deref().unwrap_or(""));
         let t = literal(engine, query.object.as_deref().unwrap_or(""));
         let n = usize::from(query.limit) + 1;
@@ -60,6 +60,7 @@ impl CatalogPlan {
         let base=match engine {
    KnownDatabaseEngine::Sqlite=>match query.section {
     Databases|Schemas=>Some("SELECT 'main' AS name".into()),
+    Collations=>None,
     Objects=>{if query.schema.as_deref()!=Some("main"){return Err(AppError::new("database_catalog_scope","SQLite 结构查询仅针对配置文件的 main 数据库。"));}Some("SELECT name,type AS kind FROM main.sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*'".into())},
     Columns=>Some(format!("SELECT name,CAST(cid AS TEXT) AS ordinal,type,CAST(\"notnull\" AS TEXT) AS not_null,dflt_value AS default_value,CAST(pk AS TEXT) AS primary_position,CAST(hidden AS TEXT) AS hidden FROM pragma_table_xinfo({t},{s}) ORDER BY cid LIMIT {n}")),
     Indexes=>Some(format!("SELECT l.name AS index_name,CAST(l.\"unique\" AS TEXT) AS is_unique,l.origin,CAST(l.partial AS TEXT) AS partial,CAST(x.seqno AS TEXT) AS position,x.name AS column_name,CAST(x.desc AS TEXT) AS descending,x.coll AS collation,CAST(x.key AS TEXT) AS is_key FROM pragma_index_list({t},{s}) AS l JOIN pragma_index_xinfo(l.name,{s}) AS x ORDER BY l.name,x.seqno LIMIT {n}")),
@@ -67,6 +68,7 @@ impl CatalogPlan {
     Ddl=>{if query.schema.as_deref()!=Some("main"){return Err(AppError::new("database_catalog_scope","SQLite 结构查询仅针对 main 数据库。"));}Some(format!("SELECT name,type AS kind,sql AS definition FROM main.sqlite_schema WHERE name={t} AND type IN ('table','view') LIMIT 1"))},
    },
    KnownDatabaseEngine::Postgres=>match query.section {
+    Collations=>None,
     Databases=>Some("SELECT datname::text AS name FROM pg_catalog.pg_database WHERE datallowconn AND pg_catalog.has_database_privilege(oid,'CONNECT')".into()),
     Schemas=>Some("SELECT nspname::text AS name FROM pg_catalog.pg_namespace WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast%' AND pg_catalog.has_schema_privilege(oid,'USAGE')".into()),
     Objects=>Some(format!("SELECT c.relname::text AS name,CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materializedView' WHEN 'f' THEN 'foreignTable' ELSE 'table' END AS kind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace ns ON ns.oid=c.relnamespace WHERE ns.nspname={s} AND c.relkind IN ('r','p','v','m','f') AND pg_catalog.has_table_privilege(c.oid,'SELECT')")),
@@ -78,6 +80,7 @@ impl CatalogPlan {
    },
    KnownDatabaseEngine::Mysql|KnownDatabaseEngine::Mariadb=>match query.section {
     Databases|Schemas=>Some("SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA".into()),
+    Collations=>Some("SELECT DISTINCT COLLATION_NAME AS name FROM information_schema.COLLATIONS".into()),
     Objects=>Some(format!("SELECT TABLE_NAME AS name,CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY {s}")),
     Columns=>Some(format!("SELECT COLUMN_NAME AS name,CAST(ORDINAL_POSITION AS CHAR) AS ordinal,COLUMN_TYPE AS type,IS_NULLABLE AS nullable,COLUMN_DEFAULT AS default_value,COLUMN_KEY AS column_key,EXTRA AS extra,GENERATION_EXPRESSION AS `generated` FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY {s} AND BINARY TABLE_NAME=BINARY {t} ORDER BY ORDINAL_POSITION LIMIT {n}")),
     Indexes=>Some(format!("SELECT INDEX_NAME AS index_name,CAST(NON_UNIQUE AS CHAR) AS non_unique,CAST(SEQ_IN_INDEX AS CHAR) AS position,COLUMN_NAME AS column_name,COLLATION AS direction,CAST(SUB_PART AS CHAR) AS prefix_length,INDEX_TYPE AS kind,{index_extra} FROM information_schema.STATISTICS WHERE BINARY TABLE_SCHEMA=BINARY {s} AND BINARY TABLE_NAME=BINARY {t} ORDER BY INDEX_NAME,SEQ_IN_INDEX LIMIT {n}")),

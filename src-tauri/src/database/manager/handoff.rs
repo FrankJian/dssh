@@ -13,6 +13,8 @@ pub(super) struct PendingHandoff {
     expires: Instant,
     claimed: bool,
     committed: bool,
+    snapshot: Option<String>,
+    snapshot_read: bool,
 }
 
 const HANDOFF_TTL: Duration = Duration::from_secs(60);
@@ -43,6 +45,7 @@ impl DatabaseManager {
                 | DatabaseSessionStatus::Invalidated
                 | DatabaseSessionStatus::Closed
         ) || entry.active.is_some()
+            || entry.browse.is_some()
         {
             return Err(AppError::new(
                 "database_handoff_busy",
@@ -81,6 +84,8 @@ impl DatabaseManager {
             expires: Instant::now() + HANDOFF_TTL,
             claimed: false,
             committed: false,
+            snapshot: None,
+            snapshot_read: false,
         };
         drop(sessions);
         self.handoffs
@@ -94,6 +99,65 @@ impl DatabaseManager {
             session: info,
             expires_in_seconds: HANDOFF_TTL.as_secs() as u32,
         })
+    }
+
+    /// Opaque, versioned frontend state. Memory only: never part of workspace
+    /// descriptors, logs, credentials or production authorization.
+    pub fn prepare_session_handoff_snapshot(
+        &self,
+        owner: &str,
+        target: &DatabaseQueryTarget,
+        target_window: &str,
+        snapshot: String,
+    ) -> AppResult<DatabaseSessionHandoff> {
+        if snapshot.len() > 6 * 1024 * 1024 || snapshot.is_empty() {
+            return Err(AppError::new(
+                "database_handoff_snapshot",
+                "移窗快照超过容量上限，原标签保留。",
+            ));
+        }
+        let prepared = self.prepare_session_handoff(owner, target, target_window)?;
+        let mut handoffs = self.handoffs.lock().map_err(|_| manager_error())?;
+        // Expired payloads no longer need to consume the global snapshot budget.
+        for pending in handoffs
+            .values_mut()
+            .filter(|p| p.expires <= Instant::now())
+        {
+            pending.snapshot = None;
+        }
+        let used: usize = handoffs
+            .values()
+            .filter_map(|p| p.snapshot.as_ref())
+            .map(String::len)
+            .sum();
+        if used + snapshot.len() > 16 * 1024 * 1024 {
+            drop(handoffs);
+            self.abort_session_handoff(owner, &prepared.id)?;
+            return Err(AppError::new(
+                "database_handoff_snapshot",
+                "移窗快照缓存已满，请稍后重试，原标签保留。",
+            ));
+        }
+        handoffs
+            .get_mut(&prepared.id)
+            .ok_or_else(handoff_changed)?
+            .snapshot = Some(snapshot);
+        Ok(prepared)
+    }
+
+    pub fn session_handoff_snapshot(&self, owner: &str, handoff: &str) -> AppResult<String> {
+        let mut handoffs = self.handoffs.lock().map_err(|_| manager_error())?;
+        let pending = handoffs.get_mut(handoff).ok_or_else(handoff_changed)?;
+        if pending.target != owner
+            || !pending.claimed
+            || pending.committed
+            || pending.expires <= Instant::now()
+        {
+            return Err(handoff_changed());
+        }
+        let snapshot = pending.snapshot.clone().ok_or_else(handoff_changed)?;
+        pending.snapshot_read = true;
+        Ok(snapshot)
     }
 
     /// Drop pending tokens when either window is destroyed; a later target
@@ -197,7 +261,12 @@ impl DatabaseManager {
     pub fn commit_session_handoff(&self, owner: &str, handoff: &str) -> AppResult<DatabaseSession> {
         let mut handoffs = self.handoffs.lock().map_err(|_| manager_error())?;
         let pending = handoffs.get_mut(handoff).ok_or_else(handoff_changed)?;
-        if pending.target != owner || pending.expires <= Instant::now() || !pending.claimed {
+        if pending.target != owner
+            || pending.expires <= Instant::now()
+            || !pending.claimed
+            || pending.committed
+            || (pending.snapshot.is_some() && !pending.snapshot_read)
+        {
             return Err(handoff_changed());
         }
         let mut sessions = self.sessions.lock().map_err(|_| manager_error())?;
@@ -208,13 +277,23 @@ impl DatabaseManager {
                     && entry.info.generation == pending.old_generation
             })
             .ok_or_else(handoff_changed)?;
-        if entry.active.is_some() {
+        if entry.active.is_some()
+            || entry.browse.is_some()
+            || current_info(entry).transaction_state != DatabaseTransactionState::Idle
+            || entry.info.profile_revision != pending.profile_revision
+            || entry.handoff.as_deref() != Some(&pending.id)
+        {
             return Err(handoff_changed());
         }
-        self.record_revocation(entry);
+
         entry.info.owner_window = owner.into();
         entry.info.generation = format!("{:032x}", rand::random::<u128>());
+        if let Some(gate) = &mut entry.gate {
+            gate.rebind_owner(owner, &entry.info.generation);
+        }
+        entry.catalog_owner = CatalogOwner::default();
         let info = current_info(entry);
+        pending.snapshot = None;
         pending.committed = true;
         entry.handoff = None;
         Ok(info)

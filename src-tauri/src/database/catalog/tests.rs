@@ -14,6 +14,34 @@ fn query(section: DatabaseCatalogSection) -> DatabaseCatalogQuery {
     }
 }
 #[test]
+fn collations_use_server_scope_and_bounded_name_order() {
+    let mut q = query(DatabaseCatalogSection::Collations);
+    q.object = None;
+    assert!(q.validate().is_err());
+    q.schema = None;
+    q.after = Some("ascii_bin".into());
+    q.search = "ascii".into();
+    for engine in [KnownDatabaseEngine::Mysql, KnownDatabaseEngine::Mariadb] {
+        let plan = CatalogPlan::build(engine, &q).unwrap();
+        assert!(plan.directory);
+        assert!(plan.exists.is_none());
+        let sql = plan.sql.unwrap();
+        assert!(
+            sql.contains(
+                "SELECT DISTINCT COLLATION_NAME AS name FROM information_schema.COLLATIONS"
+            )
+        );
+        assert!(sql.contains("WHERE BINARY name>CONVERT(X'61736369695f62696e' USING utf8mb4)"));
+        assert!(sql.ends_with("ORDER BY BINARY name LIMIT 101"));
+    }
+    for engine in [KnownDatabaseEngine::Sqlite, KnownDatabaseEngine::Postgres] {
+        let plan = CatalogPlan::build(engine, &q).unwrap();
+        assert!(plan.sql.is_none());
+        assert!(plan.exists.is_none());
+    }
+}
+
+#[test]
 fn sqlite_large_catalog_pages_and_structure_do_not_scan_user_rows() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE parent(a INT,b INT,PRIMARY KEY(a,b)) WITHOUT ROWID;CREATE TABLE child(id INTEGER PRIMARY KEY,a INT,b INT,computed INT GENERATED ALWAYS AS (a+b) STORED,FOREIGN KEY(a,b) REFERENCES parent(a,b));CREATE INDEX child_ab ON child(a DESC,b) WHERE a IS NOT NULL;CREATE VIEW visible_view AS SELECT id,a FROM child;CREATE TABLE sentinel(value TEXT);").unwrap();
@@ -103,7 +131,7 @@ async fn sqlite_native_read_connection_preserves_composite_keys_and_marks_ddl_pr
         DatabaseConfig {
             name: "synthetic".into(),
             engine: DatabaseEngine("sqlite".into()),
-            environment: DatabaseEnvironment::Production,
+            read_only: true,
             target: DatabaseTarget::File {
                 path: path.to_string_lossy().into_owned(),
             },

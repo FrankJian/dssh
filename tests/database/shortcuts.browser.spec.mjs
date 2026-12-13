@@ -59,13 +59,12 @@ test("cancel shortcut uses the live query and explanation keeps the same protect
  await page.keyboard.press("ControlOrMeta+Escape");
  await expect.poll(()=>page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==="database_cancel_query").length)).toBe(1);
  await expect(page.getByRole("status")).toContainText("已取消");
- // Explain goes through the normal approval/execute path.
+ // Explain uses the same normal execution path.
  await editor.click({position:{x:120,y:12}});
  await page.keyboard.press("ControlOrMeta+A");
  await page.keyboard.insertText("SELECT 7;");
  const before=await executeCount(page);
  await page.keyboard.press("ControlOrMeta+Alt+P");
- await expect.poll(()=>page.evaluate(()=>window.databaseFixture.calls.some(call=>call.command==="database_prepare_approval"&&String(call.args.request.sql).startsWith("EXPLAIN")))).toBe(true);
  // The plan submission is asynchronous: with no approval required it will
  // execute EXPLAIN through the normal path, so wait for the count to settle
  // instead of sampling before the pending invoke resolves.

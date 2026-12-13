@@ -1,3 +1,4 @@
+import {editorAction} from './editorActions.mjs';
 import {test,expect} from "@playwright/test";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
@@ -9,7 +10,7 @@ async function openObjects(page){
  await dialog.getByLabel('本次密码').fill('synthetic-only');
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
- await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const objects=page.getByRole('dialog',{name:'数据库对象'});
  await expect(objects).toBeVisible();
  await objects.getByRole('button',{name:/orders/}).first().click();
@@ -54,7 +55,7 @@ test('relation graph reports no inferred edges when foreign-key metadata is empt
  await dialog.getByLabel('本次密码').fill('synthetic-only');
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
- await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const objects=page.getByRole('dialog',{name:'数据库对象'});
  await objects.getByRole('button',{name:/orders/}).first().click();
  await expect(objects.getByRole('table',{name:'外键'})).toHaveCount(0);
@@ -84,7 +85,7 @@ test('closing while background layout is pending never publishes stale geometry'
  await connectDialog.getByLabel('本次密码').fill('synthetic-only');
  await connectDialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
- await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const objects=page.getByRole('dialog',{name:'数据库对象'});
  await objects.getByRole('button',{name:/orders/}).first().click();
  await expect(objects.getByRole('table',{name:'外键'})).toContainText('orders_parent');
@@ -107,7 +108,7 @@ test('relation graph caps a large schema and stays interactive in both themes',a
   await dialog.getByLabel('本次密码').fill('synthetic-only');
   await dialog.getByRole('button',{name:'连接',exact:true}).click();
   await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
-  await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+  await editorAction(page,'对象浏览器');
   const objects=page.getByRole('dialog',{name:'数据库对象'});
   await objects.getByRole('button',{name:'large_000'}).click();
   await expect(objects.getByRole('table',{name:'外键'})).toContainText('large_000_a');
@@ -147,7 +148,7 @@ test('command-palette object selection opens the in-tab structure view',async({p
  await dialog.getByLabel('本次密码').fill('synthetic-only');
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
- await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const objects=page.getByRole('dialog',{name:'数据库对象'});
  await objects.getByRole('button',{name:/orders/}).first().click();
  await expect(objects.getByRole('table',{name:'外键'})).toContainText('orders_parent');
@@ -155,12 +156,13 @@ test('command-palette object selection opens the in-tab structure view',async({p
  // The palette/object action calls the pane's openObject path; exercise it
  // from the unified workspace fixture rather than relying on modal closing.
  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('dssh:database-open',{detail:{kind:'object',schema:'public',table:'orders'}})));
- const view=page.getByRole('region',{name:'public.orders 结构'});
+ const view=page.getByRole('region',{name:'public.orders 表标签'});
+ await view.getByRole('button',{name:'表结构',exact:true}).click();
  await expect(view).toBeVisible();
  await expect(view.getByRole('table',{name:'列结构'})).toContainText('id');
  await expect(view.getByRole('button',{name:'插入 SELECT',exact:true})).toBeEnabled();
  await view.getByRole('button',{name:'插入 SELECT',exact:true}).click();
- await expect(page.getByRole('button',{name:'表数据/结构',exact:true})).toHaveAttribute('aria-pressed','false');
+ await expect(page.getByRole('tablist',{name:'数据库操作标签'}).getByRole('tab',{name:/Console/})).toHaveAttribute('aria-selected','true');
 });
 
 test('a result row opens the referenced table with every bound key value',async({page})=>{
@@ -176,11 +178,14 @@ test('a result row opens the referenced table with every bound key value',async(
  await expect(grid).toBeVisible();
  await grid.focus();
  await page.keyboard.press('Space').catch(()=>{});
- await grid.locator('[role="gridcell"]').first().click();
- const action=page.getByRole('button',{name:'打开关联行',exact:true});
+ await grid.getByRole('gridcell',{name:'9007199254740993',exact:true}).click();
+ await page.getByRole('button',{name:'结果表格选项',exact:true}).click();
+ const action=page.getByRole('menuitem',{name:'打开关联行',exact:true});
  await expect(action).toBeEnabled();
  await action.click();
- const view=page.getByRole('region',{name:'public.parent 结构'});
+ const view=page.getByRole('region',{name:'public.parent 表标签'});
+ const filterButton=view.getByRole('button',{name:/过滤与排序/});
+ await filterButton.click();
  await expect(view).toBeVisible();
  const filter=view.getByLabel('过滤值 1');
  await expect(filter).toHaveValue('9007199254740993');
@@ -201,7 +206,8 @@ test('structure detail drawer opens on demand, restores per window and returns f
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('dssh:database-open',{detail:{kind:'object',schema:'public',table:'orders'}})));
- const view=page.getByRole('region',{name:'public.orders 结构'});
+ const view=page.getByRole('region',{name:'public.orders 表标签'});
+ await view.getByRole('button',{name:'表结构',exact:true}).click();
  await expect(view).toBeVisible();
  await expect(view.getByRole('complementary',{name:'对象详情'})).toHaveCount(0);
  const trigger=view.getByRole('button',{name:'详情',exact:true});
@@ -223,7 +229,7 @@ test('opening a linked row in another schema selects that table after the direct
  await dialog.getByLabel('本次密码').fill('synthetic-only');
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
- await page.getByRole('button',{name:'对象浏览器',exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const objects=page.getByRole('dialog',{name:'数据库对象'});
  await objects.getByRole('button',{name:/orders/}).first().click();
  await expect(objects.getByRole('table',{name:'外键'})).toContainText('orders_customer');

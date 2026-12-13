@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum DatabaseCatalogSection {
     Databases,
     Schemas,
+    Collations,
     Objects,
     Columns,
     Indexes,
@@ -29,7 +30,7 @@ impl DatabaseCatalogQuery {
         let name = |s: &str| {
             !s.is_empty() && s.len() <= 1024 && !s.chars().any(|c| c == '\0' || c.is_control())
         };
-        let directory = matches!(self.section, Databases | Schemas | Objects);
+        let directory = matches!(self.section, Databases | Schemas | Collations | Objects);
         if self.limit == 0
             || self.limit > 200
             || self.search.len() > 256
@@ -37,7 +38,7 @@ impl DatabaseCatalogQuery {
             || self.schema.as_deref().is_some_and(|s| !name(s))
             || self.object.as_deref().is_some_and(|s| !name(s))
             || self.after.as_deref().is_some_and(|s| !name(s))
-            || (matches!(self.section, Databases | Schemas)
+            || (matches!(self.section, Databases | Schemas | Collations)
                 && (self.schema.is_some() || self.object.is_some()))
             || (self.section == Objects && (self.schema.is_none() || self.object.is_some()))
             || (!directory

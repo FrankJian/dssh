@@ -9,7 +9,7 @@ const query = {
 export const databaseContractFixture = {
   profile: {
     id: "profile-synthetic-1", revision: "9007199254740993",
-    config: { name: "Synthetic", engine: "postgres", environment: "production", target: {
+    config: { name: "Synthetic", engine: "postgres", target: {
       kind: "network", host: "database.example.test", port: 5432, username: "synthetic",
       database: "fixture", schema: "public", tls: { mode: "verifyFull", caFile: null }, sshProfileId: "ssh-synthetic-1",
     } },
@@ -21,7 +21,7 @@ export const databaseContractFixture = {
   } satisfies DatabaseCapabilities,
   session: {
     id: query.sessionId, profileId: "profile-synthetic-1", profileRevision: "9007199254740993",
-    generation: query.sessionGeneration, ownerWindow: "main", status: "ready", transactionState: "idle", productionLocked: true,
+    generation: query.sessionGeneration, ownerWindow: "main", status: "ready", transactionState: "idle",
   } satisfies DatabaseSession,
   events: [
     { query, body: { kind: "queued" } },

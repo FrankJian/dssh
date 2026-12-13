@@ -9,6 +9,7 @@ import {DatabaseBrowsePanel} from './DatabaseBrowsePanel';
 import {DatabaseRelationGraph} from './DatabaseRelationGraph';
 import type {RelationEdge} from './relationGraph';
 import type {BrowseFilterDraft} from './catalogView';
+import {tableSelectSql} from './sqlObject';
 
 const statusLabels={
  complete:'完整',truncated:'已截断',permissionRequired:'权限不足',unsupported:'不支持',unavailable:'对象不可见',
@@ -94,9 +95,7 @@ export function DatabaseObjectBrowser({session,engine,onInsert,onClose,initial}:
 
  function insertSelect(){
   if(!structure||!selected)return;
-  const quote=(name:string)=>`"${name.replace(/"/g,'""')}"`;
-  const table=schema?`${quote(schema)}.${quote(selected.name)}`:quote(selected.name);
-  onInsert(`SELECT ${structure.columns.map(column=>quote(column.name)).join(', ')} FROM ${table};`);
+  onInsert(tableSelectSql(engine,schema,selected.name,structure));
  }
 
  function openRelated(edge:RelationEdge,values?:ReadonlyArray<string>){

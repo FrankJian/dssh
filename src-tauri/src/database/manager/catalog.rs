@@ -68,7 +68,7 @@ impl DatabaseManager {
             }
             let _active = tokio::select! {biased;_=lifetime.cancelled()=>return Err(changed()),result=self.catalog_cache.active()=>result?};
             // Metadata always uses a separate physical read-only connection to the configured scope.
-            config.environment = DatabaseEnvironment::Production;
+            config.read_only = true;
             let ssh = self.ssh_for(&config).await?;
             let connection = tokio::select! {
              biased;
@@ -120,7 +120,7 @@ fn catalog_changed() -> AppError {
 mod tests {
     use super::*;
     use crate::database::manager::{
-        production_tests::{execute, target},
+        execution_tests::{execute, target},
         sqlite_tests::{open, setup},
     };
     fn request(session: &DatabaseSession) -> DatabaseCatalogRequest {
@@ -139,7 +139,7 @@ mod tests {
     }
     #[tokio::test]
     async fn catalog_is_owner_scoped_cached_and_does_not_modify_the_user_transaction() {
-        let (_directory, _repository, profile, manager) = setup(false);
+        let (_directory, _repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
         execute(&manager,&session,"CREATE TEMP TABLE private_temp(value TEXT);BEGIN;UPDATE sample SET value='uncommitted' WHERE id=1",None).await.unwrap();
         let initial = manager
@@ -216,12 +216,14 @@ mod tests {
     }
     #[tokio::test]
     async fn oversized_temporary_credentials_are_rejected_before_creating_any_runtime_resource() {
-        let (_directory, _repository, profile, manager) = setup(false);
+        let (_directory, _repository, profile, manager) = setup();
         let password = || Zeroizing::new("中".repeat(22 * 1024));
         let error = manager
             .open(
                 "window-a",
                 OpenDatabaseSessionRequest {
+                    database: None,
+                    source_session: None,
                     profile_id: profile.id.clone(),
                     expected_revision: profile.revision.clone(),
                     password: Some(password()),
@@ -252,7 +254,7 @@ mod tests {
     }
     #[tokio::test]
     async fn cached_metadata_is_rejected_after_configuration_revision_changes() {
-        let (_directory, repository, profile, manager) = setup(false);
+        let (_directory, repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
         manager
             .catalog("window-a", request(&session))
@@ -273,7 +275,7 @@ mod tests {
     }
     #[tokio::test]
     async fn metadata_request_queued_behind_singleflight_is_cancelled_when_its_owner_disappears() {
-        let (_directory, _repository, profile, manager) = setup(false);
+        let (_directory, _repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
         let held = manager
             .catalog_cache
@@ -305,7 +307,7 @@ mod tests {
 #[cfg(test)]
 mod network_tests {
     use super::*;
-    use crate::database::manager::production_tests::{execute, target};
+    use crate::database::manager::execution_tests::{execute, target};
     async fn fixture_sql(manager: &DatabaseManager, session: &DatabaseSession, sql: &str) {
         let events = execute(manager, session, sql, None).await.unwrap();
         assert!(
@@ -351,7 +353,7 @@ mod network_tests {
             let config = DatabaseConfig {
                 name: format!("Synthetic {engine} catalog"),
                 engine: DatabaseEngine(engine.into()),
-                environment: DatabaseEnvironment::Development,
+                read_only: false,
                 target: DatabaseTarget::Network {
                     host: "127.0.0.1".into(),
                     port,
@@ -373,6 +375,8 @@ mod network_tests {
                 .open(
                     "catalog-test",
                     OpenDatabaseSessionRequest {
+                        database: None,
+                        source_session: None,
                         profile_id: profile.id,
                         expected_revision: profile.revision,
                         password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -424,6 +428,27 @@ mod network_tests {
                 },
                 refresh: false,
             };
+            let mut collations = query(DatabaseCatalogSection::Collations);
+            collations.query.schema = None;
+            collations.query.object = None;
+            collations.query.limit = 10;
+            let page = manager
+                .catalog("catalog-test", collations.clone())
+                .await
+                .unwrap_or_else(|error| panic!("{engine} collations: {error:?}"));
+            if engine == "postgres" {
+                assert_eq!(page.status, DatabaseCatalogStatus::Unsupported);
+            } else {
+                assert_eq!(page.columns, ["name"]);
+                assert_eq!(page.status, DatabaseCatalogStatus::Truncated);
+                assert_eq!(page.rows.len(), 10);
+                let last = page.rows.last().unwrap()[0].text.clone().unwrap();
+                assert_eq!(page.next.as_deref(), Some(last.as_str()));
+                collations.query.after = page.next;
+                let second = manager.catalog("catalog-test", collations).await.unwrap();
+                assert_eq!(second.rows.len(), 10);
+                assert!(second.rows[0][0].text.as_deref().unwrap() > last.as_str());
+            }
             for section in [
                 DatabaseCatalogSection::Columns,
                 DatabaseCatalogSection::Indexes,
@@ -506,7 +531,7 @@ mod network_tests {
                     .unwrap();
                 assert_eq!(page.status, DatabaseCatalogStatus::Unavailable, "{engine}");
                 let mut readonly = config.clone();
-                readonly.environment = DatabaseEnvironment::Production;
+                readonly.read_only = true;
                 let isolated = DatabaseConnection::connect(
                     readonly,
                     Some(Zeroizing::new("dssh_synthetic".into())),
@@ -540,6 +565,105 @@ mod network_tests {
                     .await
                     .is_err()
             );
+            let mut unscoped = config.clone();
+            if let DatabaseTarget::Network { database, .. } = &mut unscoped.target {
+                database.clear();
+            }
+            let root_profile = manager
+                .repository
+                .save_database_config(None, None, &unscoped, None)
+                .unwrap();
+            let root = manager
+                .open(
+                    "catalog-test",
+                    OpenDatabaseSessionRequest {
+                        database: None,
+                        source_session: None,
+                        profile_id: root_profile.id.clone(),
+                        expected_revision: root_profile.revision.clone(),
+                        password: Some(Zeroizing::new("dssh_synthetic".into())),
+                    },
+                )
+                .await
+                .unwrap();
+            let databases = manager
+                .catalog(
+                    "catalog-test",
+                    DatabaseCatalogRequest {
+                        target: target(&root),
+                        query: DatabaseCatalogQuery {
+                            section: DatabaseCatalogSection::Databases,
+                            schema: None,
+                            object: None,
+                            search: String::new(),
+                            after: None,
+                            limit: 200,
+                        },
+                        refresh: false,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                databases
+                    .rows
+                    .iter()
+                    .any(|row| row[0].text.as_deref() == Some("dssh_synthetic")),
+                "{engine}"
+            );
+            if engine == "postgres" {
+                for (owner, generation) in [
+                    ("wrong-owner", root.generation.clone()),
+                    ("catalog-test", "stale".into()),
+                ] {
+                    assert!(
+                        manager
+                            .open(
+                                owner,
+                                OpenDatabaseSessionRequest {
+                                    profile_id: root_profile.id.clone(),
+                                    expected_revision: root_profile.revision.clone(),
+                                    password: None,
+                                    database: Some("dssh_synthetic".into()),
+                                    source_session: Some(DatabaseQueryTarget {
+                                        session_id: root.id.clone(),
+                                        session_generation: generation
+                                    }),
+                                }
+                            )
+                            .await
+                            .is_err()
+                    );
+                }
+                let scoped = manager
+                    .open(
+                        "catalog-test",
+                        OpenDatabaseSessionRequest {
+                            profile_id: root_profile.id.clone(),
+                            expected_revision: root_profile.revision.clone(),
+                            password: None,
+                            database: Some("dssh_synthetic".into()),
+                            source_session: Some(target(&root)),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    manager
+                        .current_context("catalog-test", &target(&scoped))
+                        .await
+                        .unwrap()
+                        .database,
+                    "dssh_synthetic"
+                );
+                let stored = manager
+                    .repository
+                    .get_database_profile(&root_profile.id)
+                    .unwrap();
+                assert!(
+                    matches!(stored.config.target, DatabaseTarget::Network {database,..} if database.is_empty())
+                );
+            }
             manager.close_owner("catalog-test");
         }
     }

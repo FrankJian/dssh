@@ -109,13 +109,8 @@ impl SqliteConnection {
             .spawn(move || {
                 let _permit = permit;
                 let _closed = Closed(shared.clone());
-                let opened = Worker::open(
-                    path.into(),
-                    protected,
-                    shared,
-                    interrupt,
-                    config.environment == DatabaseEnvironment::Production,
-                );
+                let opened =
+                    Worker::open(path.into(), protected, shared, interrupt, config.read_only);
                 let mut worker = match opened {
                     Ok(worker) => worker,
                     Err(error) => {
@@ -233,7 +228,7 @@ impl SqliteConnection {
     pub async fn execution_context(&self) -> AppResult<DatabaseExecutionContext> {
         self.request(|worker| worker.context()).await
     }
-    pub async fn production_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
+    pub async fn access_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
         self.request(move |worker| worker.policy(writable)).await
     }
     pub async fn run(
@@ -319,11 +314,11 @@ impl Worker {
         protected: PathBuf,
         shared: Arc<Shared>,
         interrupt: Arc<Mutex<Option<InterruptHandle>>>,
-        production: bool,
+        read_only: bool,
     ) -> AppResult<Self> {
         let path = policy::allowed_path(&path, &protected)?;
-        shared.readonly.store(production, Ordering::Release);
-        let connection = policy::open_connection(&path, &protected, &shared, production)?;
+        shared.readonly.store(read_only, Ordering::Release);
+        let connection = policy::open_connection(&path, &protected, &shared, read_only)?;
         *interrupt.lock().map_err(|_| unavailable())? = Some(connection.get_interrupt_handle());
         Ok(Self {
             connection,

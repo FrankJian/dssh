@@ -136,7 +136,7 @@ impl MysqlConnection {
             .tcp_port(bridge.as_ref().map_or(*port, |b| b.port))
             .user(Some(username.clone()))
             .pass(password.as_ref().map(|p| p.to_string()))
-            .db_name(Some(database.clone()))
+            .db_name((!database.is_empty()).then(|| database.clone()))
             .prefer_socket(false)
             .stmt_cache_size(0)
             .max_allowed_packet(Some(PACKET_BYTES))
@@ -244,7 +244,7 @@ impl MysqlConnection {
             let own_nonce:Result<Option<String>,mysql_async::Error>=worker.connection.exec_first("SELECT ATTR_VALUE FROM performance_schema.session_connect_attrs WHERE PROCESSLIST_ID=? AND ATTR_NAME='_duo_session'",(worker.connection.id(),)).await;
             let cancel_available=match own_nonce {Ok(value)=>value.as_deref()==Some(token.as_str()),Err(error) if !error.is_fatal()=>false,Err(error)=>return Err(mysql_error(error))};
             worker.observe().await?;
-            if config.environment!=DatabaseEnvironment::Production {worker.policy(true).await?;}
+            if !config.read_only {worker.policy(true).await?;}
             let analyze_available=worker.mariadb||worker.connection.server_version()>=(8,0,18);
             Ok((actual,cancel_available,analyze_available))
         })
@@ -321,7 +321,7 @@ impl MysqlConnection {
         self.queue(Job::Context(s))?;
         r.await.map_err(|_| unavailable())?
     }
-    pub async fn production_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
+    pub async fn access_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
         let (s, r) = oneshot::channel();
         self.queue(Job::Policy(writable, s))?;
         r.await.map_err(|_| unavailable())?

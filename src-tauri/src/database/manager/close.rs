@@ -28,7 +28,7 @@ impl DatabaseManager {
         owner: &str,
         target: DatabaseQueryTarget,
     ) -> AppResult<DatabaseRollbackCloseResult> {
-        let (connection, profile, production) = {
+        let (connection, profile) = {
             let mut sessions = self.sessions.lock().map_err(|_| manager_error())?;
             let entry = sessions
                 .get_mut(&target.session_id)
@@ -53,12 +53,7 @@ impl DatabaseManager {
                 .ok_or_else(changed)?
                 .clone();
             entry.info.status = DatabaseSessionStatus::Running;
-            let production = entry.gate.as_mut().is_some_and(|gate| {
-                let production = gate.production();
-                gate.relock();
-                production
-            });
-            (connection, entry.info.profile_id.clone(), production)
+            (connection, entry.info.profile_id.clone())
         };
         let mut guard = ClosingGuard {
             sessions: self.sessions.clone(),
@@ -84,7 +79,7 @@ impl DatabaseManager {
         }
         guard.committed = true;
         drop(connection);
-        let audit_incomplete = if production {
+        let audit_incomplete = {
             let repo = self.repository.clone();
             background(move || {
                 repo.record_database_audit(
@@ -100,8 +95,6 @@ impl DatabaseManager {
             })
             .await
             .is_err()
-        } else {
-            false
         };
         if audit_incomplete {
             self.audit_warning

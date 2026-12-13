@@ -7,6 +7,7 @@ import {DatabaseBrowsePanel} from './DatabaseBrowsePanel';
 import {DatabaseRelationGraph} from './DatabaseRelationGraph';
 import type {RelationEdge} from './relationGraph.ts';
 import type {BrowseFilterDraft} from './catalogView.ts';
+import {tableSelectSql} from './sqlObject.ts';
 
 const statusLabels={complete:'完整',truncated:'已截断',permissionRequired:'权限不足',unsupported:'不支持',unavailable:'对象不可见'} as const;
 export const OBJECT_DETAIL_STORAGE_KEY='dssh.database.objectDetail.v1';
@@ -43,7 +44,7 @@ export function DatabaseObjectDetail({session,engine,schema,table,onInsert,initi
    .finally(()=>{if(mounted.current&&current)setLoading(false);});
   return()=>{current=false;};
  },[session.id,session.generation,schema,table]);
- function insertSelect(){if(!structure)return;const quote=(name:string)=>`"${name.replace(/"/g,'""')}"`;const scope=`${schema?`${quote(schema)}.`:''}${quote(table)}`;onInsert(`SELECT ${structure.columns.map(column=>quote(column.name)).join(', ')} FROM ${scope};`);}
+ function insertSelect(){if(structure)onInsert(tableSelectSql(engine,schema,table,structure));}
  function graphOpenRows(edge:RelationEdge){
   // Opening rows from an edge selects the referenced table's key columns. The
   // caller decides whether to reuse this tab or open a related tab; we never
@@ -61,7 +62,7 @@ export function DatabaseObjectDetail({session,engine,schema,table,onInsert,initi
    <div className="database-detail-main">
     {structure?<div className="database-object-structure"><div className="database-object-tablewrap"><table className="database-object-table" aria-label="列结构"><thead><tr><th>列</th><th>类型</th><th>非空</th><th>默认值</th><th>键</th></tr></thead><tbody>{structure.columns.map(column=><tr key={column.name}><td>{column.name}</td><td>{column.type}</td><td>{column.notNull?'是':'可空'}</td><td>{column.defaultValue??''}</td><td>{structure.primaryKey.includes(column.name)?'主键':column.generated?'生成':''}</td></tr>)}</tbody></table></div>
      <p className="database-muted">主键：{structure.primaryKey.join(', ')||'无'} · 索引 {structure.indexes.length} · 外键 {structure.foreignKeys.length} · {statusLabels[structure.status]}</p></div>:null}
-    {structure?.columns.length?<DatabaseBrowsePanel target={target} schema={schema} table={table} structure={structure} initialFilters={initialFilters} related={related} autoLoad={autoLoad}/>:null}
+    {structure?.columns.length?<DatabaseBrowsePanel key={JSON.stringify([session.id,session.generation,schema,table,initialFilters])} target={target} schema={schema} table={table} structure={structure} initialFilters={initialFilters} related={related} autoLoad={autoLoad}/>:null}
    </div>
    {detailOpen?<aside id="database-object-detail-drawer" className="database-detail-drawer" aria-label="对象详情">
     <div className="database-detail-drawer__heading"><strong>索引、外键与 DDL</strong><Button variant="ghost" onClick={()=>toggleDetail(false)}>关闭详情</Button></div>

@@ -12,7 +12,7 @@ test('resume refetch marks an invalidated connection without losing the SQL draf
  await page.evaluate(()=>{window.databaseFixture.invalidateSessions();window.dispatchEvent(new Event('focus'));});
  await expect(page.getByText(/连接已失效，事务、临时表和执行结果可能未知/)).toBeVisible();
  await expect(page.getByRole('button',{name:'运行选区 / 脚本',exact:true})).toBeDisabled();
- await expect(page.getByRole('button',{name:'运行当前语句',exact:true})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'运行当前语句',exact:true})).toHaveCount(0);
  expect(await page.evaluate(async()=>{const {loadMonaco}=await import('/src/sftp/monacoLoader.ts');const monaco=await loadMonaco();return monaco.editor.getModels().find(model=>model.uri.authority==='dssh-database')?.getValue();})).toBe('SELECT resume_safe_draft;');
  const executed=await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_execute_query').length);
  expect(executed).toBe(0);

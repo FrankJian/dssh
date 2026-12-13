@@ -4177,6 +4177,14 @@ fn ssh_session_failure(error: &AppError) -> SshSessionFailure {
 }
 
 fn publish_status(app_handle: &AppHandle, event: TerminalStatusEvent) {
+    if !matches!(
+        event.status,
+        SessionStatus::Connected | SessionStatus::Connecting
+    ) && let Some(attention) =
+        app_handle.try_state::<crate::terminal::attention::AgentAttention>()
+    {
+        attention.invalidate(&event.session_id);
+    }
     if app_handle
         .try_state::<crate::app::AppState>()
         .is_some_and(|state| state.sessions.update_status(&event))

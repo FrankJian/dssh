@@ -121,11 +121,11 @@ impl DatabaseConnection {
             Self::Mysql(connection) => connection.execution_context().await,
         }
     }
-    pub async fn production_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
+    pub async fn access_policy(&self, writable: bool) -> AppResult<DatabaseExecutionContext> {
         match self {
-            Self::Postgres(connection) => connection.production_policy(writable).await,
-            Self::Sqlite(connection) => connection.production_policy(writable).await,
-            Self::Mysql(connection) => connection.production_policy(writable).await,
+            Self::Postgres(connection) => connection.access_policy(writable).await,
+            Self::Sqlite(connection) => connection.access_policy(writable).await,
+            Self::Mysql(connection) => connection.access_policy(writable).await,
         }
     }
     pub fn metadata_usage(&self) -> AppResult<(u32, u32)> {

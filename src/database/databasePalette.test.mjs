@@ -32,13 +32,12 @@ function source() {
   return {
     profiles: [first, second],
     sessions: [firstSession, secondSession],
-    spaces: [],
     selectedSessionId: secondSession.id,
     objects: [
       {session: firstSession, schema: 'public', objects: [{name: 'orders', kind: 'table'}]},
       {session: secondSession, schema: 'sales', objects: [{name: 'orders', kind: 'table'}]},
     ],
-    saved: [{id: 'saved-a', spaceId: '', profileId: first.id, name: 'Alpha saved'}],
+    saved: [{id: 'saved-a', profileId: first.id, name: 'Alpha saved'}],
     history: [{id: '7', profileId: second.id, createdAt: '2026-12-09T00:00:00Z', outcome: 'done', hasSql: true}],
     engineInfos: databaseCapabilitiesFixture.slice(0, 2),
   };

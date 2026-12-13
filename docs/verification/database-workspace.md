@@ -1,5 +1,179 @@
 # 数据库工作区验证记录
 
+## 命名配色与中文方案（2026-12-12）
+
+设置中的整体配色新增 DataGrip 蓝灰、纯白与纯黑。DataGrip 使用蓝灰表面和蓝色选中态，深浅模式分别有完整 token；纯白/纯黑快捷选择对应外观并保留后续手动切换。原自定义 RGB 保留，切回自定义可恢复。数据库图标按绿、蓝、紫、暖色表达操作、对象、关系和键，禁用操作保持中性。内置终端方案从 35 增至 38，新增 DataGrip 浅色/深色、纯黑，原纯白保留 ID；内置名称均加入中文并保留英文，自定义方案原样保存。
+
+类型检查、生产构建、10 项外观单测、17 项终端方案单测、8 项侧边栏单测/服务端渲染检查和 115 项数据库单测通过。命名方案校验正文在各表面、选中态的 4.5:1 对比，以及主要图标 3:1 对比。8 项新增配色浏览器专项、2 项既有设置布局回归与 8 项数据库相关回归通过，覆盖恢复、跨窗口同步、保存/删除存储键失败后的原 RGB 保留、旧配置、终端独立性、490px 窄屏和 Console 模型/查询次数保持。
+
+已查看 DataGrip 浅色、纯黑和中文终端设置截图，覆盖默认与命名方案的深浅外观。测试使用 Chromium 合成 IPC 与同源页面同步，未新增 macOS/Windows 原生窗口实机验收。构建仍存在既有的大包与无效动态导入提示。
+
+## Console 输入区背景（2026-12-12）
+
+输入区参照 DataGrip 浅色截图改为白底、淡蓝当前行与同色行号栏；深色模式使用中性深灰。背景使用独立语义 token 和数据库容器内的 Monaco CSS 覆盖，语法、补全及查找仍复用现有主题。
+
+类型检查、生产构建及 8 项编辑器/配色相关浏览器回归通过，覆盖格式化、草稿与模型隔离、默认深浅及窄窗口自定义配色。已查看默认浅色和深色实际截图，确认正文及行号栏背景统一、当前行贯穿。验证使用 Chromium 合成 IPC，未新增原生 WebView 实机验收。
+
+## 单元格内编辑（2026-12-12）
+
+移除值编辑弹窗，双击与 F2 直接在单元格输入。Enter/失焦暂存，Esc 取消，Tab/Shift+Tab 暂存并移动；NULL、空字符串与默认值通过右键菜单区分。编辑行列保持挂载，输入期间滚动不丢失焦点，预览前暂存当前输入，生产审批与参数化写入保持原链路。
+
+类型检查、生产构建、115 项数据库单测通过。15 项结果网格、输出与编辑回归通过，随后最终 14 项编辑专项通过，覆盖 Enter/Esc/Tab/失焦、快捷键隔离、NULL 与文字 NULL、空字符串和默认值、工具栏预览、深浅与自定义配色，以及 500 行虚拟滚动时保留输入框且 DOM 行数小于 40。已查看浅色原位编辑截图。验证使用 Chromium 合成 IPC，未新增原生 WebView 实机验收。
+
+## Console 结果编辑与提示扩充（2026-12-12）
+
+已直接查看 DataGrip 的结果工具栏。输出改为日志与各结果集标签，工具栏提供刷新、增删、还原、预览、提交、查找、复制和导出。网格补齐表头背景、行号、单元格边界与待提交状态。右键及 Shift+F10 提供编辑和常用选区操作，保留双向虚拟滚动。资源管理器移除连接计数和空间选择条，窄窗口空间入口移到连接管理页。
+
+补全按引擎扩充语句、函数和模板，支持词中匹配，普通关键字优先，接受后保留空格。编辑仅对简单单表投影、真实来源和完整主键开放，每批最多 100 行、200 列、1 MiB。后端重新验证元数据，参数化绑定值，审批通过摘要绑定完整修改载荷。事务核对单行影响数，冲突回滚整批。MySQL/MariaDB 验证 InnoDB 并释放内部元数据额度，SQLite 单行计数排除触发器附加写入。PostgreSQL 通过真实 OID/属性和有界系统目录解析来源，SQLite 使用原生 column_metadata。
+
+验证通过：
+
+- 类型检查、生产构建、115 项数据库单测、Rust 格式与严格 Clippy。构建仍有已有的大包和无效动态导入提示。
+- Rust 全量 476 项通过、30 项忽略。SQLite 真实文件覆盖来源、精确值、NULL、增删改、触发器、冲突回滚、窗口归属、已有事务和生产审批载荷变更。
+- 一次性回环 PostgreSQL 17、MySQL 8.4、MariaDB 11.4 实际驱动验证通过，覆盖列来源、大整数主键、Unicode/引号、NULL、增删改及整批回滚。容器已清理。
+- 已执行 140 项全量浏览器回归，发现的 4 项旧控件断言与窄窗口入口问题修复后，相关专项复跑通过。19 项相关回归、8 项网格编辑专项，以及最后 11 项输出和编辑联测均通过。新增场景使当前用例总数为 143，最终版本未再次整批运行全部 143 项。
+- 已查看宽屏深浅色和 720px 自定义配色截图，检查键盘菜单、编辑弹窗、待提交保留、生产确认、未知结果禁止重放，以及提交成功但状态查询失败时清除可重放改动。
+
+界面验证使用 Chromium 合成 IPC。DataGrip 仅用于观察，没有提交其中已有的待处理内容。原生 Tauri WebView、Windows 实机和真实业务库仍待验收。
+
+## 资源管理器侧边栏显隐
+
+数据库工作区接入现有侧边栏展开状态。点击当前数据库导航图标或侧边栏详情按钮切换资源管理器，隐藏时右侧填满可用宽度。隐藏内容保持原始测量宽高，并使用 visibility、aria-hidden 和 inert 隔离显示与交互，保留资源树、会话、SQL 模型和结果。分隔条只在显示时提供，保存的宽度不因隐藏变为零。
+
+类型检查、生产构建、8 项侧边栏单测、110 项数据库单测和 9 项相关浏览器回归通过。显隐专项覆盖鼠标、Enter 键、两个入口同步、偏好恢复、SQL 模型身份、已加载结果、目录请求次数及展开状态，确认不重放 SQL。已查看宽屏深色与 720px 浅色页面。验证使用 Chromium 合成 IPC，原生 WebView 尚未实机复核。
+
+## 数据库字段可留空
+
+网络数据库配置接受并保存空数据库字段。MySQL/MariaDB 不指定默认库握手，PostgreSQL 使用 postgres 入口库。资源树默认显示所有已读取的可见数据库，并在目录超过 200 项时保留续页入口；PostgreSQL 数据库下展示当前连接的 schema，打开其他数据库复用已有会话或建立独立会话，来源临时凭据在后端校验窗口、配置、修订和 generation 后复用。
+
+使用一次性 MySQL 8.4、MariaDB 11.4 和 PostgreSQL 17 实例实测留空连接与目录读取。PostgreSQL 实测临时密码来源的跨库打开、错误窗口/过期来源拒绝，确认保存配置仍为空。测试容器已清理。Rust 格式、严格 Clippy、完整 Rust 测试（471 通过、29 跳过）、类型检查、生产构建、110 项前端单测及 132 项完整浏览器回归通过。最终 5 项专项还覆盖配置保存原值、208 项目录续页、会话复用与含点号数据库名称的树状态。查看了浅色、深色和 720px 截图。界面验证来自 Chromium 合成 IPC，原生 WebView 尚未实机复核。
+
+## 补全接受后的空格
+
+Console 的关键字、表名和列名补全插入末尾空格，光标置于空格之后；替换位置已有一个空格时复用该空格。类型检查、生产构建、110 项数据库单测及 5 项补全浏览器用例通过，其中包含 Tab 接受各类建议和 Enter 接受时的光标位置。验证使用 Chromium 合成 IPC，原生 WebView 未实机复核。
+
+## 表标签工具栏与列头
+
+直接打开表时使用单行工具栏，保留刷新、表结构、生成 SELECT 和本页导出，移除额外的数据/结构切换条与显式计数入口。分页移到底部，表标签使用网格图标，列头显示字段或主键图标、筛选漏斗与双向排序箭头。WHERE/ORDER BY 行显示条件，移除重复条件标签。筛选和排序重新读取第一页，Shift 点击支持多列排序，行号随翻页推进；仍使用每页最多 500 行的服务端浏览和行列虚拟化。
+
+类型检查、生产构建、110 项数据库单测和完整 126 项浏览器回归通过。后续定向复验覆盖空筛选值校验、带引号的参数值、清除筛选、多列排序、游标重置、分页行号、宽表虚拟化及 720px 弹窗。查看了浅色、深色和窄屏截图。验证使用 Chromium 合成 IPC，实际数据库的筛选排序和原生 WebView 尚待实机验证。
+
+## Console 工具栏精简
+
+主要 SQL 操作组按执行、Explain Plan、查询历史、停止排列。当前语句、格式化、执行分析、查询库、收藏、对象浏览和结构入口从平铺工具栏移除，通过 F1 编辑器命令菜单及既有快捷键访问。右侧数据库选择器保留。
+
+类型检查、生产构建和 110 项数据库单测通过。完整浏览器回归 125 项通过，右键格式化新入口的 1 项未通过，因此最终使用已验证的 F1 命令入口。最终编辑器及工作台专项 11 项全部通过，包含 F1 格式化、撤销、异常草稿保留、四按钮顺序和窄屏配色检查。已查看 1280px 深色和 720px 浅色自定义配色截图。验证为 Chromium 合成 IPC，原生 WebView 尚未实机复核。
+
+## Console 数据库选择器
+
+直接查看 DataGrip，确认控制台右上角是当前数据库或架构选择器。Duo SSH 改为架构图标和可搜索的目录下拉，按需读取目录并支持后续页。生产状态与 TLS 信息使用图标和提示，连接能力改用省略号入口。切换沿用 SQL 执行和生产审批流程，完成后更新选择器、上下文行和补全来源，保留编辑器草稿。
+
+类型检查、生产构建、110 项数据库单测通过。连接能力、生产审批、自动补全及选择器联合浏览器回归 21 项通过，补充目录读取和切换失败场景后，选择器专项最终 3 项通过。查看了 1280px 浅色和 720px 深色截图，验证菜单处于视口内并修复工具栏裁切。验证使用 Chromium 合成 IPC，真实数据库切换和原生 WebView 尚未实机验证。
+
+## Console 输入自动提示
+
+补充 SQL 关键字，开启普通 SQL 文本输入时的自动建议；目录不可用时保留本地关键字。MySQL/MariaDB 使用连接配置的数据库，PostgreSQL 默认选择业务 schema。类型检查、生产构建、110 项单测和 4 项补全浏览器回归通过。真实键盘输入验证 sel 提示 SELECT、FROM 后提示并接受 orders、别名 o. 提示 id/name；注释和字符串内保持抑制。验证使用 Chromium 合成目录，原生 WebView 与真实连接的提示尚待验收。
+
+## 连接名称双击
+
+移除连接名称双击新建 Console 的处理。类型检查、生产构建及 6 项工作台交互浏览器回归通过，其中验证双击后会话和操作标签均保持 1 个，显式新建 Console 后会话增至 2 个。验证使用 Chromium 合成 IPC。
+
+## 资源管理器工具栏排序与悬停
+
+标题右侧包含展开、折叠与搜索，鼠标离开时隐藏，标题悬停或内部按钮聚焦时显示，触屏保持可见。标题下方工具栏依次提供新建连接、连接管理、刷新目录和查询控制台。类型检查、生产构建、110 项数据库单测和 33 项相关浏览器回归通过。浏览器断言覆盖按钮顺序、默认隐藏、悬停和键盘聚焦可见；已查看工具栏截图。界面验证使用 Chromium 合成 IPC，原生 WebView 待验收。
+
+## 服务器对象目录
+
+- 使用一次性回环 MySQL 8.4、MariaDB 11.4 和 PostgreSQL 17 容器执行 `pnpm test:database-runtime --scenario catalog`。MySQL/MariaDB 第一页有真实名称和续页游标，第二页名称顺序连续。PostgreSQL 的服务器级请求返回不支持。测试结束后清理了三个合成实例。
+- Chromium 合成 IPC 验证覆盖同级缩进、键盘展开、两级按需读取、105 个模拟条目分两页读取、权限提示与重试、搜索空状态和刷新。查看了 1280px 浅色及 720px 深色窗口的目录截图，并确认 720px 自定义配色下树区域没有横向溢出。原生 WebView 的界面仍待验证。
+- 完整浏览器回归 120 项通过，1 项查询对话框用例在夹具热更新期间超时。单独复跑该查询文件的 2 项用例均通过，目录定向复跑的 3 项也通过。
+- 类型检查、生产构建、数据库前端 110 项单测、Rust 格式和严格 Clippy、完整 Rust 单测（470 通过，29 跳过）以及当前 OpenSpec 变更严格校验通过。生产构建保留已有的包体积和动态导入提示。
+
+## 工作台复核与 Console 入口（2026-12-12）
+
+对照已打开的 DataGrip 检查资源树、查询控制台入口、工具栏与输出结构。Duo SSH 使用自身主题和图标，输出区位于右侧操作区下方。截图检查包含浅色对象树、窄屏自定义配色和深色控制台选择器。
+
+类型检查、生产构建、数据库单测 110 项、完整浏览器回归 119 项、工作区标签与快捷键 14 项通过。工作台定向回归 31 项覆盖树展开不重叠、虚拟列表、窄屏拖动、独立 Console、历史入口和焦点。SQLite 执行计划与会话失效定向复验 5 项通过，验证禁用按钮仍可见。页面验证使用 Chromium 与合成 IPC。
+
+
+## DataGrip 式资源管理器工具栏箭头复验（2026-12-12）
+
+本轮进度维护在 [tasks 第 20 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- 空间选择器保留单向下箭头；展开全部与折叠全部改用 DataGrip 原生成对“向外展开/向内折叠”图标，消除原先 `V V >` 的混合方向。三者统一 15px 尺寸、1.55 描边、圆头连接与垂直基线，两个树动作收进带 `树层级操作` 名称的图标按钮组。
+- 新增 `explorer toolbar uses one DataGrip-style chevron family` 浏览器用例：展开已连接根部后断言三个箭头均渲染为 15×15、`1.55px` 描边，并核对两个动作的可访问名称、按钮组和选择器收起态。
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；`pnpm test:database` 110 项、`pnpm test:database-browser` 完整 117 项通过；`openspec validate --all --strict --no-interactive` 37 项通过，`git diff --check` 无问题。构建保留既有大 chunk 与无效动态导入提示。
+- 已查看浅色、深色与 680px 窄屏资源管理器截图：选择器单箭头与展开/折叠双箭头对齐，禁用动作按工具栏规则隐藏，按钮组不产生额外空白，浅色/深色均清晰。截图来自 Chromium 合成 IPC 页面，不是 WKWebView/WebView2、真实数据库、原生多 DPI、IME 或屏幕阅读器验收。
+
+## DataGrip 式树缩进与图标复验（2026-12-12）
+
+本轮进度维护在 [tasks 第 19 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- 每级子项改为固定 20px 缩进，连接行 32px、分组/对象 28px、列属性 26px；箭头统一使用 15px 细 `chevron-right`，展开态转向下；计数紧邻分组标签。
+- 复刻 schema 四格方块、文件夹、网格表、暖色虚拟视图文件夹、服务器及列/键/索引图标；补 `虚拟视图` 分组和禁用的 `服务器对象` 空占位（显示 0），不展示后端没有来源的服务器对象。
+- 浏览器回归新增逐级 20px 缩进断言（schema → 表分组 → 对象 → 结构分组 → 属性），并核对 `虚拟视图` 与 `服务器对象` 节点；完整 `pnpm test:database-browser` 116 项通过。
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；`pnpm test:database` 110 项通过。构建保留既有大 chunk 与无效动态导入提示。
+- 已查看 720px 浅色/深色 `dssh-tree-final-{light,dark}.png`：schema、`表`、`orders`、结构分组和属性逐级右移，图标与计数在两种主题下可读，页面 `scrollWidth` 等于视口宽度。截图来自 Chromium 合成 IPC，不是原生 WKWebView/WebView2 或真实数据库验收。
+
+## DataGrip 式架构可见性复验（2026-12-12）
+
+本轮进度维护在 [tasks 第 18 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- 连接根在折叠状态加载 schema 目录，显示 `可见/全部` 数量徽标；MySQL/MariaDB 默认仅显示首个业务 schema（`fixture`），隐藏 `information_schema`、`mysql`、`performance_schema`、`sys`；SQLite 与 PostgreSQL 默认 schema 选择有独立单测。
+- 数量徽标打开 portal 固定定位的三态勾选面板，系统架构以 `zap` 标识；逐项勾选即时更新树，选择“所有架构”后显示 5 个，`Escape` 关闭并把焦点还给徽标，外部点击同样关闭；顶部搜索可匹配隐藏 schema，不执行 SQL 或浏览表行。
+- 连接下移除冗余数据库层级，直接显示业务 schema 与 `表`/`视图` 分组；保留数据库身份在连接标题和详情中。新增单测覆盖 MySQL/MariaDB/PostgreSQL/SQLite 默认架构与系统架构识别。
+- 浏览器验证：`tests/database/workbench.browser.spec.mjs` 新增深浅主题 `1/5` 徽标、面板边界、逐项/全选、搜索临时放开、外部点击与焦点用例；完整 `pnpm test:database-browser` 116 项通过。
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；构建保留既有大 chunk 与无效动态导入提示。`pnpm test:database` 110 项通过；`openspec validate --all --strict --no-interactive` 37 项通过，`git diff --check` 无问题。
+- 已查看 `dssh-schema-picker-{light,dark}.png`、`dssh-schema-default-{light,dark}.png` 与 680px 的 `dssh-schema-narrow-{light,dark}.png`：默认树只显示 `fixture`，面板三态复选框、默认架构与系统架构 `zap` 在深浅主题下可读；窄屏面板仍完整位于视口内且页面无横向溢出。截图来自 Chromium 合成 IPC 页面，不是 WKWebView/WebView2、真实 MySQL/MariaDB 或原生多 DPI/屏幕阅读器验收。
+
+## DataGrip 式资源管理器层级复验（2026-12-11）
+
+本轮进度维护在 [tasks 第 17 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- 资源树改为连接/数据库/schema/表或视图分组/对象/列、键、索引、外键层级；连接根展示 PostgreSQL、MySQL、MariaDB、SQLite 引擎图标与状态点，分组显示计数，搜索通过顶部图标展开并在关闭时清除搜索。
+- 目录解析按响应列头适配引擎方言。新增单测覆盖 MySQL `int unsigned (auto increment)`、`PRIMARY`/唯一索引、SQLite `pk`/隐藏列与默认值；旧无列头夹具保留位置兜底，关系图与结构分组 109 项单测全部通过。
+- 新增浏览器用例验证引擎图标、`表`/`视图` 分组、`列`/`键`/`索引`/`外键`、搜索展开关闭、680px 窄布局，并确认展开结构不触发 `database_execute_query` 或 `database_browse`。
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；`pnpm test:database` 109 项通过；`pnpm test:database-browser` 完整 112 项及新增层级用例 1 项通过。构建保留既有大 chunk 与无效动态导入提示。
+- 已查看 `dssh-workbench-explorer-hierarchy.png`：浅色 680px 下对象树层级、缩进、图标、类型和索引标识可读，页面无横向溢出。截图来自 Chromium 合成 IPC 页面，不是 WKWebView/WebView2、真实数据库、多 DPI、IME 或屏幕阅读器原生验收。
+
+## DataGrip 式搜索与表操作复验（2026-12-11）
+
+本轮进度维护在 [tasks 第 16 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- 资源管理器移除每个 schema 的常驻筛选框，只保留顶部“搜索连接或对象”；连接名无匹配时保留已连接根，由展开 schema 使用服务端搜索，对象计数与“还有更多”状态随结果更新。
+- 表页条件条仅在过滤/排序存在时出现，过滤图标显示数量，列头显示排序方向与多项优先级；“刷新表数据”和条件修改禁用旧游标。
+- 表数据工具栏新增“生成 SELECT”和“导出本页”。前者只向当前 Console 插入引擎感知的引号化 SELECT，不执行；后者通过现有 `exportLoadedRows` 分块写出当前页 CSV/JSON Lines，并明确提示后续页未包含。
+- 新增浏览器用例覆盖当前页导出来源、范围警告、文件内容及不显示全量重执行选项；`tests/database/workbench.browser.spec.mjs` 6 项通过，工作台原有深浅主题、几何调整、条件可见性和对象搜索未回归。
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；构建保留既有大 chunk 与无效动态导入提示。
+- `pnpm test:database` 108 项、`pnpm test:database-browser` 完整 112 项通过；`openspec validate --all --strict --no-interactive` 37 项通过，`git diff --check` 无问题。
+- 已人工查看 `dssh-workbench-{dark,light}.png`、`dssh-workbench-narrow-{dark,light}.png` 与 `dssh-workbench-export.png`：对象树、操作标签、表工具栏、条件状态和导出对话框在深浅主题下可读；680px 窄屏没有页面横向溢出。截图来自 Chromium 合成 IPC 页面，不是 WKWebView/WebView2、真实数据库、多 DPI、IME 或屏幕阅读器原生验收；安装包与 Windows 验收仍未完成。
+
+## 工作台重排复验（2026-12-10）
+
+本轮按 DataGrip 式工作台调整左侧资源树、右侧操作标签、Console 工具栏、连接属性页和表输出区；进度维护在 [tasks 第 15 节](../../openspec/changes/add-database-workspace/tasks.md)。
+
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；构建保留既有大 chunk 和无效动态导入提示。
+- `pnpm test:database`：108 项通过。
+- `pnpm test:database-browser`：108 项通过。覆盖左右/上下分隔的指针、键盘与取消、窗口独立尺寸、空间切换与恢复、Console/表标签、表标题/输出、图标按钮名称、560px 窄布局和深浅主题。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过：469 passed / 29 ignored。忽略项仍需显式合成服务或原生环境，未计入通过。
+- 已人工查看 `/tmp/dssh-landing-{dark,light}.png`、`/tmp/dssh-console-{dark,light}.png`、`/tmp/dssh-table-{dark,light}.png` 和 `/tmp/dssh-narrow-manage-{dark,light}.png`：属性页、分组工具栏、表数据/输出、560px 管理页在深浅主题下可读，页面无横向溢出。
+- 截图来自 Chromium 合成 IPC 页面，不是 WKWebView/WebView2 或真实数据库端到端验收；原生安装包、真实 SSH/数据库、多 DPI、IME 和屏幕阅读器仍未验证。
+
+## 代码审查修复复验（2026-12-10）
+
+本轮修复进度维护在 [tasks 第 14 节](../../openspec/changes/add-database-workspace/tasks.md)，不代表整体变更已完成安装包验收。
+
+- `pnpm exec tsc --noEmit`、`pnpm build` 通过；保留既有大 chunk 和无效动态导入提示。
+- `pnpm test:database`：105 项通过。新增快照 packed 值/NULL/Unicode 保真、1 MiB 连续尾部裁剪、旧身份拒绝、版本/布局/容量校验、目标恢复失败先 abort 后保留源，以及瞬时 IPC 载荷契约检查。
+- `pnpm test:database-browser`：完整 102 项通过；最后调整后的移窗/表浏览定向 10 项再次通过。新增草稿和结果恢复不执行 SQL、500 行可达、512 列末列可达、视口 DOM 有界、首屏键集游标与 offset=0、修改条件后禁用旧游标。
+- 已查看深浅及自定义配色的宽窄表浏览截图，检查末行末列、横向对齐、页面不溢出和键盘焦点。截图保存在系统临时目录 `dssh-fixed-browse-{light,dark,custom-light,custom-dark}.png`；它们是 Chromium 合成 IPC 页面，不能当作 WKWebView/WebView2 实机证据。
+- `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、完整 `cargo test --offline` 通过：469 passed / 29 ignored，主程序与 doctest 通过。回环网络/文件监视用例在允许本机访问的权限下执行。
+- 真实 SQLite 回归包含普通 INTEGER 重复值、可空 UNIQUE 的多个 NULL、INTEGER PRIMARY KEY DESC、可空排序加非空唯一后续键，以及索引附加 rowid；逐页读取不遗漏。真实 SQLite 生产保护用例完成移窗后旧授权拒绝、新代次审批确认及写入成功。另覆盖快照只允许指定目标读取、读取前不可提交、全局 16 MiB 容量不足时源端不冻结及释放后重试。
+- PostgreSQL 普通列索引定义和 NULLS LAST 后缀使用目录/SQL 契约断言，本轮没有重跑真实 PostgreSQL/MySQL/MariaDB 网络服务。原生跨窗口销毁、Windows、release 性能阈值与两个连续 5 分钟内存平台期仍未验证，原任务保持未完成。
+- 相关模块回归：统一标签 12、快捷键 2、连接库 41 项通过；OpenSpec 全量严格校验 37 项通过，受影响文档链接及 `git diff --check` 通过。
+
+## 初始实施与后续历史记录
+
 日期：2026-12-07；生产保护、空间与编辑器/表格补充：2026-12-08。需求见 [变更提案](../../openspec/changes/add-database-workspace/proposal.md)，进度只维护在 [tasks](../../openspec/changes/add-database-workspace/tasks.md)，模块边界见 [架构](../architecture/database-workspace.md)，当前操作方法见 [使用指南](../guides/database.md)。
 
 当前已有连接库、空间和 PostgreSQL / SQLite SQL/结果基础页面；完整变更仍在实施中，未发布，也未完成两平台安装包验收。
@@ -411,3 +585,34 @@ DSSH_DATABASE_STOP_TEST_PORT=32809 DSSH_DATABASE_STOP_TEST_CONTAINER=dssh-pg-sto
 边界：这是真实容器停止与真实驱动/取消路径，但仍是合成回环容器、非安装包、非 Windows，内存样本不含 WKWebView 进程树，也不是 12.3 要求的两个连续 5 分钟平台期。服务端停止确认后的 10 s 内回收已实测通过；12.3 的整套原生平台期测量仍未完成。
 
 本轮同一提交的最终回归：完整 `cargo test --offline` 455 passed / 29 ignored（新增 `finishing_a_query_wakes_a_credit_wait_without_the_15s_timeout` 与容器停止测试）；真实 PostgreSQL 的背压/取消、慢链路、流式多结果、RETURNING 和大值边界专项均通过；`pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test:database` 100 项、`pnpm test:database-browser` 98 项通过；`openspec validate --all --strict` 36 项通过，`git diff --check` 无问题。因 12.4 仍缺真实睡眠/唤醒、Windows 与慢链路原生审批，12.2/12.3 仍缺原生 release 阈值，整体任务不勾选。
+
+## 工作台整理与网格交互校正（2026-12-13）
+
+本轮按当前需求撤销环境和空间功能，公开 DTO/RPC 与界面同步收敛。迁移测试从旧空间表及带环境字段的配置启动，两次升级后核对 SQL 收藏、连接版本、凭据引用和外键，并验证收藏分页索引仍存在。原生产审批专用用例随功能移除，读取隔离、会话归属、事务、未知结果与关闭保护继续回归。
+
+验证结果：
+
+| 范围 | 实际结果 |
+| --- | --- |
+| 前端类型及生产构建 | `pnpm exec tsc --noEmit`、`pnpm build` 通过；仍有既有 chunk 与动态导入提示 |
+| 前端模块 | 数据库 115 项、应用配色 10 项、终端方案 17 项通过 |
+| 数据库浏览器完整回归 | 143 项通过，覆盖连接、目录、查询、导出、历史收藏、布局、移窗及关闭 |
+| 后续网格专项 | 25 项通过，包含新加的会话恢复、输出区快捷键、排序/筛选后复制及多选删除；与完整回归有重复，不相加 |
+| 配色浏览器专项 | 8 项通过，覆盖晴岚显示名、保存恢复、跨窗口同步与实际设置页 |
+| Rust | 格式及严格 Clippy 通过；完整测试 468 passed / 27 ignored |
+| 真实引擎写入 | 原生 `synthetic_grid_network_bindings_and_atomic_conflicts` 通过，在隔离 PostgreSQL 17、MySQL 8.4、MariaDB 11.4 中依次验证绑定值和整批冲突回滚 |
+| 规格与差异 | 本变更严格 OpenSpec 校验及 `git diff --check` 通过 |
+
+真实引擎使用本次创建、无主机目录挂载的临时容器和回环随机端口，结束后已停止并删除。普通查询不再为环境授权启动定时轮询；可确认无上下文变化的读取不额外查询会话上下文。结果排序在 Worker 内执行，准备数据受行数、字段数量与 UTF-8 字节预算限制，原始行身份独立于显示顺序。
+
+视觉检查使用 Chrome 夹具及关闭动画后的截图，覆盖深浅、宽窄、默认和自定义配色。源码中的 `refinement.browser.spec.mjs` 可复现设置弹窗、全宽输出、细编辑边框、行号拖动及 Shift/Ctrl/Meta 选择。界面检查使用模拟 IPC；三引擎写入检查为真实 Rust/驱动路径。本轮没有验证 Windows 原生 WebView，也没有重新完成原生 release 性能阈值与真实睡眠/唤醒验收，既有对应未完成任务保持未勾选。
+
+## 连接反馈与网格复核（2026-12-13）
+
+测试连接反馈改为弹窗底部固定状态条，以图标、加粗标题及语义颜色区分成功与失败，耗时和 TLS 状态分别显示；未验证 TLS 单独使用警示色。浅色、深色及宽窄窗口截图均已检查，失败后保留输入，修改配置时清除过期测试反馈。
+
+复核修复了排序筛选后暂存编辑导致行移动或消失、新插入行被筛选隐藏、还原插入行后残留无效多选锚点，以及订阅响应先于事件时重查未清空待提交状态的问题。原始行身份与显示位置分离，反向行索引避免反复线性查找。超出批量预算时整批拒绝，保留已有待提交编辑；已编辑原始行删除时使用原始值，新插入行删除仅取消本地插入。原生写入代码仍使用绑定参数，逐行核对影响行数并在冲突时整批回滚。
+
+本轮 `pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test:database`（115 项）及数据库浏览器完整回归（155 项）通过。新增 `review-integrity.browser.spec.mjs` 覆盖上述交互、混合多选还原后的 Shift 连选、101 行删除整批拒绝、零结果重查、接纳失败保留编辑及提交中禁止并发查询。构建仍有既有 chunk 与动态导入提示。
+
+本轮浏览器验证使用模拟 IPC，未重新执行真实数据库写入、Rust 测试或 Windows 原生 WebView 验收；前一节的三引擎证据不作为本轮重新执行的结果。既有原生性能、平台与睡眠唤醒未完成项继续保留。

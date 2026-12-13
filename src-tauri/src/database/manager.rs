@@ -2,12 +2,13 @@ mod audit;
 mod browse;
 mod catalog;
 mod close;
+mod context;
+#[cfg(test)]
+mod execution_tests;
+mod grid;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
-mod production;
-#[cfg(test)]
-mod production_tests;
 #[cfg(test)]
 use super::postgres::PostgresConnection;
 #[cfg(test)]
@@ -49,7 +50,7 @@ struct Entry {
     active: Option<runtime::RunningQuery>,
     browse: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     browse_id: Option<String>,
-    gate: Option<super::approvals::ProductionGate>,
+    gate: Option<super::session_policy::SessionPolicy>,
     /// Set by prepare and cleared by commit/abort/expiry. While present, the
     /// source cannot start a query or another ownership-sensitive action.
     handoff: Option<String>,
@@ -117,7 +118,7 @@ pub struct DatabaseManager {
 
 impl DatabaseManager {
     pub fn new(repository: ProfileRepository, pool: SshConnectionPool) -> Self {
-        let manager = Self {
+        Self {
             catalog_cache: super::catalog::cache::CatalogCache::default(),
             profiles: DatabaseProfiles::new(repository.clone(), SystemDatabaseSecrets),
             repository,
@@ -129,9 +130,7 @@ impl DatabaseManager {
             exports: Arc::new(Mutex::new(HashMap::new())),
             full_exports: Arc::new(Mutex::new(HashMap::new())),
             handoffs: Arc::new(Mutex::new(HashMap::new())),
-        };
-        manager.start_production_expiry();
-        manager
+        }
     }
 
     pub async fn test(
@@ -215,7 +214,6 @@ impl DatabaseManager {
             owner_window: owner.into(),
             status: DatabaseSessionStatus::Connecting,
             transaction_state: DatabaseTransactionState::Idle,
-            production_locked: true,
         };
         {
             let mut sessions = self.sessions.lock().map_err(|_| manager_error())?;
@@ -264,12 +262,54 @@ impl DatabaseManager {
         let result = async {
             let repo = self.repository.clone();
             let id = request.profile_id.clone();
-            let profile = background(move || repo.get_database_profile(&id)).await?;
+            let mut profile = background(move || repo.get_database_profile(&id)).await?;
             if profile.revision != request.expected_revision || profile.unavailable_reason.is_some()
             {
                 return Err(changed());
             }
-            let password: Option<Zeroizing<String>> = if request.password.is_some() {
+            if let Some(database) = &request.database {
+                if database.is_empty()
+                    || database.len() > 1024
+                    || database.chars().any(char::is_control)
+                    || profile.config.engine.known() != Some(KnownDatabaseEngine::Postgres)
+                {
+                    return Err(AppError::new("database_scope", "数据库范围无效。"));
+                }
+                let DatabaseTarget::Network {
+                    database: configured,
+                    ..
+                } = &mut profile.config.target
+                else {
+                    return Err(changed());
+                };
+                if !configured.is_empty() {
+                    return Err(AppError::new(
+                        "database_scope",
+                        "此连接已指定数据库，请使用该连接的配置范围。",
+                    ));
+                }
+                *configured = database.clone();
+            }
+            let password: Option<Zeroizing<String>> = if let Some(source) = &request.source_session
+            {
+                if request.database.is_none() || request.password.is_some() {
+                    return Err(changed());
+                }
+                let sessions = self.sessions.lock().map_err(|_| manager_error())?;
+                let entry = sessions
+                    .get(&source.session_id)
+                    .filter(|entry| {
+                        owns(&entry.info, owner, &source.session_generation)
+                            && entry.info.profile_id == profile.id
+                            && entry.info.profile_revision == profile.revision
+                            && entry
+                                .connection
+                                .as_ref()
+                                .is_some_and(|connection| !connection.is_closed())
+                    })
+                    .ok_or_else(changed)?;
+                entry.catalog_password.as_deref().cloned()
+            } else if request.password.is_some() {
                 request.password
             } else {
                 let profiles = self.profiles.clone();
@@ -320,8 +360,8 @@ impl DatabaseManager {
                 entry.catalog_password = catalog_password;
                 entry.connection = Some(Arc::new(connection));
                 entry.info.status = DatabaseSessionStatus::Ready;
-                entry.gate = Some(super::approvals::ProductionGate::new(
-                    super::approvals::ApprovalBinding {
+                entry.gate = Some(super::session_policy::SessionPolicy::new(
+                    super::session_policy::SessionBinding {
                         owner: owner.into(),
                         session: entry.info.id.clone(),
                         generation: entry.info.generation.clone(),
@@ -331,10 +371,6 @@ impl DatabaseManager {
                         context,
                     },
                 ));
-                entry.info.production_locked = entry
-                    .gate
-                    .as_ref()
-                    .is_some_and(|gate| gate.status(Instant::now()).locked);
                 pending.committed = true;
                 Ok(entry.info.clone())
             }
@@ -487,9 +523,6 @@ impl DatabaseManager {
                 "请先停止任务并处理未结束事务。",
             ));
         }
-        if let Some(entry) = sessions.get_mut(&target.session_id) {
-            self.record_revocation(entry);
-        }
         sessions.remove(&target.session_id);
         Ok(())
     }
@@ -498,21 +531,13 @@ impl DatabaseManager {
         self.cancel_exports(owner);
         self.clear_owner_handoffs(owner);
         if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.retain(|_, entry| {
-                if entry.info.owner_window == owner {
-                    self.record_revocation(entry);
-                    false
-                } else {
-                    true
-                }
-            });
+            sessions.retain(|_, entry| entry.info.owner_window != owner);
         }
     }
     pub fn invalidate_profile(&self, id: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.retain(|_, entry| {
                 if entry.info.profile_id == id {
-                    self.record_revocation(entry);
                     if let Some(query) = &entry.active {
                         query.invalidate();
                     }
@@ -531,7 +556,6 @@ impl DatabaseManager {
     /// dropped; shared SSH transports and other modules remain untouched.
     pub fn suspend_all(&self) -> usize {
         let mut invalidated = 0;
-        let mut relocked = Vec::new();
         self.cancel_all_exports();
         if let Ok(mut sessions) = self.sessions.lock() {
             for entry in sessions.values_mut() {
@@ -548,22 +572,13 @@ impl DatabaseManager {
                 entry.handoff = None;
                 entry.browse = None;
                 entry.browse_id = None;
-                if let Some(gate) = entry.gate.as_mut()
-                    && gate.relock()
-                {
-                    relocked.push(entry.info.profile_id.clone());
-                }
                 entry.info.status = DatabaseSessionStatus::Invalidated;
                 entry.info.transaction_state = DatabaseTransactionState::Unknown;
-                entry.info.production_locked = true;
             }
         }
         self.catalog_cache.clear();
         if let Ok(mut handoffs) = self.handoffs.lock() {
             handoffs.clear();
-        }
-        for profile in relocked {
-            self.record_relock(profile);
         }
         invalidated
     }
@@ -764,7 +779,7 @@ impl DatabaseManager {
                 },
             );
         }
-        config.environment = DatabaseEnvironment::Production;
+        config.read_only = true;
         let manager = self.clone();
         let cleanup_id = id.clone();
         let sql = request.sql;
@@ -1016,7 +1031,7 @@ mod full_export_tests {
 
     fn request(session: &DatabaseSession, sql: &str, path: String) -> StartDatabaseExportRequest {
         StartDatabaseExportRequest {
-            target: super::production_tests::target(session),
+            target: super::execution_tests::target(session),
             sql: sql.into(),
             format: DatabaseExportFormat::Jsonl,
             path,
@@ -1026,9 +1041,9 @@ mod full_export_tests {
 
     #[tokio::test]
     async fn full_export_reruns_read_only_sql_and_never_touches_a_write_or_open_transaction() {
-        let (directory, _repository, profile, manager) = setup(false);
+        let (directory, _repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
-        super::production_tests::execute(
+        super::execution_tests::execute(
             &manager,
             &session,
             "INSERT INTO sample SELECT 2,'two' UNION ALL SELECT 3,NULL",
@@ -1076,7 +1091,7 @@ mod full_export_tests {
                 .unwrap_err();
             assert_eq!(refused.code, "database_export_sql");
         }
-        super::production_tests::execute(&manager, &session, "BEGIN", None)
+        super::execution_tests::execute(&manager, &session, "BEGIN", None)
             .await
             .unwrap();
         let blocked = manager
@@ -1095,7 +1110,7 @@ mod full_export_tests {
             .await
             .unwrap_err();
         assert_eq!(blocked.code, "database_export_transaction");
-        super::production_tests::execute(&manager, &session, "ROLLBACK", None)
+        super::execution_tests::execute(&manager, &session, "ROLLBACK", None)
             .await
             .unwrap();
         assert!(!directory.path().join("bad.jsonl").exists());
@@ -1104,9 +1119,6 @@ mod full_export_tests {
 
 fn current_info(entry: &Entry) -> DatabaseSession {
     let mut info = entry.info.clone();
-    if let Some(gate) = &entry.gate {
-        info.production_locked = gate.status(Instant::now()).locked;
-    }
     if let Some(connection) = &entry.connection {
         info.transaction_state = connection.transaction_state();
     }
@@ -1117,7 +1129,6 @@ fn current_info(entry: &Entry) -> DatabaseSession {
     {
         info.status = DatabaseSessionStatus::Invalidated;
         info.transaction_state = DatabaseTransactionState::Unknown;
-        info.production_locked = true;
     }
     info
 }
@@ -1183,7 +1194,6 @@ mod tests {
                 owner_window: "main".into(),
                 status: DatabaseSessionStatus::Ready,
                 transaction_state: DatabaseTransactionState::Idle,
-                production_locked: true,
             },
             connection: None,
             active: None,
@@ -1244,8 +1254,4 @@ mod tests {
 #[cfg(test)]
 mod mysql_cancel_tests;
 #[cfg(test)]
-mod mysql_policy_tests;
-#[cfg(test)]
 mod mysql_tests;
-#[cfg(test)]
-mod string_mode_tests;

@@ -24,6 +24,7 @@ export interface WorkspaceTabItem {
   active: boolean;
   /** True while the surface is running a terminal command or database query. */
   running?: boolean;
+  attention?: boolean;
   detachable?: boolean;
 }
 
@@ -310,7 +311,7 @@ export function WorkspaceTabStrip({
       </span> : null}
       {tabs.map((tab, tabIndex) => (
         <div
-          aria-label={`${tab.title}${(tab.connectionKey||tab.kind==="database") && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? tab.kind==="database"?"，查询正在运行":"，命令正在运行" : ""}`}
+          aria-label={`${tab.attention ? "需要处理，" : ""}${tab.title}${(tab.connectionKey||tab.kind==="database") && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? tab.kind==="database"?"，查询正在运行":"，命令正在运行" : ""}`}
           aria-selected={tab.active}
           data-tab-id={tab.id}
           style={{ order: tabIndex * 2 }}
@@ -380,6 +381,7 @@ export function WorkspaceTabStrip({
           role="tab"
           tabIndex={0}
         >
+          {tab.attention ? <span className="agent-attention-indicator" title="编程智能体需要处理" aria-hidden="true">!</span> : null}
           <TabKindIcon icon={tab.icon} running={tab.running} kind={tab.kind} />
           {editingTabId === tab.id ? (
             <input

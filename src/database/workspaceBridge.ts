@@ -1,7 +1,7 @@
 import type {DatabaseWindowClosePlan} from './windowClose';
 import type {WorkspaceTabItem} from '../app/WorkspaceTabStrip';
 import type {DatabaseProfile,DatabaseSession} from '../models/database';
-/** The app shell receives presentation metadata only; SQL stays in its pane. */
+/** Tab descriptors contain presentation metadata only; snapshots are transient. */
 export interface DatabaseWorkspaceHandle {
  prepareWindowClose():Promise<DatabaseWindowClosePlan|null>;
  cancelWindowClose():void;
@@ -12,7 +12,9 @@ export interface DatabaseWorkspaceHandle {
  openProfile(id:string):Promise<void>;
  editProfile(id:string):Promise<void>;
  /** Freeze a pane before transfer; a failed handoff reuses the same tab. */
- beginDetach(id:string):void;
+ beginDetach(id:string):string;
+ stageHandoff(text:string):void;
+ completeHandoff(session:DatabaseSession):void;
  /** Restore a pane in the source window after the target window failed. */
  abortDetach(id:string):void;
  /** Stop source events and remove the tab after ownership moved. */

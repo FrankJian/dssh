@@ -2,13 +2,12 @@
 export type KnownDatabaseEngine = "postgres" | "mysql" | "mariadb" | "sqlite";
 // Unknown identifiers are retained for compatibility, never treated as a default engine.
 export type DatabaseEngine = KnownDatabaseEngine | (string & {});
-export type DatabaseEnvironment = "local" | "development" | "staging" | "production";
 export type DatabaseTlsMode = "verifyFull" | "encryptedUnverified" | "disabled";
 export interface DatabaseTls { mode: DatabaseTlsMode; caFile: string | null }
 export type DatabaseTarget =
   | { kind: "network"; host: string; port: number; username: string; database: string; schema: string | null; tls: DatabaseTls; sshProfileId: string | null }
   | { kind: "file"; path: string };
-export interface DatabaseConfig { name: string; engine: DatabaseEngine; environment: DatabaseEnvironment; target: DatabaseTarget }
+export interface DatabaseConfig { name: string; engine: DatabaseEngine; target: DatabaseTarget }
 export interface DatabaseProfile {
   id: string;
   revision: string;
@@ -18,8 +17,7 @@ export interface DatabaseProfile {
   createdAt: string;
   updatedAt: string;
 }
-export interface DatabaseSpace { id: string; name: string; color: string; icon: string; profileIds: string[] }
-export interface SavedDatabaseQuery { id: string; spaceId: string; profileId: string; name: string; sql: string }
+export interface SavedDatabaseQuery { id: string; profileId: string; name: string; sql: string }
 export interface DatabaseHistoryEntry { id: string; profileId: string; createdAt: string; outcome: DatabaseQueryOutcome; elapsedMicros: string; sql: string | null }
 /** Input only: never keep in a profile, global store, diagnostic, or response. */
 export type DatabasePasswordUpdate = { action: "keep" } | { action: "clear" } | { action: "replace"; value: string };
@@ -30,7 +28,7 @@ export interface SaveDatabaseProfileRequest {
   password: DatabasePasswordUpdate;
 }
 export interface SaveDatabaseProfileResult { profile: DatabaseProfile; credentialCleanupPending: boolean }
-export interface OpenDatabaseSessionRequest { profileId: string; expectedRevision: string; password: string | null }
+export interface OpenDatabaseSessionRequest { database?:string; sourceSession?:DatabaseQueryTarget; profileId: string; expectedRevision: string; password: string | null }
 export interface TestDatabaseConnectionRequest { config: DatabaseConfig; password: string | null; profileId: string | null; expectedRevision: string | null }
 export interface DatabaseConnectionTestResult { elapsedMicros: string; tlsVerified: boolean; tunneled: boolean }
 export interface DatabaseCapabilities {
@@ -73,10 +71,9 @@ export interface DatabaseSession {
   ownerWindow: string;
   status: DatabaseSessionStatus;
   transactionState: DatabaseTransactionState;
-  productionLocked: boolean;
 }
 export interface DatabaseQueryTarget { sessionId: string; sessionGeneration: string }
-export interface ExecuteDatabaseQueryRequest { target: DatabaseQueryTarget; sql: string; approvalId: string | null }
+export interface ExecuteDatabaseQueryRequest { target: DatabaseQueryTarget; sql: string }
 export interface DatabaseQuerySubscription {
   queryId: string;
   sessionId: string;
@@ -122,15 +119,6 @@ export function knownDatabaseEngine(engine: DatabaseEngine): KnownDatabaseEngine
   }
 }
 
-export type DatabaseUnlockScope = {kind:"once"} | {kind:"timed"; seconds:number} | {kind:"current"};
-export type DatabaseSqlRisk = "missingWhere" | "destructiveDdl" | "unknownStatement" | "multipleStatements" | "writeTransaction" | "executesAnalysis";
-export interface DatabaseProductionApproval {
-  approvalId:string; target:DatabaseQueryTarget; profileId:string; profileRevision:string; config:DatabaseConfig;
-  sql:string; statementCount:number; risks:DatabaseSqlRisk[]; expiresInSeconds:number; unlockRequired:boolean; context:DatabaseExecutionContext;
-}
-export interface DatabaseProductionStatus {production:boolean; locked:boolean; remainingSeconds:number|null; writeTransaction:boolean; auditIncomplete:boolean; context:DatabaseExecutionContext}
-export interface PrepareDatabaseApprovalRequest {target:DatabaseQueryTarget; sql:string}
-export interface ConfirmDatabaseApprovalRequest {target:DatabaseQueryTarget; approvalId:string; connectionName:string; scope:DatabaseUnlockScope}
 export interface DatabaseRollbackCloseResult {rollbackConfirmed:boolean; auditIncomplete:boolean}
 export interface DatabaseExecutionContext {database:string; currentUser:string; currentSchema:string|null; searchPath:string}
 
@@ -139,10 +127,9 @@ export interface DatabaseQueryDiagnostics {queryId:string;sessionId:string;pendi
 export interface DatabaseMetadataDiagnostics {sessionId:string;pendingDescriptions:number;pendingBytes:number}
 export interface DatabaseDiagnostics {applicationInFlight:DatabaseBudgetUsage;applicationConstruction:DatabaseBudgetUsage;maxFrameBytes:number;ownerSessionCount:number;ownerActiveQueries:number;applicationConnectionTests:number;queries:DatabaseQueryDiagnostics[];metadata:DatabaseMetadataDiagnostics[]}
 
-/** Metadata-only local library indexes; SQL is fetched only on explicit open. */
-export interface DatabaseLibraryRequest { profileId:string|null; spaceId:string|null; search:string; cursor:string|null; limit:number }
+export interface DatabaseLibraryRequest { profileId:string|null; search:string; cursor:string|null; limit:number }
 export interface DatabaseLibraryPage<T> { items:T[]; nextCursor:string|null }
-export interface SavedDatabaseQuerySummary { id:string; spaceId:string; profileId:string; name:string }
+export interface SavedDatabaseQuerySummary { id:string; profileId:string; name:string }
 export interface DatabaseHistorySummary { id:string; profileId:string; createdAt:string; outcome:DatabaseQueryOutcome; elapsedMicros:string; hasSql:boolean }
 
 export type DatabaseExportFormat = "csv" | "jsonl";

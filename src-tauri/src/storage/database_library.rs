@@ -18,7 +18,7 @@ fn valid_id(id: &str) -> bool {
 fn validate(request: &DatabaseLibraryRequest) -> AppResult<()> {
     if !(1..=100).contains(&request.limit)
         || request.search.len() > 256
-        || [&request.profile_id, &request.space_id, &request.cursor]
+        || [&request.profile_id, &request.cursor]
             .iter()
             .any(|v| v.as_ref().is_some_and(|id| !valid_id(id)))
     {
@@ -42,12 +42,11 @@ impl ProfileRepository {
     ) -> AppResult<DatabaseLibraryPage<SavedDatabaseQuerySummary>> {
         validate(request)?;
         let conn = self.connection().map_err(error)?;
-        let mut q=conn.prepare("SELECT id,space_id,profile_id,name FROM database_saved_queries WHERE (?1 IS NULL OR profile_id=?1) AND (?2 IS NULL OR space_id=?2) AND instr(lower(name),lower(?3))>0 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT ?5").map_err(error)?;
+        let mut q=conn.prepare("SELECT id,profile_id,name FROM database_saved_queries WHERE (?1 IS NULL OR profile_id=?1) AND instr(lower(name),lower(?2))>0 AND (?3 IS NULL OR id>?3) ORDER BY id LIMIT ?4").map_err(error)?;
         let items = q
             .query_map(
                 params![
                     request.profile_id,
-                    request.space_id,
                     request.search,
                     request.cursor,
                     u32::from(request.limit) + 1
@@ -55,9 +54,8 @@ impl ProfileRepository {
                 |r| {
                     Ok(SavedDatabaseQuerySummary {
                         id: r.get(0)?,
-                        space_id: r.get(1)?,
-                        profile_id: r.get(2)?,
-                        name: r.get(3)?,
+                        profile_id: r.get(1)?,
+                        name: r.get(2)?,
                     })
                 },
             )
@@ -72,7 +70,23 @@ impl ProfileRepository {
         if !valid_id(id) {
             return Err(error(()));
         }
-        self.connection().map_err(error)?.query_row("SELECT id,space_id,profile_id,name,sql_text FROM database_saved_queries WHERE id=?1",[id],|r|Ok(SavedDatabaseQuery{id:r.get(0)?,space_id:r.get(1)?,profile_id:r.get(2)?,name:r.get(3)?,sql:r.get(4)?})).optional().map_err(error)?.ok_or_else(||AppError::new("database_library_missing","收藏已不存在，请刷新列表。"))
+        self.connection()
+            .map_err(error)?
+            .query_row(
+                "SELECT id,profile_id,name,sql_text FROM database_saved_queries WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(SavedDatabaseQuery {
+                        id: r.get(0)?,
+                        profile_id: r.get(1)?,
+                        name: r.get(2)?,
+                        sql: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(error)?
+            .ok_or_else(|| AppError::new("database_library_missing", "收藏已不存在，请刷新列表。"))
     }
     pub fn database_history_page(
         &self,
@@ -94,12 +108,11 @@ impl ProfileRepository {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         prune_history(&conn)?;
-        let mut q=conn.prepare("SELECT h.id,h.profile_id,strftime('%Y-%m-%dT%H:%M:%SZ',h.created_at,'unixepoch'),h.outcome,h.elapsed_micros,h.sql_text IS NOT NULL FROM database_history h LEFT JOIN database_profiles p ON p.id=h.profile_id WHERE (?1 IS NULL OR h.profile_id=?1) AND (?2 IS NULL OR EXISTS (SELECT 1 FROM database_space_profiles sp WHERE sp.profile_id=h.profile_id AND sp.space_id=?2)) AND instr(lower(coalesce(json_extract(p.config_json,'$.name'),h.profile_id)||' '||h.outcome),lower(?3))>0 AND (?4 IS NULL OR h.id<?4) ORDER BY h.id DESC LIMIT ?5").map_err(error)?;
+        let mut q=conn.prepare("SELECT h.id,h.profile_id,strftime('%Y-%m-%dT%H:%M:%SZ',h.created_at,'unixepoch'),h.outcome,h.elapsed_micros,h.sql_text IS NOT NULL FROM database_history h LEFT JOIN database_profiles p ON p.id=h.profile_id WHERE (?1 IS NULL OR h.profile_id=?1) AND instr(lower(coalesce(json_extract(p.config_json,'$.name'),h.profile_id)||' '||h.outcome),lower(?2))>0 AND (?3 IS NULL OR h.id<?3) ORDER BY h.id DESC LIMIT ?4").map_err(error)?;
         let raw = q
             .query_map(
                 params![
                     request.profile_id,
-                    request.space_id,
                     request.search,
                     cursor,
                     u32::from(request.limit) + 1
@@ -184,23 +197,12 @@ mod tests {
         let profile = repo
             .save_database_config(None, None, &profile.config, None)
             .unwrap();
-        repo.save_database_space(
-            &DatabaseSpace {
-                id: "space".into(),
-                name: "Synthetic".into(),
-                color: "#84c6ae".into(),
-                icon: "folder".into(),
-                profile_ids: vec![profile.id.clone()],
-            },
-            0,
-        )
-        .unwrap();
         (dir, repo, profile.id)
     }
     fn request(profile: &str) -> DatabaseLibraryRequest {
         DatabaseLibraryRequest {
             profile_id: Some(profile.into()),
-            space_id: None,
+
             search: String::new(),
             cursor: None,
             limit: 50,
@@ -212,7 +214,7 @@ mod tests {
         for i in 0..105 {
             repo.save_database_query(&SavedDatabaseQuery {
                 id: format!("q-{i:03}"),
-                space_id: "space".into(),
+
                 profile_id: profile.clone(),
                 name: format!("Synthetic {i}"),
                 sql: "SELECT 'synthetic-private-literal'".into(),

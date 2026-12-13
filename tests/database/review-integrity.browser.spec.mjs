@@ -1,0 +1,48 @@
+import {test,expect} from '@playwright/test';
+import {join} from 'node:path';import {tmpdir} from 'node:os';
+const calls=(page,command)=>page.evaluate(command=>window.databaseFixture.calls.filter(c=>c.command===command),command);
+async function open(page,extra=''){
+ await page.goto(`/tests/database/index.html?savedPassword=1&editableResult=1&${extra}`);await page.getByRole('button',{name:'连接',exact:true}).click();await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
+ await query(page,'SELECT * FROM public.orders;');await expect(page.getByRole('button',{name:'添加行',exact:true})).toBeEnabled();
+}
+async function query(page,sql){await page.evaluate(sql=>window.databaseFixture.setSql(sql),sql);await page.getByRole('button',{name:'运行选区 / 脚本',exact:true}).click();}
+async function edit(page,value,name='alice'){await page.getByRole('gridcell',{name,exact:true}).dblclick();const input=page.getByRole('textbox',{name:'编辑 name',exact:true});await input.fill(value);await input.press('Enter');}
+async function filter(page,value){await page.getByRole('button',{name:'筛选 name',exact:true}).click();const dialog=page.getByRole('dialog',{name:'筛选 · name'});await dialog.getByRole('textbox').fill(value);await dialog.getByRole('button',{name:'应用',exact:true}).click();}
+async function preview(page){await page.getByRole('button',{name:'预览待提交更改',exact:true}).click();await expect(page.getByRole('dialog',{name:'预览待提交更改'})).toBeVisible();return (await calls(page,'database_prepare_grid_edit')).at(-1).args.request;}
+async function closePreview(page){await page.getByRole('dialog',{name:'预览待提交更改'}).getByRole('button',{name:'取消',exact:true}).click();}
+for(const theme of ['light','dark'])test(`${theme}: connection feedback stays prominent at the footer with truthful TLS status`,async({page})=>{
+ await page.setViewportSize({width:1100,height:760});await page.goto(`/tests/database/index.html?theme=${theme}&testUnverified=1`);await page.getByRole('button',{name:'连接管理',exact:true}).click();const dialog=page.getByRole('dialog',{name:'编辑数据库连接'});
+ await dialog.getByRole('tab',{name:'SSH / SSL'}).click();await dialog.getByRole('button',{name:'数据库 TLS',exact:true}).click();await page.getByRole('option',{name:'加密但不验证证书（不安全）',exact:true}).click();await dialog.getByRole('tab',{name:'常规'}).click();await dialog.getByRole('button',{name:'测试连接',exact:true}).click();
+ const result=dialog.locator('.database-connection-feedback');await expect(result).toContainText('连接成功');await expect(result).toContainText('TLS 未验证');await expect(result).toHaveAttribute('role','status');expect(await result.locator('strong').evaluate(el=>getComputedStyle(el).fontWeight)).toMatch(/bold|[6-9]00/);
+ expect(await result.evaluate(el=>!!el.closest('.app-dialog__footer'))).toBe(true);await expect(result).toBeInViewport();await page.screenshot({animations:'disabled',path:join(tmpdir(),`dssh-connection-feedback-${theme}.png`)});
+ await page.setViewportSize({width:540,height:580});await expect(result).toBeInViewport();expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);await page.screenshot({animations:'disabled',path:join(tmpdir(),`dssh-connection-feedback-narrow-${theme}.png`)});
+ await dialog.getByRole('textbox',{name:'名称',exact:true}).fill('Changed connection');await expect(result).toHaveCount(0);
+});
+test('connection failure uses an obvious alert and keeps the input',async({page})=>{
+ await page.goto('/tests/database/index.html?connectionTestFail=1');await page.getByRole('toolbar',{name:'数据库资源管理器操作'}).getByRole('button',{name:'新建连接',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新建数据库连接'});await dialog.getByRole('textbox',{name:'名称',exact:true}).fill('Keep input');await dialog.getByRole('button',{name:'测试连接',exact:true}).click();const alert=dialog.getByRole('alert');await expect(alert).toContainText('连接失败');await expect(alert).toContainText('合成连接测试失败');expect(await alert.evaluate(el=>!!el.closest('.app-dialog__footer'))).toBe(true);await expect(dialog.getByRole('textbox',{name:'名称',exact:true})).toHaveValue('Keep input');
+});
+test('edits stay at their sorted and filtered position, and inserted rows remain visible',async({page})=>{
+ await open(page);await page.getByRole('button',{name:'排序 name',exact:true}).click();await filter(page,'ali');await expect(page.getByRole('grid',{name:'查询结果'}).getByRole('gridcell')).toHaveCount(2);
+ await edit(page,'zzz');await expect(page.getByRole('gridcell',{name:'zzz',exact:true})).toBeVisible();await expect(page.getByRole('grid',{name:'查询结果'}).getByRole('gridcell')).toHaveCount(2);
+ await page.getByRole('button',{name:'添加行',exact:true}).click();const inserted=page.locator('.database-grid-pending-insert');await expect(inserted).toBeVisible();await inserted.getByRole('gridcell').nth(1).dblclick();const input=page.getByRole('textbox',{name:'编辑 name',exact:true});await input.fill('outside filter');await input.press('Enter');await expect(inserted).toContainText('outside filter');
+ const request=await preview(page);expect(request.changes.map(c=>c.kind)).toEqual(['update','insert']);expect(request.changes[0].original.find(f=>f.column==='id').value).toBe('1');expect(request.changes[0].values).toEqual([{column:'name',value:'zzz'}]);await closePreview(page);
+ await page.getByRole('rowheader',{name:'1',exact:true}).click();await page.getByRole('rowheader',{name:'2',exact:true}).click({modifiers:['Control']});await page.getByRole('button',{name:'删除行',exact:true}).click();await expect(inserted).toHaveCount(0);
+ const deleted=await preview(page);expect(deleted.changes).toEqual([{kind:'delete',values:[],original:[{column:'id',value:'1'},{column:'name',value:'alice'}]}]);expect(await calls(page,'database_execute_grid_edit')).toHaveLength(0);
+});
+test('reset removes stale inserted row identities from a mixed row selection',async({page})=>{
+ await open(page);await page.getByRole('button',{name:'添加行',exact:true}).click();await page.getByRole('rowheader',{name:'1',exact:true}).click();await page.getByRole('rowheader',{name:'3',exact:true}).click({modifiers:['Control']});await page.getByRole('button',{name:'还原所有更改',exact:true}).click();await expect(page.locator('.database-grid-pending-insert')).toHaveCount(0);await expect(page.locator('[role=row][aria-selected=true]')).toHaveCount(1);await page.getByRole('rowheader',{name:'2',exact:true}).click({modifiers:['Shift']});await expect(page.locator('[role=row][aria-selected=true]')).toHaveCount(2);await expect(page.getByRole('button',{name:'删除行',exact:true})).toBeEnabled();await page.getByRole('button',{name:'删除行',exact:true}).click();const request=await preview(page);expect(request.changes).toHaveLength(2);expect(request.changes.map(c=>c.original.find(f=>f.column==='id').value)).toEqual(['1','2']);
+});
+test('a batch exceeding the edit budget never stages a partial deletion',async({page})=>{
+ await open(page,'editableLarge=1');await edit(page,'keep staged');await page.getByRole('rowheader',{name:'1',exact:true}).click();await page.getByRole('grid',{name:'查询结果'}).evaluate(el=>{el.scrollTop=3000;});await page.getByRole('rowheader',{name:'101',exact:true}).click({modifiers:['Shift']});await page.getByRole('button',{name:'删除行',exact:true}).click();await expect(page.locator('.database-results>.database-error')).toContainText('最多编辑 100 行');await expect(page.locator('.database-grid-pending-delete')).toHaveCount(0);const request=await preview(page);expect(request.changes).toHaveLength(1);expect(request.changes[0].kind).toBe('update');expect(request.changes[0].values).toEqual([{column:'name',value:'keep staged'}]);
+});
+test('a late-event zero-row requery clears every stale pending flag',async({page})=>{
+ await open(page,'lateQueryEvents=1&emptyRequery=1');await edit(page,'discard me');await query(page,'SELECT empty;');await expect(page.locator('.database-query-status')).toContainText('完成');await expect(page.getByRole('grid',{name:'查询结果'})).toHaveCount(0);await query(page,"SET application_name = 'new-query';");await expect.poll(()=>calls(page,'database_execute_query')).toHaveLength(3);expect(await calls(page,'database_execute_grid_edit')).toHaveLength(0);
+});
+test('a rejected requery keeps the original staged edit',async({page})=>{
+ await open(page,'rejectRequery=1');await edit(page,'still pending');await query(page,'SELECT rejected;');await expect(page.locator('.database-query-output>.database-error')).toContainText('合成查询未被接纳');await expect(page.locator('.database-grid-pending-update')).toContainText('still pending');const request=await preview(page);expect(request.changes[0].values).toEqual([{column:'name',value:'still pending'}]);expect(await calls(page,'database_execute_grid_edit')).toHaveLength(0);
+});
+test('an in-flight grid write cannot be replaced by another SELECT',async({page})=>{
+ await open(page,'holdGridEdit=1');await edit(page,'committing');await preview(page);await page.getByRole('dialog',{name:'预览待提交更改'}).getByRole('button',{name:'提交 1 行更改',exact:true}).click();await expect.poll(()=>calls(page,'database_execute_grid_edit')).toHaveLength(1);
+ await page.evaluate(async()=>{const {loadMonaco}=await import('/src/sftp/monacoLoader.ts');const m=await loadMonaco();const action=m.editor.getEditors().find(e=>e.getModel()?.uri.authority==='dssh-database')?.getAction('dssh.database.run');if(!action)throw new Error('missing run action');await action.run();});expect(await calls(page,'database_execute_query')).toHaveLength(1);
+ await page.evaluate(()=>window.databaseFixture.finishGridEdit());await expect.poll(()=>calls(page,'database_execute_query')).toHaveLength(2);expect(await calls(page,'database_execute_grid_edit')).toHaveLength(1);
+});

@@ -2,6 +2,7 @@ import type {DatabaseCatalogPage} from '../models/databaseCatalog.ts';
 import type {DatabaseQueryTarget} from '../models/database.ts';
 import * as api from '../services/database.ts';
 import {catalogObjects,catalogStructure,type CatalogForeignKey,type CatalogObject} from './catalogView.ts';
+import {quoteDatabaseIdentifier} from './sqlObject.ts';
 
 export const RELATION_NODE_LIMIT = 100;
 export const RELATION_EDGE_LIMIT = 300;
@@ -285,7 +286,7 @@ export interface JoinPreview {
   aliases:{left:string;right:string};
 }
 
-const quote=(engine:string,name:string)=>engine==='mysql'||engine==='mariadb'?`\`${name.replace(/`/g,'``')}\``:`"${name.replace(/"/g,'""')}"`;
+const quote=quoteDatabaseIdentifier;
 
 /**
  * Generates a preview from the real foreign key only. All column pairs must be

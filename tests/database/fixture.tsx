@@ -1,3 +1,8 @@
+import {AppPaletteSettings} from '../../src/settings/AppPaletteSettings';
+import {useTheme} from '../../src/theme/useTheme';
+import {useAppPalette} from '../../src/theme/useAppPalette';
+import {SegmentedControl} from '../../src/ui/SegmentedControl';
+import {DatabaseBrowseGrid} from "../../src/database/DatabaseBrowseGrid";
 import {loadMonaco} from "../../src/sftp/monacoLoader";
 import {databaseCapabilitiesFixture} from "../../src/database/capabilities.fixture";
 import { StrictMode,useCallback,useRef,useState } from "react";
@@ -5,27 +10,32 @@ import { createRoot } from "react-dom/client";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import {WorkspaceTabStrip,type WorkspaceTabItem} from "../../src/app/WorkspaceTabStrip";
 import {AppLayout} from "../../src/app/AppLayout";
+import {ActivityBar} from "../../src/app/ActivityBar";
+import {useSidebarDetails} from "../../src/app/useSidebarDetails";
 import {reconcileWorkspaceTabOrder,moveWorkspaceTab} from "../../src/app/workspaceTabOrder";
 import type {DatabaseWorkspaceHandle} from "../../src/database/workspaceBridge";
 import { DatabaseWorkspace } from "../../src/database/DatabaseWorkspace";
 import { databaseContractFixture } from "../../src/database/contracts.fixture";
-import type { DatabaseEngineInfo,DatabaseProfile,DatabaseSpace,DatabaseSession,DatabaseProductionApproval,ConfirmDatabaseApprovalRequest,DatabaseQueryEvent,DatabaseQuerySubscription,SaveDatabaseProfileRequest } from "../../src/models/database";
+import type { DatabaseEngineInfo,DatabaseProfile,DatabaseSession,DatabaseQueryEvent,DatabaseQuerySubscription,SaveDatabaseProfileRequest } from "../../src/models/database";
+import type {DatabaseCatalogRequest} from "../../src/models/databaseCatalog";
 import "../../src/theme/global.css";
 
 const query=new URLSearchParams(location.search);
 document.documentElement.dataset.theme=query.get("theme") ?? "dark";
 const initialEngine=query.get("engine")??"postgres";
 let capabilityFailure=query.has("capabilitiesError");
+let collationFailure=query.has('collationRetry');
 const count=query.has("many")?1000:2;
-let profiles:DatabaseProfile[]=Array.from({length:count},(_,i)=>({...structuredClone(databaseContractFixture.profile),id:`profile-${i}`,hasPassword:query.has("savedPassword"),config:{...structuredClone(databaseContractFixture.profile.config),engine:initialEngine,name:`Synthetic ${i}`,target:initialEngine==="sqlite"?{kind:"file",path:"/synthetic/preset.sqlite"}:{kind:"network",host:"database.example.test",port:initialEngine==="mysql"||initialEngine==="mariadb"?3306:5432,username:"synthetic",database:"fixture",schema:null,tls:{mode:"verifyFull",caFile:null},sshProfileId:null}}}));
-let spaces:DatabaseSpace[]=[{id:"space-1",name:"Synthetic project",color:"#84c6ae",icon:"folder",profileIds:["profile-0"]}];
-let sessions:DatabaseSession[]=[];let databaseSessionSequence=0;
+let profiles:DatabaseProfile[]=Array.from({length:count},(_,i)=>({...structuredClone(databaseContractFixture.profile),id:`profile-${i}`,hasPassword:query.has("savedPassword"),config:{...structuredClone(databaseContractFixture.profile.config),engine:initialEngine,name:`Synthetic ${i}`,target:initialEngine==="sqlite"?{kind:"file",path:"/synthetic/preset.sqlite"}:{kind:"network",host:"database.example.test",port:initialEngine==="mysql"||initialEngine==="mariadb"?3306:5432,username:"synthetic",database:query.has("emptyDatabase")?"":"fixture",schema:null,tls:{mode:"verifyFull",caFile:null},sshProfileId:null}}}));
+const browseStates=new Map<string,{schema:string|null;table:string}>();
+let sessions:DatabaseSession[]=query.has("preexisting")?[{...databaseContractFixture.session,id:"session-0",profileId:profiles[0].id,profileRevision:profiles[0].revision,ownerWindow:"main",status:"ready",transactionState:"idle"}]:[];let databaseSessionSequence=sessions.length;
+const sessionDatabases=new Map<string,string>();
 const activeFixtureQueries=new Map<string,string>();
-const approvals=new Map<string,{snapshot:DatabaseProductionApproval;confirmed:boolean;until:number}>();
-const grants=new Map<string,number>();
+let gridCommitted=false;
 let finishQuery: (()=>void) | null=null;
+let finishGrid: (()=>void) | null=null;
 const lateMessages:(()=>void)[]=[];
-let savedQueries=JSON.parse(localStorage.getItem('dssh.synthetic.database.saved')??'null')??Array.from({length:query.has('manySaved')?1000:1},(_,i)=>({id:`saved-${String(i).padStart(4,'0')}`,spaceId:'space-1',profileId:'profile-0',name:`Synthetic query ${i}`,sql:`SELECT ${77+i};`}));
+let savedQueries=JSON.parse(localStorage.getItem('dssh.synthetic.database.saved')??'null')??Array.from({length:query.has('manySaved')?1000:1},(_,i)=>({id:`saved-${String(i).padStart(4,'0')}`,profileId:'profile-0',name:`Synthetic query ${i}`,sql:`SELECT ${77+i};`}));
 let historyEntries=Array.from({length:3},(_,i)=>({id:String(3-i),profileId:'profile-0',createdAt:'2026-12-08T10:00:00Z',outcome:'done',elapsedMicros:'42',sql:query.has('historySql')?'SELECT 88;':null}));
 let historyEnabled=localStorage.getItem('dssh.synthetic.database.historyEnabled')==='true';
 let libraryFailure=query.has('libraryError');
@@ -33,7 +43,7 @@ let releaseLibraryBody:(()=>void)|null=null;
 const exports=new Map<string,{path:string;overwrite:boolean;data:string;committed:boolean,statuses?:number,cancelled?:boolean}>();
 const exportFiles=new Map<string,string>();
 const calls:{command:string,args:unknown}[]=[];
-Object.assign(window,{databaseFixture:{calls,exports,exportFiles,releaseLibraryBody(){releaseLibraryBody?.();},setLibraryFailure(value:boolean){libraryFailure=value;},setCapabilityFailure(value:boolean){capabilityFailure=value;},emitOld(){lateMessages[0]?.();},invalidateSessions(){for(const session of sessions){session.status="invalidated";session.transactionState="unknown";session.productionLocked=true;}},async setSql(sql:string){const monaco=await loadMonaco();monaco.editor.getModels().find(model=>model.uri.authority==="dssh-database")?.setValue(sql);},async setCursor(line:number,column:number){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.setPosition({lineNumber:line,column});editor?.focus();},async triggerSuggest(){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.trigger("test","editor.action.triggerSuggest",{});},expireGrant(){grants.clear();approvals.clear();}}});
+Object.assign(window,{databaseFixture:{calls,exports,exportFiles,finishGridEdit(){finishGrid?.();finishGrid=null;},releaseLibraryBody(){releaseLibraryBody?.();},setLibraryFailure(value:boolean){libraryFailure=value;},setCapabilityFailure(value:boolean){capabilityFailure=value;},emitOld(){lateMessages[0]?.();},invalidateSessions(){for(const session of sessions){session.status="invalidated";session.transactionState="unknown";}},async setSql(sql:string){const monaco=await loadMonaco();monaco.editor.getModels().find(model=>model.uri.authority==="dssh-database")?.setValue(sql);},async setCursor(line:number,column:number){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.setPosition({lineNumber:line,column});editor?.focus();},async triggerSuggest(){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.trigger("test","editor.action.triggerSuggest",{});},}});
 mockIPC((command,args:Record<string,unknown>)=>{
   calls.push({command,args});
   switch(command) {
@@ -108,7 +118,6 @@ mockIPC((command,args:Record<string,unknown>)=>{
       info.cancellation=query.has("noCancel")?"permissionRequired":"available";info.capabilities.supportsCancel=!query.has("noCancel");info.capabilities.supportsExplain=true;info.capabilities.supportsExplainAnalyze=info.capabilities.engine!=="sqlite";return info;
     }
     case "database_list_profiles":return profiles;
-    case "database_list_spaces":return spaces;
     case "database_list_sessions":return structuredClone(sessions);
     case "list_ssh_profiles":return [];
     case "database_save_profile": {
@@ -119,21 +128,43 @@ mockIPC((command,args:Record<string,unknown>)=>{
       profiles=[...profiles.filter(p=>p.id!==profile.id),profile];
       return {profile,credentialCleanupPending:query.has("cleanup")};
     }
-    case "database_test_connection":return {elapsedMicros:"1200",tlsVerified:true,tunneled:false};
+    case "database_test_connection":if(query.has('connectionTestFail'))throw {code:'database_connect',message:'合成连接测试失败。'};return {elapsedMicros:"1200",tlsVerified:!query.has('testUnverified'),tunneled:false};
     case "database_catalog": {
-      const request=args.request as {query:{section:string;object:string|null}};
+      const request=args.request as DatabaseCatalogRequest;
       const cell=(text:string|null)=>({text,truncated:false});
       const page=(columns:string[],rows:{text:string|null;truncated:boolean}[][],status='complete')=>({cacheVersion:'7',status,columns,rows,next:null,visibleOnly:true,note:null});
       switch(request.query.section){
-        case 'schemas':return page(['name'],[[cell('public')],[cell('sales')],[cell('main')]]);
+        case 'databases':return page(['name'],['fixture','postgres','postgres.public','reporting'].map(name=>[cell(name)]));
+        case 'collations':{
+          const {after,limit,search}=request.query;
+          if(collationFailure){
+            collationFailure=false;
+            return {...page([],[],'permissionRequired'),note:'当前账号无法读取排序规则。'};
+          }
+          const names=['armscii8_bin','ascii_bin',...Array.from({length:102},(_,index)=>`fixture_${String(index).padStart(3,'0')}`),'utf8mb4_general_ci']
+            .filter(name=>(after===null||name>after)&&name.includes(search));
+          const rows=names.slice(0,limit);
+          const next=names.length>limit?rows.at(-1)??null:null;
+          return {...page(['name'],rows.map(name=>[cell(name)]),next?'truncated':'complete'),next};
+        }
+        case 'schemas':if(query.has('manyDatabases')){
+          const names=Array.from({length:208},(_,index)=>`db_${String(index).padStart(3,'0')}`).filter(name=>!request.query.after||name>request.query.after);
+          const rows=names.slice(0,request.query.limit);
+          const next=names.length>rows.length?rows.at(-1)??null:null;
+          return {...page(['name'],rows.map(name=>[cell(name)]),next?'truncated':'complete'),next};
+        }if(query.has('schemaDirectoryError')&&!request.refresh)return {...page([],[],'permissionRequired'),note:'合成目录读取失败。'};return page(['name'],(
+          query.has('mysqlSchemas')?['fixture','information_schema','mysql','performance_schema','sys']:['public','sales','main']
+        ).map(name=>[cell(name)]));
         case 'objects':{
+          const search=request.query.search.toLocaleLowerCase();
+          const matches=(name:string,kind:string)=>!search||`${name} ${kind}`.toLocaleLowerCase().includes(search);
           if(query.has('emptyObjects'))return page(['name','kind'],[]);
           if(query.has('relationLarge')){
             if(request.query.schema==='sales')return page(['name','kind'],[[cell('customers'),cell('table')]]);
             return page(['name','kind'],Array.from({length:100},(_,index)=>[cell(`large_${String(index).padStart(3,'0')}`),cell('table')]));
           }
           if(request.query.schema==='sales')return page(['name','kind'],[[cell('customers'),cell('table')]]);
-          return page(['name','kind'],[[cell('orders'),cell('table')],[cell('order_view'),cell('view')]]);
+          return page(['name','kind'],[['orders','table'],['order_view','view']].filter(([name,kind])=>matches(name,kind)).map(([name,kind])=>[cell(name),cell(kind)]));
         }
         case 'columns':return page(['name','ordinal','type','not_null','default_value','pk','hidden'],[[cell('id'),cell('1'),cell('integer'),cell('true'),cell(null),cell('1'),cell('0')],[cell('name'),cell('2'),cell('text'),cell('false'),cell(null),cell('0'),cell('0')]]);
         case 'indexes':return page(['index_name','is_unique','is_primary','is_valid','position','column_name','is_key','descending','nulls_first','expression','predicate','definition'],[[cell('orders_pkey'),cell('true'),cell('true'),cell('true'),cell('1'),cell('id'),cell('true'),cell('false'),cell('false'),cell(null),cell(null),cell('CREATE UNIQUE INDEX orders_pkey ON orders(id)')]]);
@@ -163,73 +194,62 @@ mockIPC((command,args:Record<string,unknown>)=>{
       if(query.has('browseSlow')){return new Promise((_,reject)=>{setTimeout(()=>reject({code:'database_browse_cancelled',message:'表浏览计数已取消。'}),4000);});}
       // Real browse requests use either a keyset cursor or a bounded OFFSET.
       const first=!request.after&&request.offset===0;
+      if(query.has('browseLarge')){
+        const start=request.after?Number(request.after[0]):request.offset;
+        return {statements:[{sql:'SELECT generated_fixture_page LIMIT 501',parameters:request.filters.flatMap(filter=>filter.value===null?[]:[filter.value])}],mode:'keyset',offset:0,columns:request.columns,rows:Array.from({length:500},(_,i)=>request.columns.map((_,column)=>({text:column===0?String(start+i+1):`row-${start+i+1}`,truncated:false}))),hasMore:true,next:[String(start+500)],count:null,live:true,note:'实时分页，不是一致快照。'};
+      }
       const all=first
        ?[[{text:'1',truncated:false},{text:"x');DROP TABLE orders;--",truncated:false}],[{text:'2',truncated:false},{text:null,truncated:false}]]
        :[[{text:'3',truncated:false},{text:'alpha',truncated:false}]];
       const rows=all.map(row=>row.slice(0,request.columns.length));
-      return {mode:'offset',offset:first?0:2,columns:request.columns,rows,hasMore:first,next:first?request.sorts.map(()=>'2'):null,count:request.count?'2':null,live:true,note:'实时分页，不是一致快照。'};
+      return {statements:[{sql:'SELECT generated_fixture_page LIMIT 501',parameters:request.filters.flatMap(filter=>filter.value===null?[]:[filter.value])}],mode:'offset',offset:first?0:2,columns:request.columns,rows,hasMore:first,next:first?request.sorts.map(()=>'2'):null,count:request.count?'2':null,live:true,note:'实时分页，不是一致快照。'};
     }
     case "database_cancel_browse":return true;
-    case "database_browse_state":return query.has('browseState')?{schema:'public',table:'orders'}:null;
-    case "database_save_browse_state":return;
-    case "database_save_space": {if(query.has("spaceSaveError"))throw {code:"database_storage",message:"合成空间保存失败。"};const space=args.space as DatabaseSpace;spaces=spaces.filter(s=>s.id!==space.id);spaces.splice(Math.min(Number(args.position),spaces.length),0,space);return;}
-    case "database_delete_space":spaces=spaces.filter(s=>s.id!==args.id);return;
+    case "database_browse_state":return browseStates.get(args.profileId as string)??(query.has('browseState')?{schema:'public',table:'orders'}:null);
+    case "database_save_browse_state":browseStates.set(args.profileId as string,{schema:args.schema as string|null,table:args.table as string});return;
     case "database_delete_profile":profiles=profiles.filter(p=>p.id!==args.id);return false;
     case "database_retry_credential_cleanup":return false;
     case "database_open_session": {
-      const r=args.request as {profileId:string;expectedRevision:string};
-      const session:DatabaseSession={...structuredClone(databaseContractFixture.session),id:`session-${databaseSessionSequence++}`,profileId:r.profileId,profileRevision:r.expectedRevision,transactionState:query.has("transaction")?"open":"idle"};sessions.push(session);return structuredClone(session);
+      const r=args.request as {profileId:string;expectedRevision:string;database?:string};
+      const session:DatabaseSession={...structuredClone(databaseContractFixture.session),id:`session-${databaseSessionSequence++}`,profileId:r.profileId,profileRevision:r.expectedRevision,transactionState:query.has("transaction")?"open":"idle"};sessions.push(session);sessionDatabases.set(session.id,r.database??(query.has("emptyDatabase")?(initialEngine==="postgres"?"postgres":""):"fixture"));return structuredClone(session);
     }
 
 
-    case "database_production_status": {
-      const target=args.target as {sessionId:string};const remaining=Math.max(0,Math.ceil(((grants.get(target.sessionId)??0)-performance.now())/1000));
-      return {production:profiles.find(profile=>profile.id===sessions.find(session=>session.id===target.sessionId)?.profileId)?.config.environment==="production",locked:remaining===0,remainingSeconds:remaining||null,writeTransaction:false,auditIncomplete:false,context:{database:"fixture",currentUser:"synthetic",currentSchema:"public",searchPath:"public"}};
+    case "database_execution_context": {const target=args.target as {sessionId:string};return {database:sessionDatabases.get(target.sessionId)??'fixture',currentUser:'synthetic',currentSchema:'public',searchPath:'public'};}
+    case "database_prepare_grid_edit":{const r=args.request as import('../../src/models/databaseEdit').GridEditRequest;return 'BEGIN;\n'+r.changes.map(c=>'UPDATE "public"."orders" SET '+c.values.map(f=>'"'+f.column+'" = '+(f.value===null?'NULL':"'"+f.value.replaceAll("'","''")+"'")).join(', ')+' WHERE "id" = 1').join(';\n')+';\nCOMMIT;';}
+    case "database_execute_grid_edit":{
+      const request=args.request as import('../../src/models/databaseEdit').GridEditRequest;
+      const identity={queryId:crypto.randomUUID(),...request.target,subscriptionGeneration:crypto.randomUUID(),ownerWindow:'main'};
+      const events=args.events as {onmessage:(event:DatabaseQueryEvent)=>void};
+      const outcome=query.has('gridUnknown')?'unknown':query.has('gridConflict')?'failed':'done';
+      const complete=()=>{gridCommitted=outcome==='done';events.onmessage({query:identity,body:{kind:'finished',outcome,rowsRead:'0',elapsedMicros:'1000',truncation:null,transactionState:'idle',failure:outcome==='done'?null:{code:'database_grid_edit',message:outcome==='unknown'?'写入结果未知，请检查数据库。':'原始行已变化，本批更改已回滚。'}}});};if(query.has('holdGridEdit'))finishGrid=complete;else setTimeout(complete,10);
+      return identity;
     }
-    case "database_prepare_approval": {
-      const request=args.request as {target:{sessionId:string;sessionGeneration:string};sql:string};
-      // Mirror the backend classifier: plain EXPLAIN is a read; an actual-plan
-      // analysis inherits the explained statement's side effects.
-      const normalized=request.sql.trim().toLowerCase();
-      const analyzed=/^explain\s*(\([^)]*analyze[^)]*\)|analyze\b)/.test(normalized);
-      const read=normalized.startsWith("select")||(!analyzed&&normalized.startsWith("explain"));
-      if(read)return null;
-      if(query.has("approvalReject"))throw {code:"database_production_locked",message:"生产连接已锁定，本次 SQL 包含写入或无法确认的语句。"};
-      const session=sessions.find(s=>s.id===request.target.sessionId)!;const profile=profiles.find(p=>p.id===session.profileId)!;
-      const snapshot:DatabaseProductionApproval={approvalId:crypto.randomUUID(),target:request.target,profileId:profile.id,profileRevision:profile.revision,config:profile.config,sql:request.sql,statementCount:1,risks:/^\s*(update|delete)/i.test(request.sql)&&!request.sql.toLowerCase().includes("where")?["missingWhere"]:/^\s*(drop|alter|truncate)/i.test(request.sql)?["destructiveDdl"]:[],expiresInSeconds:query.has("approvalExpired")?0:60,unlockRequired:(grants.get(session.id)??0)<=performance.now(),context:{database:"fixture",currentUser:"synthetic",currentSchema:"public",searchPath:"public"}};
-      approvals.set(snapshot.approvalId,{snapshot,confirmed:false,until:performance.now()+60000});return snapshot;
-    }
-    case "database_confirm_approval": {
-      const request=args.request as ConfirmDatabaseApprovalRequest;const pending=approvals.get(request.approvalId);
-      if(!pending || pending.until<=performance.now() || pending.confirmed || request.target.sessionGeneration!==pending.snapshot.target.sessionGeneration)throw {code:"database_approval_invalid",message:"审批已失效，请重新确认。"};
-      const unlocked=(grants.get(request.target.sessionId)??0)>performance.now();
-      if((!unlocked || request.scope.kind==="timed") && request.connectionName!==pending.snapshot.config.name)throw {code:"database_approval_invalid",message:"连接名不一致。"};
-      if(query.has("auditError"))throw {code:"database_history_store",message:"授权记录保存失败，未发送 SQL。"};
-      if(request.scope.kind==="timed")grants.set(request.target.sessionId,performance.now()+request.scope.seconds*1000);
-      if(request.scope.kind==="once")grants.delete(request.target.sessionId);
-      pending.confirmed=true;return;
-    }
-    case "database_discard_approval":approvals.delete(args.approvalId as string);return;
-    case "database_relock": {const target=args.target as {sessionId:string};grants.delete(target.sessionId);for(const [id,p]of approvals)if(p.snapshot.target.sessionId===target.sessionId)approvals.delete(id);return;}
     case "database_execute_query": {
-      const r=args.request as {target:{sessionId:string;sessionGeneration:string};sql:string;approvalId:string|null};
-      if (!r.sql.trim().toLowerCase().startsWith("select")) {
-        const pending=approvals.get(r.approvalId??"");approvals.delete(r.approvalId??"");
-        if(!pending?.confirmed || pending.snapshot.sql!==r.sql || pending.snapshot.target.sessionId!==r.target.sessionId || pending.until<=performance.now())throw {code:"database_production_locked",message:"生产操作需要逐次审批。"};
-      }
+      const r=args.request as {target:{sessionId:string;sessionGeneration:string};sql:string};
+      if(query.has('rejectRequery')&&/^SELECT rejected/i.test(r.sql))throw {code:'database_session_busy',message:'合成查询未被接纳。'};
       const identity:DatabaseQuerySubscription={queryId:`query-${calls.length}`,sessionId:r.target.sessionId,sessionGeneration:r.target.sessionGeneration,subscriptionGeneration:crypto.randomUUID(),ownerWindow:"main"};
       const events=args.events as {onmessage:(event:DatabaseQueryEvent)=>void};
       activeFixtureQueries.set(identity.sessionId,identity.queryId);const currentSession=sessions.find(session=>session.id===identity.sessionId);if(currentSession)currentSession.status="running";
-      const send=(body:DatabaseQueryEvent["body"])=>{if(body.kind==="finished"&&activeFixtureQueries.get(identity.sessionId)===identity.queryId&&currentSession){currentSession.status=body.outcome==="unknown"?"invalidated":"ready";currentSession.transactionState=body.transactionState;}events.onmessage({query:identity,body});};
+      const send=(body:DatabaseQueryEvent["body"])=>{if(body.kind==="finished"&&activeFixtureQueries.get(identity.sessionId)===identity.queryId&&currentSession){currentSession.status=body.outcome==="unknown"?"invalidated":"ready";currentSession.transactionState=body.transactionState;}const deliver=()=>events.onmessage({query:identity,body});if(query.has('lateQueryEvents'))setTimeout(deliver,40);else deliver();};
+      if(query.has('emptyRequery')&&/^SELECT empty/i.test(r.sql)){send({kind:'finished',outcome:'done',rowsRead:'0',elapsedMicros:'1',truncation:null,transactionState:'idle',failure:null});return identity;}
       send({kind:"queued"});send({kind:"started"});
       lateMessages.push(()=>{send({kind:"message",statementIndex:0,message:"STALE MUST NOT SHOW"});send({kind:"columns",resultSetId:"stale",columns:[{name:"stale",typeName:"text",nullable:null,origin:null}]});send({kind:"finished",outcome:"unknown",rowsRead:"999999",elapsedMicros:"1",truncation:null,transactionState:"unknown",failure:null});});
       if(query.has("messages"))for(let i=0;i<1000;i++)send({kind:"message",statementIndex:0,message:`synthetic message ${i} <script>plain text</script>`});
+      if(query.has('editableResult')){
+        send({kind:'columns',resultSetId:'1',columns:['id','name'].map(name=>({name,typeName:name==='id'?'integer':'text',nullable:name!=='id',origin:{schema:'public',table:'orders',column:name}}))});
+        const count=query.has('editableLarge')?500:2;
+        const packed=(values:string[],valueKind:'integer'|'text')=>{let end=0;return {valueKind,data:btoa(values.join('')),ends:values.map(value=>end+=value.length),nulls:Array(Math.ceil(count/8)).fill(0),truncated:Array(Math.ceil(count/8)).fill(0)};};
+        send({kind:'batch',resultSetId:'1',sequence:'1',batch:{rowCount:count,columns:[packed(Array.from({length:count},(_,i)=>String(i+1)),'integer'),packed(Array.from({length:count},(_,i)=>i===0?'alice':i===1?'bob':`name_${i+1}`),'text')]}});
+        send({kind:'finished',outcome:'done',rowsRead:String(count),elapsedMicros:'1000',truncation:null,transactionState:'idle',failure:null});return identity;
+      }
       const originColumns=query.has('relationRow')?[
        {name:'id',typeName:'int8',nullable:null,origin:{schema:'public',table:'orders',column:'id'}},
        ...Array.from({length:99},(_,i)=>({name:`column_${i+1}`,typeName:'text',nullable:null,origin:null})),
       ]:Array.from({length:100},(_,i)=>({name:`column_${i}`,typeName:i===0?"int8":"text",nullable:null,origin:null}));
       send({kind:"columns",resultSetId:"1",columns:originColumns});
       finishQuery=()=>send({kind:"finished",outcome:"cancelled",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:null});
+      if(query.has("schemaSwitchFail")&&/^(USE|SET search_path)/i.test(r.sql)){send({kind:"finished",outcome:"failed",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:{code:"database_sql",message:"合成目录切换失败。"}});return identity;}
       if(!r.sql.trim().toLowerCase().startsWith("select")) {send({kind:"affected",statementIndex:0,rowsAffected:"3"});send({kind:"finished",outcome:"done",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:null});return identity;}
       if(!query.has("hold")) {
         for(let block=0;block<50;block++)send({kind:"batch",resultSetId:"1",sequence:String(block+1),batch:{rowCount:200,columns:Array.from({length:100},(_,col)=>{
@@ -249,20 +269,40 @@ mockIPC((command,args:Record<string,unknown>)=>{
     }
     case "database_acknowledge_batch":return;
     case "database_cancel_query":finishQuery?.();return true;
-    case "database_get_session": {const target=args.target as {sessionId:string};return structuredClone(sessions.find(session=>session.id===target.sessionId));}
+    case "database_get_session": {if(gridCommitted&&query.has('gridStatusFail'))throw {code:'database_session_changed',message:'合成状态读取失败。'};const target=args.target as {sessionId:string};return structuredClone(sessions.find(session=>session.id===target.sessionId));}
     case "database_rollback_and_close":sessions=sessions.filter(session=>session.id!==(args.target as {sessionId:string}).sessionId);return {rollbackConfirmed:!query.has("rollbackUnknown"),auditIncomplete:query.has("auditError")};
     case "database_close_session":sessions=sessions.filter(session=>session.id!==(args.target as {sessionId:string}).sessionId);return;
     default:throw new Error(`unexpected fixture command ${command}`);
   }
 });
 document.body.style.margin="0";
+function SidebarFixture(){
+ const sidebar=useSidebarDetails('database',false,false);
+ return <AppLayout titleBar={null} sidebar={null} sidebarVisible={false}
+   sidebarWidth={0} onSidebarWidthChange={()=>{}} rightPanelWidth={0} onRightPanelWidthChange={()=>{}}
+   activityBar={<ActivityBar activeActivity="database" visibleNavigationIcons={['database']}
+     onSelectActivity={()=>{}} sidebarCollapsed={sidebar.collapsed} onToggleSidebar={sidebar.toggle}
+     sidebarContext="database" rightPanel={null} onToggleRightPanel={()=>{}}
+     onNewLocalTerminal={()=>{}} onOpenSettings={()=>{}} onOpenBrowser={()=>{}} onOpenEditor={()=>{}}/>}
+   main={<DatabaseWorkspace active sidebarVisible={!sidebar.collapsed} layoutScope={query.get('scope')??'main'}/>}/>;
+}
+
 function UnifiedFixture(){
  const workspace=useRef<DatabaseWorkspaceHandle|null>(null);const [tabs,setTabs]=useState<WorkspaceTabItem[]>([]);const [surface,setSurface]=useState('database');const [order,setOrder]=useState<string[]>([]);const [dock,setDock]=useState<'right'|'bottom'>('right');const [panelWidth,setPanelWidth]=useState(300);const [panelHeight,setPanelHeight]=useState(240);
  const preparedClose=useRef<Awaited<ReturnType<DatabaseWorkspaceHandle['prepareWindowClose']>>>(null);
- Object.assign(window,{databaseWindowFixture:{async prepare(){setSurface('database');preparedClose.current=await workspace.current!.prepareWindowClose();return !!preparedClose.current;},valid(){return preparedClose.current?.valid()??false;},cancel(){workspace.current?.cancelWindowClose();preparedClose.current=null;},async commit(){try{await preparedClose.current!.commit();}finally{preparedClose.current?.cancel();preparedClose.current=null;}},detach(id:string){workspace.current?.beginDetach(id);},abortDetach(id:string){workspace.current?.abortDetach(id);},forget(id:string){workspace.current?.forget(id);}}});
+ Object.assign(window,{databaseWindowFixture:{async prepare(){setSurface('database');preparedClose.current=await workspace.current!.prepareWindowClose();return !!preparedClose.current;},valid(){return preparedClose.current?.valid()??false;},cancel(){workspace.current?.cancelWindowClose();preparedClose.current=null;},async commit(){try{await preparedClose.current!.commit();}finally{preparedClose.current?.cancel();preparedClose.current=null;}},detach(id:string){return workspace.current!.beginDetach(id);},stage(text:string){workspace.current!.stageHandoff(text);},complete(session:DatabaseSession){sessions=[session];workspace.current!.completeHandoff(session);},abortDetach(id:string){workspace.current?.abortDetach(id);},forget(id:string){workspace.current?.forget(id);}}});
  const changed=useCallback((next:WorkspaceTabItem[])=>setTabs(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next),[]);
  const all:WorkspaceTabItem[]=[{id:'terminal-synthetic',kind:'local',icon:'terminalTool',title:'Terminal',renameValue:'Terminal',active:surface==='terminal'},{id:'sftp-synthetic',kind:'sftp',icon:'folder',title:'SFTP',renameValue:'SFTP',active:surface==='sftp'},...tabs.map(tab=>({...tab,active:surface==='database'&&tab.active}))];const ids=reconcileWorkspaceTabOrder(order,all);all.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));
  const select=(tab:WorkspaceTabItem)=>{if(tab.kind==='database'){setSurface('database');workspace.current?.select(tab.id);}else setSurface(tab.kind==='sftp'?'sftp':'terminal');};
- return <AppLayout titleBar={<div className="titlebar"><WorkspaceTabStrip tabs={all} onSelect={select} onDuplicate={tab=>{setSurface('database');workspace.current?.duplicate(tab.id);}} onRename={(tab,title)=>workspace.current?.rename(tab.id,title)} onClose={tab=>{setSurface('database');workspace.current?.select(tab.id);void workspace.current?.close(tab.id);}} onCloseMany={async selected=>{for(const tab of selected)await workspace.current?.close(tab.id);}} onReorder={(source,target,side)=>setOrder(moveWorkspaceTab(ids,source,target,side))} onDetach={()=>{throw new Error('database detach must not be offered');}}/></div>} activityBar={null} sidebar={null} sidebarVisible={false} sidebarWidth={0} onSidebarWidthChange={()=>{}} rightPanelWidth={panelWidth} onRightPanelWidthChange={setPanelWidth} panelHeight={panelHeight} onPanelHeightChange={setPanelHeight} panelPosition={dock} rightPanel={<div data-testid="assistant-instance"><button onClick={()=>setDock(value=>value==='right'?'bottom':'right')}>移动助手</button><textarea aria-label="助手草稿" defaultValue="Keep assistant draft"/></div>} main={<><div hidden={surface!=='terminal'} data-testid="terminal-instance">Synthetic terminal</div><div hidden={surface!=='sftp'} data-testid="sftp-instance">Synthetic SFTP</div><DatabaseWorkspace ref={workspace} onTabsChange={changed} active={surface==='database'} sidebarVisible={false} layoutScope={query.get('scope')??'main'}/></>}/>;
+ return <AppLayout titleBar={<div className="titlebar"><WorkspaceTabStrip tabs={all} onSelect={select} onDuplicate={tab=>{setSurface('database');workspace.current?.duplicate(tab.id);}} onRename={(tab,title)=>workspace.current?.rename(tab.id,title)} onClose={tab=>{setSurface('database');workspace.current?.select(tab.id);void workspace.current?.close(tab.id);}} onCloseMany={async selected=>{for(const tab of selected)await workspace.current?.close(tab.id);}} onReorder={(source,target,side)=>setOrder(moveWorkspaceTab(ids,source,target,side))} onDetach={()=>{throw new Error('database detach must not be offered');}}/></div>} activityBar={null} sidebar={null} sidebarVisible={false} sidebarWidth={0} onSidebarWidthChange={()=>{}} rightPanelWidth={panelWidth} onRightPanelWidthChange={setPanelWidth} panelHeight={panelHeight} onPanelHeightChange={setPanelHeight} panelPosition={dock} rightPanel={<div data-testid="assistant-instance"><button onClick={()=>setDock(value=>value==='right'?'bottom':'right')}>移动助手</button><textarea aria-label="助手草稿" defaultValue="Keep assistant draft"/></div>} main={<><div hidden={surface!=='terminal'} data-testid="terminal-instance">Synthetic terminal</div><div hidden={surface!=='sftp'} data-testid="sftp-instance">Synthetic SFTP</div><DatabaseWorkspace ref={workspace} onTabsChange={changed} active={surface==='database'} layoutScope={query.get('scope')??'main'}/></>}/>;
 }
-createRoot(document.getElementById("root")!).render(<StrictMode>{query.has('unified')?<UnifiedFixture/>:<div style={{height:"100vh",display:"flex"}}><DatabaseWorkspace active sidebarVisible layoutScope={query.get('scope')??'main'}/></div>}</StrictMode>);
+function PaletteFixture(){
+ const {themeMode,setThemeMode}=useTheme();const palette=useAppPalette();
+ return <div style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg-app)'}}>
+  <div style={{padding:12,display:'flex',gap:24,flexWrap:'wrap',alignItems:'start',borderBottom:'1px solid var(--border-subtle)'}}>
+   <AppPaletteSettings color={palette.paletteColor} preset={palette.palettePreset} onChange={palette.setPaletteColor} onPresetChange={palette.setPalettePreset} onThemeChange={setThemeMode}/>
+   <SegmentedControl label="应用主题" value={themeMode} onChange={setThemeMode} options={[{value:'light',label:'浅色'},{value:'dark',label:'深色'},{value:'system',label:'跟随系统'}]}/>
+  </div><div style={{display:'flex',flex:1,minHeight:0}}><DatabaseWorkspace active/></div>
+ </div>;
+}
+createRoot(document.getElementById("root")!).render(<StrictMode>{query.has('paletteControls')?<PaletteFixture/>:query.has('rail')?<SidebarFixture/>:query.has('browseGrid')?<DatabaseBrowseGrid page={{mode:'keyset',offset:0,columns:Array.from({length:512},(_,i)=>`column-${i+1}`),rows:Array.from({length:500},(_,row)=>Array.from({length:512},(_,column)=>({text:`r${row+1}c${column+1}`,truncated:false}))),hasMore:false,next:null,count:null,live:true,note:null}}/>:query.has('unified')?<UnifiedFixture/>:<div style={{height:"100vh",display:"flex"}}><DatabaseWorkspace active layoutScope={query.get('scope')??'main'}/></div>}</StrictMode>);

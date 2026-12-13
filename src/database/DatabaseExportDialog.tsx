@@ -14,6 +14,8 @@ interface Props {
   source: LoadedExportSource;
   sourceLabel: string;
   rowsTruncated: boolean;
+  /** True when the preview is one page of a larger table, not a clipped query result. */
+  pageTruncated?: boolean;
   valuesTruncated: boolean;
   cell(row:number,column:number):Cell|null;
   row?(row:number):Cell[]|null;
@@ -29,7 +31,7 @@ const FORMAT_OPTIONS=[{value:"csv",label:"CSV"},{value:"jsonl",label:"JSON Lines
  * or failed export never replaces an existing destination: staging happens in
  * the target directory and only a verified commit performs the rename.
  */
-export function DatabaseExportDialog({source,sourceLabel,rowsTruncated,valuesTruncated,cell,row,full,onClose}:Props){
+export function DatabaseExportDialog({source,sourceLabel,rowsTruncated,pageTruncated=false,valuesTruncated,cell,row,full,onClose}:Props){
   const [format,setFormat]=useState<DatabaseExportFormat>("csv");
   const [phase,setPhase]=useState<"choose"|"writing"|"done"|"cancelled"|"failed">("choose");
   const [mode,setMode]=useState<"loaded"|"full">("loaded");
@@ -132,7 +134,7 @@ export function DatabaseExportDialog({source,sourceLabel,rowsTruncated,valuesTru
         {full?<dd><SelectMenu ariaLabel="导出范围" value={mode} onChange={value=>setMode(value as "loaded"|"full")} options={[{value:"loaded",label:"仅当前已加载结果"},{value:"full",label:"重新执行并导出完整结果"}]}/></dd>:null}
       </dl>
       {mode==="full"?<p className="database-warning" role="status">全量导出会在独立只读连接上重新执行这条查询，结果可能与当前预览不同；写入、未知语句和有未结束事务的会话不会被自动重执行。</p>:null}
-      {rowsTruncated?<p className="database-warning" role="status">查询结果曾达到行数或容量上限；这里只导出当前已加载范围，不代表服务器上的完整结果。</p>:null}
+      {pageTruncated?<p className="database-warning" role="status">仅导出当前页；后续页和未加载范围不会包含在文件中。</p>:rowsTruncated?<p className="database-warning" role="status">查询结果曾达到行数或容量上限；这里只导出当前已加载范围，不代表服务器上的完整结果。</p>:null}
       {valuesTruncated?<p className="database-warning" role="status">部分单元格只保留预览；CSV 会标记预览，JSON Lines 使用 truncated 标记，不会冒充完整值。</p>:null}
       {busy?<p className="database-muted" role="status">正在写入 {progress.rows.toLocaleString()} / {progress.total.toLocaleString()} 行 · {(progress.bytes/1024).toFixed(1)} KiB</p>:null}
       {job?<p className="database-muted" role="status">已写入 {Number(job.rows).toLocaleString()} 行 · {(Number(job.bytes)/1024).toFixed(1)} KiB</p>:null}

@@ -51,7 +51,25 @@ fn position(value: Option<&str>) -> Option<u32> {
 }
 
 /// Column type and nullability, keyed by exact column name.
-pub type ColumnInfo = HashMap<String, (String, bool)>;
+#[derive(Clone, Default)]
+pub struct ColumnInfo {
+    values: HashMap<String, (String, bool)>,
+    sqlite_primary: Vec<(String, String, u32)>,
+}
+impl std::ops::Deref for ColumnInfo {
+    type Target = HashMap<String, (String, bool)>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl FromIterator<(String, (String, bool))> for ColumnInfo {
+    fn from_iter<T: IntoIterator<Item = (String, (String, bool))>>(items: T) -> Self {
+        Self {
+            values: items.into_iter().collect(),
+            sqlite_primary: Vec::new(),
+        }
+    }
+}
 
 /// Parses the cached columns page. Returns `None` when metadata is incomplete:
 /// a truncated or unavailable page could silently make a nullable column look
@@ -64,6 +82,7 @@ pub fn column_info(
         page.status == crate::models::database_catalog::DatabaseCatalogStatus::Complete
     })?;
     let mut columns = HashMap::new();
+    let mut sqlite_primary = Vec::new();
     for row in 0..page.rows.len() {
         let name = text(page, row, 0)?;
         if name.is_empty() {
@@ -76,6 +95,11 @@ pub fn column_info(
             }
             _ => truthy(text(page, row, 3)),
         };
+        if engine == KnownDatabaseEngine::Sqlite
+            && let Some(position) = position(text(page, row, 5)).filter(|p| *p > 0)
+        {
+            sqlite_primary.push((name.to_owned(), type_name.to_owned(), position));
+        }
         if columns
             .insert(name.to_owned(), (type_name.to_owned(), not_null))
             .is_some()
@@ -83,7 +107,10 @@ pub fn column_info(
             return None;
         }
     }
-    Some(columns)
+    Some(ColumnInfo {
+        values: columns,
+        sqlite_primary,
+    })
 }
 
 fn key_column(
@@ -123,8 +150,8 @@ fn parse_index_parts(
             parts.valid = true;
             parts.visible = true;
             let column = text(page, row, 5);
-            parts.expression_free &= column.is_some();
             if truthy(text(page, row, 8)) && !truthy(text(page, row, 3)) {
+                parts.expression_free &= column.is_some();
                 let descending = truthy(text(page, row, 6));
                 let (Some(key), Some(position)) = (
                     key_column(engine, column, Some(descending)),
@@ -142,7 +169,11 @@ fn parse_index_parts(
             parts.unique &= truthy(text(page, row, 1));
             parts.valid &= truthy(text(page, row, 3));
             parts.partial |= text(page, row, 10).is_some_and(|value| !value.is_empty());
-            parts.expression_free &= text(page, row, 9).is_none_or(str::is_empty);
+            // pg_get_indexdef also returns a nonempty definition for plain columns.
+            // A real attribute name distinguishes them from expression keys.
+            if truthy(text(page, row, 6)) {
+                parts.expression_free &= text(page, row, 5).is_some_and(|name| !name.is_empty());
+            }
             parts.visible = true;
             if truthy(text(page, row, 6)) {
                 let descending = truthy(text(page, row, 7));
@@ -175,10 +206,15 @@ fn parse_index_parts(
             parts.valid = true;
             parts.partial = false;
             parts.expression_free &= text(page, row, 7).is_none_or(str::is_empty);
-            // information_schema.STATISTICS.IS_VISIBLE is YES/NO; a missing
-            // value (older MariaDB) means the index is visible.
-            parts.visible &=
-                text(page, row, 8).is_none_or(|value| value.eq_ignore_ascii_case("YES"));
+            // MySQL reports IS_VISIBLE=YES; MariaDB reports IGNORED=NO.
+            // Missing visibility metadata cannot prove an index usable.
+            parts.visible &= text(page, row, 8).is_some_and(|value| {
+                value.eq_ignore_ascii_case(if engine == KnownDatabaseEngine::Mariadb {
+                    "NO"
+                } else {
+                    "YES"
+                })
+            });
             if text(page, row, 5).is_some_and(|value| !value.is_empty()) {
                 // Prefix parts cannot serve a full-value sort.
                 parts.expression_free = false;
@@ -244,9 +280,14 @@ pub fn unique_key(
     let indexes = indexes.filter(|page| {
         page.status == crate::models::database_catalog::DatabaseCatalogStatus::Complete
     });
-    let Some(indexes) = indexes else {
-        return sqlite_rowid_key(engine, columns, sorts);
-    };
+    let indexes = indexes?;
+    let rowid = sqlite_rowid_key(engine, columns, indexes);
+    let mut known_columns = columns.clone();
+    if let Some(name) = &rowid
+        && let Some((_, not_null)) = known_columns.values.get_mut(name)
+    {
+        *not_null = true;
+    }
     let mut grouped: HashMap<&str, IndexParts> = HashMap::new();
     for row in 0..indexes.rows.len() {
         let Some(name) = text(indexes, row, 0) else {
@@ -263,31 +304,58 @@ pub fn unique_key(
         });
         parse_index_parts(engine, indexes, row, parts);
     }
-    for parts in grouped.into_values() {
-        if parts.malformed
-            || !parts.unique
-            || !parts.valid
-            || parts.partial
-            || !parts.expression_free
-            || !parts.visible
-        {
-            continue;
-        }
-        let mut keys = parts.keys;
-        keys.sort_by_key(|(position, _)| *position);
-        let keys = keys.into_iter().map(|(_, key)| key).collect::<Vec<_>>();
-        if matches(&keys, sorts, columns)
+    let candidates = grouped
+        .into_values()
+        .filter(|p| !p.malformed && p.valid && !p.partial && p.expression_free && p.visible)
+        .filter_map(|parts| {
+            let mut ordered = parts.keys;
+            ordered.sort_by_key(|(position, _)| *position);
+            if ordered.is_empty() || ordered.windows(2).any(|pair| pair[1].0 != pair[0].0 + 1) {
+                return None;
+            }
+            let keys: Vec<_> = ordered.into_iter().map(|(_, key)| key).collect();
+            let mut names = std::collections::HashSet::new();
+            if keys.iter().any(|key| !names.insert(key.name.clone())) {
+                return None;
+            }
+            Some((parts.unique, keys))
+        })
+        .collect::<Vec<_>>();
+    let mut proofs = candidates
+        .iter()
+        .filter(|(unique, keys)| {
+            *unique
+                && keys.iter().all(|key| {
+                    known_columns
+                        .get(&key.name)
+                        .is_some_and(|(_, not_null)| *not_null)
+                })
+        })
+        .map(|(_, keys)| keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    if let Some(name) = &rowid {
+        proofs.push(vec![name.clone()]);
+    }
+    for (_, keys) in candidates {
+        let unique = proofs.iter().any(|proof| {
+            proof
+                .iter()
+                .all(|name| keys.iter().any(|key| &key.name == name))
+        });
+        if unique
+            && matches(&keys, sorts, &known_columns)
             && keys.iter().all(|key| {
-                let Some((type_name, _)) = columns.get(&key.name) else {
-                    return false;
-                };
-                types_usable(engine, type_name)
+                known_columns
+                    .get(&key.name)
+                    .is_some_and(|(ty, _)| types_usable(engine, ty))
             })
         {
             return Some(keys.into_iter().map(|key| key.name).collect());
         }
     }
-    sqlite_rowid_key(engine, columns, sorts)
+    rowid
+        .filter(|name| sorts.len() == 1 && sorts[0].column == *name)
+        .map(|name| vec![name])
 }
 
 fn types_usable(engine: KnownDatabaseEngine, type_name: &str) -> bool {
@@ -306,16 +374,23 @@ fn types_usable(engine: KnownDatabaseEngine, type_name: &str) -> bool {
 fn sqlite_rowid_key(
     engine: KnownDatabaseEngine,
     columns: &ColumnInfo,
-    sorts: &[DatabaseBrowseSort],
-) -> Option<Vec<String>> {
-    if engine != KnownDatabaseEngine::Sqlite || sorts.len() != 1 {
+    indexes: &DatabaseCatalogPage,
+) -> Option<String> {
+    if engine != KnownDatabaseEngine::Sqlite || columns.sqlite_primary.len() != 1 {
         return None;
     }
-    let (name, (type_name, _)) = columns.get_key_value(&sorts[0].column)?;
-    if !type_name.eq_ignore_ascii_case("INTEGER") {
+    let (name, ty, position) = &columns.sqlite_primary[0];
+    if *position != 1
+        || !ty.eq_ignore_ascii_case("INTEGER")
+        || indexes
+            .rows
+            .iter()
+            .enumerate()
+            .any(|(row, _)| text(indexes, row, 2) == Some("pk"))
+    {
         return None;
     }
-    Some(vec![name.clone()])
+    Some(name.clone())
 }
 
 /// PostgreSQL `format_type` output is server-supplied, but still restricted to
@@ -397,7 +472,7 @@ mod tests {
                 Some("true"),
                 Some("false"),
                 Some("false"),
-                Some(""),
+                Some("tenant"),
                 Some(""),
                 Some(""),
             ],
@@ -411,7 +486,7 @@ mod tests {
                 Some("true"),
                 Some("false"),
                 Some("false"),
-                Some(""),
+                Some("id"),
                 Some(""),
                 Some(""),
             ],
@@ -636,11 +711,34 @@ mod tests {
             ),
             None
         );
-        let rowid = columns(&[("id", "INTEGER", true), ("value", "TEXT", false)]);
+        let rowid = column_info(
+            KnownDatabaseEngine::Sqlite,
+            Some(&page(vec![
+                vec![
+                    Some("id"),
+                    Some("0"),
+                    Some("INTEGER"),
+                    Some("0"),
+                    None,
+                    Some("1"),
+                    Some("0"),
+                ],
+                vec![
+                    Some("value"),
+                    Some("1"),
+                    Some("TEXT"),
+                    Some("0"),
+                    None,
+                    Some("0"),
+                    Some("0"),
+                ],
+            ])),
+        )
+        .unwrap();
         assert_eq!(
             unique_key(
                 KnownDatabaseEngine::Sqlite,
-                None,
+                Some(&page(vec![])),
                 Some(&rowid),
                 &sorts(&[(
                     "id",

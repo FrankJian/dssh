@@ -14,6 +14,8 @@ use crate::{
     },
 };
 
+static BROWSE_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// Drops a registered count token only if it still belongs to this task. This
 /// prevents a late completion from clearing a newer browse on the same session.
 struct BrowseRegistration {
@@ -131,11 +133,17 @@ impl DatabaseManager {
                 binding.config.engine.known().ok_or_else(changed)?,
             )
         };
+        let _read_slot = BROWSE_READS.try_acquire().map_err(|_| {
+            AppError::new(
+                "database_browse_busy",
+                "表浏览任务已达并发上限，请稍后刷新。",
+            )
+        })?;
         let unique = self.browse_unique_key(owner, engine, &request).await?;
         let plan = BrowsePlan::build_with_unique(engine, &request, unique.as_ref())?;
         // Always an independent, physical read-only connection: browsing never
         // touches the user's transaction, session settings or temporary tables.
-        config.environment = DatabaseEnvironment::Production;
+        config.read_only = true;
         let ssh = self.ssh_for(&config).await?;
         let connection = tokio::select! {
             biased;
@@ -183,18 +191,30 @@ impl DatabaseManager {
         }
         let probe = result.rows.len() > usize::from(request.limit);
         result.rows.truncate(usize::from(request.limit));
-        let next = if probe {
-            page_cursor(&request, result.rows.last())
-        } else {
-            None
-        };
+        let next =
+            if probe && plan.mode == crate::models::database_browse::DatabaseBrowseMode::Keyset {
+                page_cursor(&request, result.rows.last())
+            } else {
+                None
+            };
         let count = result.count;
         let note = if count.is_some() {
             "实时分页与显式计数可能因并发变化而略有差异；不是一致快照。"
         } else {
             "实时分页，不是一致快照；刷新后从当前位置重新读取。"
         };
+        let mut statements = vec![crate::models::database_browse::DatabaseBrowseStatement {
+            sql: plan.sql.clone(),
+            parameters: plan.params.clone(),
+        }];
+        if let Some(sql) = &plan.count_sql {
+            statements.push(crate::models::database_browse::DatabaseBrowseStatement {
+                sql: sql.clone(),
+                parameters: plan.count_params.clone(),
+            });
+        }
         Ok(DatabaseBrowsePage {
+            statements,
             mode: plan.mode,
             offset: plan.offset,
             columns: request.columns.clone(),
@@ -512,7 +532,7 @@ fn browse_result() -> AppError {
 mod tests {
     use super::*;
     use crate::database::manager::{
-        production_tests::{execute, target},
+        execution_tests::{execute, target},
         sqlite_tests::{open, setup},
     };
 
@@ -537,7 +557,7 @@ mod tests {
 
     #[tokio::test]
     async fn browse_pages_real_sqlite_without_touching_the_user_transaction() {
-        let (_directory, _repository, profile, manager) = setup(false);
+        let (_directory, _repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
         execute(&manager,&session,"INSERT INTO sample SELECT 2,'two' UNION ALL SELECT 3,NULL UNION ALL SELECT 4,'x'');DROP TABLE sample;--'",None).await.unwrap();
         execute(
@@ -550,7 +570,7 @@ mod tests {
         .unwrap();
         let mut request = request(&session);
         let first = manager.browse("window-a", request.clone()).await.unwrap();
-        assert_eq!(first.mode, DatabaseBrowseMode::Offset);
+        assert_eq!(first.mode, DatabaseBrowseMode::Keyset);
         assert!(first.live);
         assert_eq!(first.rows.len(), 2);
         assert_eq!(
@@ -598,6 +618,11 @@ mod tests {
         let filtered = manager.browse("window-a", count).await.unwrap();
         assert_eq!(filtered.count.as_deref(), Some("1"));
         assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.statements.len(), 2);
+        assert!(filtered.statements[0].sql.contains("instr("));
+        assert!(!filtered.statements[0].sql.contains("DROP TABLE sample"));
+        assert_eq!(filtered.statements[0].parameters, vec!["DROP TABLE sample"]);
+        assert!(filtered.statements[1].sql.contains("COUNT"));
         assert_eq!(
             filtered.rows[0][1].text.as_deref(),
             Some("x');DROP TABLE sample;--")
@@ -637,7 +662,7 @@ mod tests {
     /// non-unique sort falls back to bounded OFFSET.
     #[tokio::test]
     async fn browse_uses_a_real_composite_unique_index_and_falls_back_without_one() {
-        let (_directory, _repository, profile, manager) = setup(false);
+        let (_directory, _repository, profile, manager) = setup();
         let session = open(&manager, &profile, "window-a").await;
         execute(
             &manager,
@@ -719,6 +744,55 @@ mod tests {
         unordered.after = Some(vec![Some("x".into())]);
         let offset = manager.browse("window-a", unordered).await.unwrap();
         assert_eq!(offset.mode, DatabaseBrowseMode::Offset);
+    }
+
+    #[tokio::test]
+    async fn real_metadata_never_treats_ordinary_integer_or_nullable_unique_as_total_order() {
+        let (_directory, _repository, profile, manager) = setup();
+        let session = open(&manager, &profile, "window-a").await;
+        execute(&manager, &session, "CREATE TABLE duplicates(n INTEGER,payload TEXT);INSERT INTO duplicates VALUES(1,'first'),(1,'second'),(2,'last');CREATE TABLE nullable(k TEXT UNIQUE,payload TEXT);INSERT INTO nullable VALUES(NULL,'first'),(NULL,'second'),('z','last');CREATE TABLE descending(id INTEGER PRIMARY KEY DESC,payload TEXT);INSERT INTO descending VALUES(NULL,'first'),(NULL,'second'),(2,'last');CREATE TABLE tied(id INTEGER PRIMARY KEY,k TEXT);CREATE INDEX tied_order ON tied(k,id);INSERT INTO tied VALUES(1,NULL),(2,NULL),(3,'z')", None).await.unwrap();
+        for (table, column) in [("duplicates", "n"), ("nullable", "k"), ("descending", "id")] {
+            let mut req = request(&session);
+            req.table = table.into();
+            req.columns = vec![column.into(), "payload".into()];
+            req.sorts[0].column = column.into();
+            req.sorts[0].nulls = DatabaseBrowseNulls::First;
+            req.limit = 1;
+            let mut values = Vec::new();
+            for offset in 0..3 {
+                req.offset = offset;
+                let page = manager.browse("window-a", req.clone()).await.unwrap();
+                assert_eq!(page.mode, DatabaseBrowseMode::Offset, "{table}");
+                assert!(page.next.is_none());
+                values.push(page.rows[0][1].text.clone().unwrap());
+            }
+            assert_eq!(values, vec!["first", "second", "last"]);
+        }
+        // Nullable leading keys are safe only with a proven non-null unique tie-breaker.
+        let mut req = request(&session);
+        req.table = "tied".into();
+        req.columns = vec!["k".into(), "id".into()];
+        req.sorts = vec![
+            DatabaseBrowseSort {
+                column: "k".into(),
+                direction: DatabaseBrowseDirection::Asc,
+                nulls: DatabaseBrowseNulls::First,
+            },
+            DatabaseBrowseSort {
+                column: "id".into(),
+                direction: DatabaseBrowseDirection::Asc,
+                nulls: DatabaseBrowseNulls::Last,
+            },
+        ];
+        req.limit = 1;
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let page = manager.browse("window-a", req.clone()).await.unwrap();
+            assert_eq!(page.mode, DatabaseBrowseMode::Keyset);
+            ids.push(page.rows[0][1].text.clone().unwrap());
+            req.after = page.next;
+        }
+        assert_eq!(ids, vec!["1", "2", "3"]);
     }
 
     async fn catalog_indexes(

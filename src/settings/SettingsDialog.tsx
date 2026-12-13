@@ -1,3 +1,5 @@
+import type {AppPalettePresetId} from '../theme/appPalettePresets';
+import { AgentAttentionSettings } from "./AgentAttentionSettings";
 import { SETTINGS_CATEGORIES, type SettingsCategory } from "./settingsCategories";
 export { SETTINGS_CATEGORIES } from "./settingsCategories";
 export type { SettingsCategory } from "./settingsCategories";
@@ -93,6 +95,8 @@ interface SettingsDialogProps {
   initialCategory?: SettingsCategory;
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
+  appPalettePreset: AppPalettePresetId | null;
+  onAppPalettePresetChange:(preset:AppPalettePresetId|null)=>void;
   appPaletteColor: string | null;
   onAppPaletteColorChange: (color: string | null) => void;
   navigationIcons: readonly NavigationIconId[];
@@ -222,6 +226,8 @@ export function SettingsDialog({
   onTerminalWorkspaceRightInsetChange,
   onTerminalWorkspaceBottomInsetChange,
   onThemeChange,
+  appPalettePreset,
+  onAppPalettePresetChange,
   appPaletteColor,
   onAppPaletteColorChange,
   navigationIcons,
@@ -564,7 +570,7 @@ export function SettingsDialog({
                       }))}
                     />
                   </section>
-                  <AppPaletteSettings color={appPaletteColor} onChange={onAppPaletteColorChange} />
+                  <AppPaletteSettings color={appPaletteColor} preset={appPalettePreset} onChange={onAppPaletteColorChange} onPresetChange={onAppPalettePresetChange} onThemeChange={onThemeChange} />
                 </div>
 
                 <div className="appearance-settings__recent" title={`默认 ${RECENT_CONNECTIONS_DEFAULT_LIMIT} 个，调整后立即生效，不会删除连接记录。`}>
@@ -681,6 +687,7 @@ export function SettingsDialog({
 
                 <section className="terminal-settings__group" aria-label="终端通知">
                   <h4>通知</h4>
+                  <AgentAttentionSettings />
                   <label className="terminal-settings__toggle-row">
                     <span><strong>后台任务完成通知</strong><small>后台标签的命令完成后显示通知，点击可切回该标签。</small></span>
                     <SettingsSwitch

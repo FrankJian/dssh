@@ -21,3 +21,9 @@ test('browse contracts reject injected SQL, stale owners, over-budget pages and 
  for(const patch of [{mode:'missing'},{hasMore:'yes'},{rows:[[{text:'x',truncated:false}]]},{rows:[[{text:'x',truncated:false},{text:'y',truncated:false,secret:'synthetic'}]]},{count:'-1'},{live:false},{next:['x'],rows:[[{text:'1',truncated:false}]]},{rows:Array(501).fill(page.rows[0])}])assert.throws(()=>parseDatabaseBrowsePage({...page,...patch}));
  assert.throws(()=>parseDatabaseBrowsePage({...page,columns:['id'],rows:[[{text:'x'.repeat(4097),truncated:false}]]}));
 });
+
+test('browse execution output preserves bound parameters without interpolating values',()=>{
+ const statements=[{sql:'SELECT * FROM "orders" WHERE name = $1 LIMIT 501',parameters:["x');DROP TABLE orders;--"]}];
+ assert.deepEqual(parseDatabaseBrowsePage({...page,statements}).statements,statements);
+ for(const invalid of [[{sql:'x',parameters:['x'.repeat(4097)]}],Array(3).fill(statements[0]),[{sql:'x',parameters:[],ownerWindow:'other'}]])assert.throws(()=>parseDatabaseBrowsePage({...page,statements:invalid}));
+});

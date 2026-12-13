@@ -9,6 +9,7 @@ import type { TerminalOutputListener } from "./useTerminalSessions";
 const MIN_RATIO = 0.12;
 
 interface PaneGridProps {
+  attentionSessionIds?: ReadonlySet<string>;
   layout: PaneLayout;
   focusedPaneId: string | null;
   /** Temporarily render one leaf while preserving the underlying pane tree. */
@@ -34,6 +35,7 @@ interface PaneGridProps {
 }
 
 export function PaneGrid({
+  attentionSessionIds,
   layout,
   focusedPaneId,
   zoomedPaneId,
@@ -145,6 +147,7 @@ export function PaneGrid({
           onMouseDownCapture={() => onFocusPane(node.sessionId)}
           role="group"
         >
+          {attentionSessionIds?.has(node.sessionId) ? <span className="agent-attention-pane" role="status">需要处理</span> : null}
           <div className="pane__body">
             <Suspense fallback={<div className="terminal-loading">正在加载终端...</div>}>
               <LazyTerminalView

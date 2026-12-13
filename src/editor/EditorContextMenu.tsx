@@ -5,7 +5,7 @@ import { handleMenuNavigation } from "../ui/menuNavigation";
 import type { EditorMenuItem } from "./EditorActionMenu";
 
 export interface EditorMenuAnchor { x: number; y: number; target: HTMLElement }
-export function EditorContextMenu({ anchor, items, onClose }: { anchor: EditorMenuAnchor; items: EditorMenuItem[]; onClose(): void }) {
+export function EditorContextMenu({ anchor, items, onClose, ariaLabel="文件树操作" }: { ariaLabel?:string; anchor: EditorMenuAnchor; items: EditorMenuItem[]; onClose(): void }) {
   const entries = items.filter(item => !item.disabled);
   const menu = useRef<HTMLDivElement>(null);
   const close = useRef(onClose); close.current = onClose;
@@ -25,7 +25,7 @@ export function EditorContextMenu({ anchor, items, onClose }: { anchor: EditorMe
   }, []);
   useEffect(() => { if (!entries.length) close.current(); }, [entries.length]);
   if (!entries.length) return null;
-  return createPortal(<div className="context-menu is-glass-overlay editor-action-menu editor-tree-menu" ref={menu} role="menu" aria-label="文件树操作" tabIndex={-1}
+  return createPortal(<div className="context-menu is-glass-overlay editor-action-menu editor-tree-menu" ref={menu} role="menu" aria-label={ariaLabel} tabIndex={-1}
     onContextMenu={(event) => event.preventDefault()} onKeyDown={(event) => handleMenuNavigation(event, () => dismiss(true))}>
     {entries.map((item, index) => <div key={item.id} role="presentation">
       {index > 0 && item.section && entries[index - 1]?.section !== item.section ? <div className="editor-menu-separator" role="separator" /> : null}

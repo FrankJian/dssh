@@ -1,13 +1,10 @@
 import { invokeCommand } from "./tauri.ts";
-import type { DatabaseProfile, DatabaseSpace, DatabaseSession, DatabaseQueryTarget, SaveDatabaseProfileRequest, SaveDatabaseProfileResult, TestDatabaseConnectionRequest, DatabaseConnectionTestResult, OpenDatabaseSessionRequest } from "../models/database.ts";
+import type { DatabaseProfile, DatabaseSession, DatabaseQueryTarget, SaveDatabaseProfileRequest, SaveDatabaseProfileResult, TestDatabaseConnectionRequest, DatabaseConnectionTestResult, OpenDatabaseSessionRequest } from "../models/database.ts";
 
 export const listDatabaseProfiles = () => invokeCommand<DatabaseProfile[]>("database_list_profiles");
 export const saveDatabaseProfile = (request: SaveDatabaseProfileRequest) => invokeCommand<SaveDatabaseProfileResult>("database_save_profile", { request });
 export const deleteDatabaseProfile = (id: string, expectedRevision: string) => invokeCommand<boolean>("database_delete_profile", { id, expectedRevision });
 export const retryDatabaseCredentialCleanup = () => invokeCommand<boolean>("database_retry_credential_cleanup");
-export const listDatabaseSpaces = () => invokeCommand<DatabaseSpace[]>("database_list_spaces");
-export const saveDatabaseSpace = (space: DatabaseSpace, position: number) => invokeCommand<void>("database_save_space", { space, position });
-export const deleteDatabaseSpace = (id: string) => invokeCommand<void>("database_delete_space", { id });
 export const testDatabaseConnection = (request: TestDatabaseConnectionRequest) => invokeCommand<DatabaseConnectionTestResult>("database_test_connection", { request });
 export const openDatabaseSession = (request: OpenDatabaseSessionRequest) => invokeCommand<DatabaseSession>("database_open_session", { request });
 export const listDatabaseSessions = () => invokeCommand<DatabaseSession[]>("database_list_sessions");
@@ -21,11 +18,6 @@ export async function executeDatabaseQuery(request: import("../models/database.t
 }
 export const acknowledgeDatabaseBatch = (ack: import("../models/database.ts").DatabaseBatchAck) => invokeCommand<void>("database_acknowledge_batch", { ack });
 export const cancelDatabaseQuery = (query: import("../models/database.ts").DatabaseQueryControl) => invokeCommand<boolean>("database_cancel_query", { query });
-export const prepareDatabaseApproval = (request: import("../models/database.ts").PrepareDatabaseApprovalRequest) => invokeCommand<import("../models/database.ts").DatabaseProductionApproval|null>("database_prepare_approval", {request});
-export const confirmDatabaseApproval = (request: import("../models/database.ts").ConfirmDatabaseApprovalRequest) => invokeCommand<void>("database_confirm_approval", {request});
-export const discardDatabaseApproval = (target: import("../models/database.ts").DatabaseQueryTarget, approvalId:string) => invokeCommand<void>("database_discard_approval", {target,approvalId});
-export const getDatabaseProductionStatus = (target: import("../models/database.ts").DatabaseQueryTarget) => invokeCommand<import("../models/database.ts").DatabaseProductionStatus>("database_production_status", {target});
-export const relockDatabaseSession = (target: import("../models/database.ts").DatabaseQueryTarget) => invokeCommand<void>("database_relock", {target});
 export const rollbackAndCloseDatabaseSession = (target: import("../models/database.ts").DatabaseQueryTarget) => invokeCommand<import("../models/database.ts").DatabaseRollbackCloseResult>("database_rollback_and_close", {target});
 
 export const getDatabaseDiagnostics = () => invokeCommand<import("../models/database.ts").DatabaseDiagnostics>("database_diagnostics");
@@ -66,8 +58,19 @@ export const startFullDatabaseExport=(request:import('../models/database.ts').St
 export const getFullDatabaseExportStatus=(exportId:string)=>invokeCommand<import('../models/database.ts').DatabaseExportJob>('database_export_status',{exportId});
 export const cancelFullDatabaseExport=(exportId:string)=>invokeCommand<boolean>('database_export_cancel_full',{exportId});
 
-export const prepareDatabaseHandoff=(target:import('../models/database.ts').DatabaseQueryTarget)=>invokeCommand<import('../models/database.ts').DatabaseSessionHandoff>('database_handoff_prepare',{target});
+export const prepareDatabaseHandoff=(target:import('../models/database.ts').DatabaseQueryTarget,snapshot:string)=>invokeCommand<import('../models/database.ts').DatabaseSessionHandoff>('database_handoff_prepare',{target,snapshot});
 export const claimDatabaseHandoff=(handoffId:string)=>invokeCommand<import('../models/database.ts').DatabaseSessionHandoff>('database_handoff_claim',{handoffId});
 export const commitDatabaseHandoff=(handoffId:string)=>invokeCommand<import('../models/database.ts').DatabaseSession>('database_handoff_commit',{handoffId});
 export const abortDatabaseHandoff=(handoffId:string)=>invokeCommand<void>('database_handoff_abort',{handoffId});
 export const getDatabaseHandoffStatus=(handoffId:string)=>invokeCommand<import('../models/database.ts').DatabaseHandoffStatus>('database_handoff_status',{handoffId});
+
+export const getDatabaseHandoffSnapshot=(handoffId:string)=>invokeCommand<string>('database_handoff_snapshot',{handoffId});
+
+export const prepareDatabaseGridEdit=(request:import('../models/databaseEdit').GridEditRequest)=>invokeCommand<string>('database_prepare_grid_edit',{request});
+export async function executeDatabaseGridEdit(request:import('../models/databaseEdit').GridEditRequest,onEvent:(event:import('../models/database').DatabaseQueryEvent)=>void){
+ const {Channel}=await import('@tauri-apps/api/core');
+ const events=new Channel<import('../models/database').DatabaseQueryEvent>(onEvent);
+ return invokeCommand<import('../models/database').DatabaseQuerySubscription>('database_execute_grid_edit',{request,events});
+}
+
+export const getDatabaseExecutionContext=(target:DatabaseQueryTarget)=>invokeCommand<import("../models/database").DatabaseExecutionContext>("database_execution_context",{target});

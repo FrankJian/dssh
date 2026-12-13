@@ -14,6 +14,7 @@ export type IconName =
   | "bucket"
   | "chevron-down"
   | "chevron-right"
+  | "collapse-all"
   | "close"
   | "code"
   | "command"
@@ -31,6 +32,7 @@ export type IconName =
   | "ellipsis"
   | "eye"
   | "externalWindow"
+  | "expand-all"
   | "undock"
   | "arrowIntoWindow"
   | "file"
@@ -45,6 +47,7 @@ export type IconName =
   | "fileTerminal"
   | "fileText"
   | "fileVideo"
+  | "filter"
   | "folder"
   | "folderOpen"
   | "tag"
@@ -74,6 +77,8 @@ export type IconName =
   | "pin"
   | "play"
   | "pause"
+  | "minus"
+  | "undo"
   | "plus"
   | "power"
   | "refresh"
@@ -84,6 +89,7 @@ export type IconName =
   | "sessions"
   | "shield"
   | "settings"
+  | "sort"
   | "lock"
   | "linux"
   | "splitH"
@@ -97,6 +103,7 @@ export type IconName =
   | "server"
   | "serverFolder"
   | "terminalTool"
+  | "columns"
   | "tree"
   | "toolbox"
   | "trash"
@@ -137,6 +144,7 @@ export function Icon({ name, ...props }: IconProps) {
   const sheetDetail = sheetDetails[name];
   return (
     <svg
+      data-icon={name}
       aria-hidden="true"
       fill="none"
       height="18"
@@ -211,6 +219,8 @@ export function Icon({ name, ...props }: IconProps) {
       {name === "moon" ? <path d="M20 15.4A8 8 0 0 1 8.6 4 7 7 0 1 0 20 15.4Z" /> : null}
       {name === "play" ? <path d="m8 5 11 7-11 7V5Z" /> : null}
       {name === "pause" ? <path d="M9 5v14M15 5v14" /> : null}
+      {name === "minus" ? <path d="M5 12h14"/> : null}
+      {name === "undo" ? <><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12"/></> : null}
       {name === "plus" ? <path d="M12 5v14M5 12h14" /> : null}
       {name === "settings" ? (
         <>
@@ -358,6 +368,21 @@ export function Icon({ name, ...props }: IconProps) {
           <path d="M14 12.5h-2" />
         </>
       ) : null}
+      {name === "filter" ? (
+        <path d="M3.5 5h17l-6.6 7.2v5.6L10.1 20v-7.8L3.5 5Z" />
+      ) : null}
+      {name === "sort" ? (
+        <>
+          <path d="M7 4v16m-3-3 3 3 3-3" />
+          <path d="M14 7h6M14 12h4M14 17h2" />
+        </>
+      ) : null}
+      {name === "columns" ? (
+        <>
+          <rect height="16" rx="2" width="17" x="3.5" y="4" />
+          <path d="M9 4v16M15 4v16" />
+        </>
+      ) : null}
       {name === "database" ? (
         <>
           <ellipse cx="12" cy="5" rx="8" ry="3" />
@@ -422,6 +447,18 @@ export function Icon({ name, ...props }: IconProps) {
       ) : null}
       {name === "chevron-right" ? <path d="m9 6 6 6-6 6" /> : null}
       {name === "chevron-down" ? <path d="m6 9 6 6 6-6" /> : null}
+      {name === "expand-all" ? (
+        <>
+          <path d="M6.75 8.25 12 3l5.25 5.25" />
+          <path d="M6.75 15.75 12 21l5.25-5.25" />
+        </>
+      ) : null}
+      {name === "collapse-all" ? (
+        <>
+          <path d="M6.75 3.75 12 9l5.25-5.25" />
+          <path d="M6.75 20.25 12 15l5.25 5.25" />
+        </>
+      ) : null}
       {name === "check" ? <path d="m5 12 5 5 9-11" /> : null}
       {name === "send" ? (
         <>

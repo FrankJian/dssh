@@ -181,7 +181,12 @@ pub fn resize_ssh_session(
 }
 
 #[tauri::command]
-pub async fn close_ssh_session(state: State<'_, AppState>, session_id: String) -> AppResult<()> {
+pub async fn close_ssh_session(
+    state: State<'_, AppState>,
+    attention: State<'_, crate::terminal::attention::AgentAttention>,
+    session_id: String,
+) -> AppResult<()> {
+    attention.invalidate(&session_id);
     // Tear down any port forwards bound to this session before closing the
     // shell so tunnels never outlive the SSH connection that spawned them.
     state.forwards.stop_session(&session_id).await;
@@ -191,11 +196,13 @@ pub async fn close_ssh_session(state: State<'_, AppState>, session_id: String) -
 #[tauri::command]
 pub async fn reconnect_ssh_session(
     app_handle: AppHandle,
+    attention: State<'_, crate::terminal::attention::AgentAttention>,
     state: State<'_, AppState>,
     webview: Webview,
     session_id: String,
     size: TerminalSize,
 ) -> AppResult<()> {
+    attention.invalidate(&session_id);
     let session = state.sessions.reconnect_target(&session_id)?;
     let profile = match session.kind {
         TerminalSessionKind::Local => None,

@@ -29,16 +29,6 @@ pub enum KnownDatabaseEngine {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum DatabaseEnvironment {
-    #[default]
-    Local,
-    Development,
-    Staging,
-    Production,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub enum DatabaseTlsMode {
     #[default]
     VerifyFull,
@@ -80,7 +70,9 @@ pub enum DatabaseTarget {
 pub struct DatabaseConfig {
     pub name: String,
     pub engine: DatabaseEngine,
-    pub environment: DatabaseEnvironment,
+    /// Internal connection purpose, never accepted from or returned through IPC.
+    #[serde(skip)]
+    pub(crate) read_only: bool,
     pub target: DatabaseTarget,
 }
 
@@ -132,7 +124,6 @@ impl DatabaseConfig {
                     || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
                     || host.starts_with('-')
                     || username.is_empty()
-                    || database.is_empty()
                 {
                     return Err(invalid());
                 }
@@ -166,21 +157,10 @@ impl DatabaseConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DatabaseSpace {
-    pub id: String,
-    pub name: String,
-    pub color: String,
-    pub icon: String,
-    pub profile_ids: Vec<String>,
-}
-
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavedDatabaseQuery {
     pub id: String,
-    pub space_id: String,
     pub profile_id: String,
     pub name: String,
     pub sql: String,
@@ -238,6 +218,8 @@ pub struct SaveDatabaseProfileResult {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenDatabaseSessionRequest {
+    pub database: Option<String>,
+    pub source_session: Option<DatabaseQueryTarget>,
     pub profile_id: String,
     pub expected_revision: String,
     pub password: Option<Zeroizing<String>>,
@@ -354,7 +336,6 @@ pub struct DatabaseSession {
     pub owner_window: String,
     pub status: DatabaseSessionStatus,
     pub transaction_state: DatabaseTransactionState,
-    pub production_locked: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -370,7 +351,6 @@ pub struct DatabaseQueryTarget {
 pub struct ExecuteDatabaseQueryRequest {
     pub target: DatabaseQueryTarget,
     pub sql: String,
-    pub approval_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -671,6 +651,31 @@ mod tests {
         }
         assert!(DatabaseEngine("Postgres".into()).known().is_none());
     }
+
+    #[test]
+    fn network_database_is_optional_but_identity_is_required() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/database-contract.json"
+        ))
+        .unwrap();
+        for engine in ["postgres", "mysql", "mariadb"] {
+            let mut config: DatabaseConfig =
+                serde_json::from_value(fixture["profile"]["config"].clone()).unwrap();
+            config.engine = DatabaseEngine(engine.into());
+            if let DatabaseTarget::Network {
+                database, schema, ..
+            } = &mut config.target
+            {
+                database.clear();
+                *schema = None;
+            }
+            config.validate().unwrap();
+            if let DatabaseTarget::Network { username, .. } = &mut config.target {
+                username.clear();
+            }
+            assert!(config.validate().is_err());
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -690,88 +695,6 @@ pub enum DatabaseSqlRisk {
     WriteTransaction,
     ExecutesAnalysis,
 }
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DatabaseProductionApproval {
-    pub approval_id: String,
-    pub target: DatabaseQueryTarget,
-    pub profile_id: String,
-    pub profile_revision: String,
-    pub config: DatabaseConfig,
-    pub sql: String,
-    pub statement_count: u32,
-    pub risks: Vec<DatabaseSqlRisk>,
-    pub expires_in_seconds: u32,
-    pub unlock_required: bool,
-    pub context: DatabaseExecutionContext,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DatabaseProductionStatus {
-    pub production: bool,
-    pub locked: bool,
-    pub remaining_seconds: Option<u32>,
-    pub write_transaction: bool,
-    pub audit_incomplete: bool,
-    pub context: DatabaseExecutionContext,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PrepareDatabaseApprovalRequest {
-    pub target: DatabaseQueryTarget,
-    pub sql: String,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConfirmDatabaseApprovalRequest {
-    pub target: DatabaseQueryTarget,
-    pub approval_id: String,
-    pub connection_name: String,
-    pub scope: DatabaseUnlockScope,
-}
-
-#[cfg(test)]
-mod production_contract_tests {
-    use super::*;
-    #[derive(Deserialize)]
-    struct Fixture {
-        approval: DatabaseProductionApproval,
-        status: DatabaseProductionStatus,
-        confirmation: ConfirmDatabaseApprovalRequest,
-        scopes: Vec<DatabaseUnlockScope>,
-    }
-    #[test]
-    fn shared_production_contract_and_strict_caller_inputs() {
-        let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/database-production-contract.json"
-        ))
-        .unwrap();
-        let fixture: Fixture = serde_json::from_value(golden.clone()).unwrap();
-        assert_eq!(
-            serde_json::to_value(fixture.approval).unwrap(),
-            golden["approval"]
-        );
-        assert_eq!(
-            serde_json::to_value(fixture.status).unwrap(),
-            golden["status"]
-        );
-        assert_eq!(
-            serde_json::to_value(fixture.scopes).unwrap(),
-            golden["scopes"]
-        );
-        assert_eq!(fixture.confirmation.connection_name, "Synthetic");
-        let mut forged = golden["confirmation"].clone();
-        forged["ownerWindow"] = serde_json::json!("other");
-        assert!(serde_json::from_value::<ConfirmDatabaseApprovalRequest>(forged).is_err());
-        assert!(
-            serde_json::from_value::<DatabaseUnlockScope>(
-                serde_json::json!({"kind":"timed","seconds":-1})
-            )
-            .is_err()
-        );
-    }
-}
-
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseRollbackCloseResult {
@@ -812,12 +735,10 @@ mod capability_contract_tests {
     }
 }
 
-/// Local library indexes never contain SQL or values. Bodies require an explicit read.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseLibraryRequest {
     pub profile_id: Option<String>,
-    pub space_id: Option<String>,
     pub search: String,
     pub cursor: Option<String>,
     pub limit: u16,
@@ -832,7 +753,6 @@ pub struct DatabaseLibraryPage<T> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavedDatabaseQuerySummary {
     pub id: String,
-    pub space_id: String,
     pub profile_id: String,
     pub name: String,
 }

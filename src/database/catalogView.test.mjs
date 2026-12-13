@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {browseRequestFromDrafts,browseRequestFromStructure,catalogHeadings,catalogObjects,catalogStructure} from './catalogView.ts';
+import {browseRequestFromDrafts,browseRequestFromStructure,catalogColumnDetail,catalogHeadings,catalogObjects,catalogStructure,defaultDatabaseSchema,isInternalDatabaseSchema} from './catalogView.ts';
 const cell=text=>({text,truncated:false});
 const page=(columns,rows,status='complete',note=null)=>({cacheVersion:'1',status,columns,rows,next:null,visibleOnly:true,note});
 const columns=page(['name','ordinal','type','not_null','default_value','pk','hidden'],[
@@ -25,6 +25,47 @@ test('structure merges bounded pages and keeps composite key order',()=>{
  assert.deepEqual(structure.foreignKeys[0].targetColumns,['x','y']);
  assert.equal(structure.ddl,'CREATE TABLE orders(id integer primary key)');
  assert.equal(structure.status,'complete');
+});
+test('catalog dialects map MySQL auto increment and SQLite primary keys by header',()=>{
+ const mysqlColumns=page(['name','ordinal','type','nullable','default_value','column_key','extra','generated'],[
+  [cell('id'),cell('1'),cell('int unsigned'),cell('NO'),cell(null),cell('PRI'),cell('auto_increment'),cell('')],
+  [cell('email'),cell('2'),cell('varchar(100)'),cell('NO'),cell(null),cell('UNI'),cell(''),cell('')],
+ ]);
+ const mysqlIndexes=page(['index_name','non_unique','position','column_name','direction','prefix_length','kind','expression','visible'],[
+  [cell('PRIMARY'),cell('0'),cell('1'),cell('id'),cell('A'),cell(null),cell('BTREE'),cell(null),cell('YES')],
+  [cell('uk_email'),cell('0'),cell('1'),cell('email'),cell('A'),cell(null),cell('BTREE'),cell(null),cell('YES')],
+ ]);
+ const mysql=catalogStructure(mysqlColumns,mysqlIndexes,null,null,true);
+ assert.equal(catalogColumnDetail(mysql.columns[0]),'int unsigned (auto increment)');
+ assert.deepEqual(mysql.primaryKey,['id']);
+ assert.deepEqual(mysql.indexes.map(index=>[index.name,index.unique,index.primary]),[['PRIMARY',true,true],['uk_email',true,false]]);
+
+ const sqliteColumns=page(['name','ordinal','type','not_null','default_value','pk','hidden'],[
+  [cell('id'),cell('0'),cell('INTEGER'),cell('false'),cell(null),cell('1'),cell('0')],
+  [cell('body'),cell('1'),cell('TEXT'),cell('true'),cell("'x'"),cell('0'),cell('0')],
+ ]);
+ const sqliteIndexes=page(['index_name','is_unique','origin','partial','position','column_name','descending','collation','is_key'],[
+  [cell('sqlite_autoindex_notes_1'),cell('1'),cell('u'),cell('0'),cell('1'),cell('body'),cell('0'),cell('BINARY'),cell('1')],
+ ]);
+ const sqlite=catalogStructure(sqliteColumns,sqliteIndexes,null,null,true);
+ assert.deepEqual(sqlite.primaryKey,['id']);
+ assert.equal(sqlite.indexes[0].unique,true);
+ assert.equal(catalogColumnDetail(sqlite.columns[1]),"TEXT = 'x'");
+});
+
+test('schema defaults keep business catalogs visible and identify engine internals',()=>{
+ const mysql=['fixture','information_schema','mysql','performance_schema','sys'];
+ assert.equal(defaultDatabaseSchema('mysql',mysql,{database:'fixture'}),'fixture');
+ assert.equal(defaultDatabaseSchema('mysql',['information_schema','sales','mysql'],{database:'fixture'}),'sales');
+ assert.equal(defaultDatabaseSchema('mariadb',mysql,{database:'fixture'}),'fixture');
+ assert.equal(defaultDatabaseSchema('postgres',['information_schema','public','sales'],{database:'fixture',schema:'sales'}),'sales');
+ assert.equal(defaultDatabaseSchema('postgres',['information_schema','public'],{database:'fixture',schema:'missing'}),'public');
+ assert.equal(defaultDatabaseSchema('sqlite',['main'],null),'main');
+ assert.equal(defaultDatabaseSchema('unknown',['other'],null),'other');
+ for(const schema of ['information_schema','mysql','performance_schema','sys'])assert.equal(isInternalDatabaseSchema('mysql',schema),true);
+ assert.equal(isInternalDatabaseSchema('postgres','pg_catalog'),true);
+ assert.equal(isInternalDatabaseSchema('postgres','public'),false);
+ assert.equal(isInternalDatabaseSchema('sqlite','main'),false);
 });
 test('structure reports permission/unsupported explicitly instead of guessing',()=>{
  const permission=catalogStructure(columns,null,null,null,true);
@@ -65,4 +106,13 @@ test('browse drafts keep literal filters, validate columns and default to a stab
  assert.equal(browseRequestFromDrafts(structure,{columns:['id'],filters:[{column:'id',op:'eq',value:''}],sorts:[]}).ok,false);
  assert.equal(browseRequestFromDrafts(structure,{columns:['id'],filters:[{column:'missing',op:'eq',value:'1'}],sorts:[]}).ok,false);
  assert.equal(browseRequestFromDrafts(structure,{columns:['id'],filters:[],sorts:[{column:'missing',direction:'asc',nulls:'last'}]}).ok,false);
+});
+test('MySQL DEFAULT_GENERATED remains editable while expression-generated columns do not',()=>{
+ const metadata=page(['name','ordinal','type','nullable','default_value','column_key','extra','generated'],[
+  [cell('created_at'),cell('1'),cell('datetime'),cell('NO'),cell('CURRENT_TIMESTAMP'),cell(''),cell('DEFAULT_GENERATED'),cell('')],
+  [cell('computed'),cell('2'),cell('int'),cell('YES'),cell(null),cell(''),cell('STORED GENERATED'),cell('1 + 1')],
+ ]);
+ const result=catalogStructure(metadata,null,null,null,true);
+ assert.equal(result.columns[0].generated,false);assert.equal(result.columns[1].generated,true);
+ assert.equal(catalogColumnDetail(result.columns[0]),'datetime = CURRENT_TIMESTAMP');
 });

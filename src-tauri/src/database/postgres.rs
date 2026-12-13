@@ -5,8 +5,7 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         database::{
-            DatabaseConfig, DatabaseEnvironment, DatabaseTarget, DatabaseTls, DatabaseTlsMode,
-            KnownDatabaseEngine,
+            DatabaseConfig, DatabaseTarget, DatabaseTls, DatabaseTlsMode, KnownDatabaseEngine,
         },
         ssh_profile::SshProfile,
     },
@@ -94,7 +93,11 @@ impl PostgresConnection {
         pg.host(host)
             .port(*port)
             .user(username)
-            .dbname(database)
+            .dbname(if database.is_empty() {
+                "postgres"
+            } else {
+                database
+            })
             .application_name("Duo SSH")
             .connect_timeout(Duration::from_secs(15));
         let (dial_host, dial_port) = bridge
@@ -192,11 +195,7 @@ impl PostgresConnection {
         };
         tokio::time::timeout(
             Duration::from_secs(15),
-            initialize(
-                &connection.client,
-                schema.as_deref(),
-                config.environment == DatabaseEnvironment::Production,
-            ),
+            initialize(&connection.client, schema.as_deref(), config.read_only),
         )
         .await
         .map_err(|_| timeout_error())?
@@ -237,7 +236,7 @@ impl PostgresConnection {
     }
     /// A verified engine boundary and the actual target are observed together;
     /// neither result is inferred from the configured default schema.
-    pub fn production_policy(
+    pub fn access_policy(
         &self,
         writable: bool,
     ) -> futures::future::BoxFuture<'_, AppResult<crate::models::database::DatabaseExecutionContext>>
@@ -322,13 +321,13 @@ async fn dial_tcp(host: String, port: u16) -> AppResult<TcpStream> {
 fn initialize<'a>(
     client: &'a Client,
     schema: Option<&'a str>,
-    production: bool,
+    read_only: bool,
 ) -> futures::future::BoxFuture<'a, Result<(), tokio_postgres::Error>> {
     Box::pin(async move {
         client
             .batch_execute("SET statement_timeout = 30000")
             .await?;
-        if production {
+        if read_only {
             client
                 .batch_execute("SET default_transaction_read_only = on")
                 .await?;
@@ -478,7 +477,7 @@ pub(crate) mod tests {
         DatabaseConfig {
             name: "Synthetic PostgreSQL".into(),
             engine: crate::models::database::DatabaseEngine("postgres".into()),
-            environment: DatabaseEnvironment::Production,
+            read_only: true,
             target: DatabaseTarget::Network {
                 host: "127.0.0.1".into(),
                 port,

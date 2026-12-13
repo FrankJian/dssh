@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import { getDatabaseSession, deleteDatabaseProfile, listDatabaseCapabilities, getDatabaseCapabilities } from "../services/database.ts";
+import { getDatabaseSession, deleteDatabaseProfile, listDatabaseCapabilities, getDatabaseCapabilities, prepareDatabaseHandoff, getDatabaseHandoffSnapshot } from "../services/database.ts";
 
 globalThis.window = globalThis;
 test("database services normalize AppError and send no caller-supplied owner", async () => {
@@ -28,4 +28,13 @@ test("capability services use backend metadata and only send the session generat
     assert.equal((await getDatabaseCapabilities(target)).serverVersion,"synthetic");
     assert.deepEqual(calls,[{command:"database_list_capabilities",args:{}},{command:"database_get_capabilities",args:{target}}]);
   } finally { clearMocks(); }
+});
+
+test('handoff snapshot travels in transient IPC with no caller-supplied owner',async()=>{
+ const target={sessionId:'synthetic',sessionGeneration:'7'};const calls=[];
+ mockIPC((command,args)=>{calls.push({command,args});return command==='database_handoff_snapshot'?'synthetic snapshot':{id:'h1'};});
+ try{
+  await prepareDatabaseHandoff(target,'synthetic snapshot');assert.equal(await getDatabaseHandoffSnapshot('h1'),'synthetic snapshot');
+  assert.deepEqual(calls,[{command:'database_handoff_prepare',args:{target,snapshot:'synthetic snapshot'}},{command:'database_handoff_snapshot',args:{handoffId:'h1'}}]);
+ }finally{clearMocks();}
 });

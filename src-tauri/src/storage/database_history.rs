@@ -1,6 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
-    models::database::{DatabaseHistoryEntry, DatabaseQueryOutcome, SavedDatabaseQuery},
+    models::database::{DatabaseHistoryEntry, DatabaseQueryOutcome},
     storage::ProfileRepository,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -225,37 +225,6 @@ impl ProfileRepository {
         tx.execute("INSERT INTO database_preferences VALUES ('historyClearGeneration',lower(hex(randomblob(16)))) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[]).map_err(failure)?;
         tx.commit().map_err(failure)?;
         Ok(())
-    }
-    pub fn list_saved_database_queries(
-        &self,
-        space_id: &str,
-    ) -> AppResult<Vec<SavedDatabaseQuery>> {
-        let mut connection = self.connection().map_err(failure)?;
-        let conn = connection.transaction().map_err(failure)?;
-        let (count,bytes):(i64,i64)=conn.query_row("SELECT count(*),coalesce(sum(length(CAST(sql_text AS BLOB))+length(CAST(name AS BLOB))+length(CAST(id AS BLOB))+length(CAST(space_id AS BLOB))+length(CAST(profile_id AS BLOB))+64),0) FROM database_saved_queries WHERE space_id=?1",[space_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(failure)?;
-        if count > 1000 || bytes > 16 * 1024 * 1024 {
-            return Err(AppError::new(
-                "database_query_limit",
-                "收藏数量或容量超过上限，请先清理。",
-            ));
-        }
-        let mut q=conn.prepare("SELECT id,space_id,profile_id,name,sql_text FROM database_saved_queries WHERE space_id=?1 ORDER BY name,id LIMIT 1000").map_err(failure)?;
-        let saved = q
-            .query_map([space_id], |r| {
-                Ok(SavedDatabaseQuery {
-                    id: r.get(0)?,
-                    space_id: r.get(1)?,
-                    profile_id: r.get(2)?,
-                    name: r.get(3)?,
-                    sql: r.get(4)?,
-                })
-            })
-            .map_err(failure)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failure)?;
-        drop(q);
-        conn.commit().map_err(failure)?;
-        Ok(saved)
     }
     pub fn delete_saved_database_query(&self, id: &str) -> AppResult<()> {
         self.connection()

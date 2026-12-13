@@ -6,7 +6,7 @@ import type { BuiltinTerminalScheme } from "./types";
 export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   {
     id: "builtin:light-owl",
-    name: "Light Owl",
+    name: "晨光浅色（Light Owl）",
     kind: "light",
     colors: {
       background: "#fbfbfb",
@@ -36,7 +36,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:one-half-light",
-    name: "OneHalfLight",
+    name: "半调浅色（OneHalfLight）",
     kind: "light",
     colors: {
       background: "#fafafa",
@@ -66,7 +66,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:pencil-light",
-    name: "PencilLight",
+    name: "铅笔浅色（PencilLight）",
     kind: "light",
     colors: {
       background: "#f1f1f1",
@@ -96,7 +96,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:piatto-light",
-    name: "Piatto Light",
+    name: "柔白浅色（Piatto Light）",
     kind: "light",
     colors: {
       background: "#ffffff",
@@ -126,7 +126,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:atom-one-light",
-    name: "AtomOneLight",
+    name: "原子浅色（AtomOneLight）",
     kind: "light",
     colors: {
       background: "#f9f9f9",
@@ -156,7 +156,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:ayu-light",
-    name: "ayu_light",
+    name: "晴空浅色（ayu_light）",
     kind: "light",
     colors: {
       background: "#f8f9fa",
@@ -186,7 +186,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:base2tone-heath-light",
-    name: "base2tone-heath-light",
+    name: "石楠双色浅色（base2tone-heath-light）",
     kind: "light",
     colors: {
       background: "#fbfaf9",
@@ -216,7 +216,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:base2tone-morning-light",
-    name: "base2tone-morning-light",
+    name: "晨曦双色浅色（base2tone-morning-light）",
     kind: "light",
     colors: {
       background: "#faf8f5",
@@ -246,7 +246,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:3024-night",
-    name: "3024 Night",
+    name: "未来夜色（3024 Night）",
     kind: "dark",
     colors: {
       background: "#090300",
@@ -276,7 +276,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:belafonte-night",
-    name: "Belafonte Night",
+    name: "暖棕夜色（Belafonte Night）",
     kind: "dark",
     colors: {
       background: "#20111b",
@@ -306,7 +306,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:night-owl",
-    name: "Night Owl",
+    name: "夜猫深蓝（Night Owl）",
     kind: "dark",
     colors: {
       background: "#011627",
@@ -336,7 +336,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:night-lion-v1",
-    name: "NightLion v1",
+    name: "夜狮深色一（NightLion v1）",
     kind: "dark",
     colors: {
       background: "#000000",
@@ -366,7 +366,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:night-lion-v2",
-    name: "NightLion v2",
+    name: "夜狮深色二（NightLion v2）",
     kind: "dark",
     colors: {
       background: "#171717",
@@ -396,7 +396,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:tokyo-night-storm",
-    name: "TokyoNight Storm",
+    name: "东京风暴（TokyoNight Storm）",
     kind: "dark",
     colors: {
       background: "#24283b",
@@ -426,7 +426,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:tomorrow-night",
-    name: "Tomorrow Night",
+    name: "明日夜色（Tomorrow Night）",
     kind: "dark",
     colors: {
       background: "#1d1f21",
@@ -456,7 +456,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:tomorrow-night-blue",
-    name: "Tomorrow Night Blue",
+    name: "明日深蓝（Tomorrow Night Blue）",
     kind: "dark",
     colors: {
       background: "#002451",
@@ -486,7 +486,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:tomorrow-night-bright",
-    name: "Tomorrow Night Bright",
+    name: "明日亮色（Tomorrow Night Bright）",
     kind: "dark",
     colors: {
       background: "#000000",
@@ -516,7 +516,7 @@ export const GALLERY_TERMINAL_SCHEMES: readonly BuiltinTerminalScheme[] = [
   },
   {
     id: "builtin:tomorrow-night-eighties",
-    name: "Tomorrow Night Eighties",
+    name: "明日复古（Tomorrow Night Eighties）",
     kind: "dark",
     colors: {
       background: "#2d2d2d",

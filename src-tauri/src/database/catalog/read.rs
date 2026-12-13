@@ -121,7 +121,14 @@ async fn read_once(
             rows: vec![],
             next: None,
             visible_only: true,
-            note: Some("此引擎没有可保真读取的完整对象 DDL；列、索引和外键可分别查看。".into()),
+            note: Some(
+                if plan.directory {
+                    "此引擎未提供服务器级排序规则目录。"
+                } else {
+                    "此引擎没有可保真读取的完整对象 DDL；列、索引和外键可分别查看。"
+                }
+                .into(),
+            ),
         });
     };
     let identity = DatabaseQuerySubscription {

@@ -613,7 +613,12 @@ impl ProfileRepository {
         if !has_credential_id {
             transaction.execute_batch(include_str!("../../migrations/018_ssh_credentials.sql"))?;
         }
-        transaction.execute_batch(include_str!("../../migrations/019_database_workspace.sql"))?;
+        let has_database_profiles:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='database_profiles')",[],|row|row.get(0))?;
+        if !has_database_profiles {
+            transaction
+                .execute_batch(include_str!("../../migrations/019_database_workspace.sql"))?;
+        }
+
         let has_audit_scope: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('database_audit') WHERE name='scope')",
             [],
@@ -630,6 +635,12 @@ impl ProfileRepository {
         transaction.execute_batch(include_str!(
             "../../migrations/022_database_browse_state.sql"
         ))?;
+        let has_database_spaces:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('database_saved_queries') WHERE name='space_id')",[],|row|row.get(0))?;
+        if has_database_spaces {
+            transaction.execute_batch(include_str!(
+                "../../migrations/023_database_simplification.sql"
+            ))?;
+        }
         transaction.commit()?;
         Ok(())
     }

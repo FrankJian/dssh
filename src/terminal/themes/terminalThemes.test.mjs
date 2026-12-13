@@ -22,7 +22,7 @@ const expectedFields = [
 ];
 
 test("all presets define a complete terminal palette and retain stable default IDs", () => {
-  assert.equal(BUILTIN_TERMINAL_SCHEMES.length, 35);
+  assert.equal(BUILTIN_TERMINAL_SCHEMES.length, 38);
   for (const scheme of BUILTIN_TERMINAL_SCHEMES) {
     assert.deepEqual(Object.keys(scheme.colors).sort(), [...expectedFields].sort());
     for (const [field, color] of Object.entries(scheme.colors)) {
@@ -279,4 +279,11 @@ test("invalid persisted data is preserved until explicit reset", async () => {
   brokenStore.resetInvalidTerminalThemeStorage();
   assert.equal(brokenStore.getTerminalThemeStoreState().readOnly, false);
   assert.equal(brokenStore.getTerminalThemeStoreState().preferences.activeSchemeId, DEFAULT_TERMINAL_SCHEME_ID);
+});
+
+test('built-in labels have Chinese descriptions and new schemes keep exact neutral backgrounds',()=>{
+ for(const scheme of BUILTIN_TERMINAL_SCHEMES)assert.match(scheme.name,/[\u4e00-\u9fff]/,scheme.id);
+ for(const [id,background]of [['builtin:datagrip-light','#ffffff'],['builtin:datagrip-dark','#1e1f22'],['builtin:pure-black','#000000'],['builtin:porcelain-white','#ffffff']]){
+  const scheme=BUILTIN_TERMINAL_SCHEMES.find(item=>item.id===id);assert.ok(scheme,id);assert.equal(scheme.colors.background,background);
+ }
 });

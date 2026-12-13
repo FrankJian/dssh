@@ -1,18 +1,20 @@
+import {editorAction} from './editorActions.mjs';
 import {test,expect} from "@playwright/test";
 
-test("table/structure entry restores the last non-secret object reference without auto-querying rows",async({page})=>{
+test("table entry restores the last object in a separate tab without running Console SQL",async({page})=>{
  await page.goto("/tests/database/index.html?browseState=1");
  await page.getByRole("button",{name:"连接",exact:true}).first().click();
  const dialog=page.getByRole("dialog",{name:"连接 · Synthetic 0"});
  await dialog.getByLabel("本次密码").fill("synthetic-only");
  await dialog.getByRole("button",{name:"连接",exact:true}).click();
- await expect(page.getByRole("button",{name:"表数据/结构",exact:true})).toBeEnabled();
- await page.getByRole("button",{name:"表数据/结构",exact:true}).click();
- const view=page.getByRole("region",{name:"public.orders 结构"});
+ await expect(page.locator(".database-sql-editor .monaco-editor")).toBeVisible();
+ await editorAction(page,'表数据/结构');
+ const view=page.getByRole("region",{name:"public.orders 表标签"});
+ await view.getByRole('button',{name:'表结构',exact:true}).click();
  await expect(view).toBeVisible();
  await expect(view.getByRole("table",{name:"列结构"})).toContainText("id");
- const browseCalls=await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==="database_browse").length);
- expect(browseCalls).toBe(0);
+ await expect.poll(()=>page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_browse').length)).toBeGreaterThan(0);
+ expect(await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_execute_query').length)).toBe(0);
 });
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -26,7 +28,7 @@ async function openQuery(page,extra="") {
 test("object browser reads bounded structure and inserts a SELECT without executing",async({page})=>{
  const errors=[];page.on("pageerror",error=>errors.push(error.message));
  await openQuery(page);
- await page.getByRole("button",{name:"对象浏览器",exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const dialog=page.getByRole("dialog",{name:"数据库对象"});
  await expect(dialog).toBeVisible();
  await dialog.getByRole("button",{name:/orders table/}).click();
@@ -44,11 +46,11 @@ test("object browser reads bounded structure and inserts a SELECT without execut
  await browse.getByRole("button",{name:"浏览前 500 行",exact:true}).click();
  await expect(dialog.getByRole("status")).toContainText("2 行");
  await expect(dialog.getByLabel("表浏览预览")).toContainText("实时分页");
- await expect(dialog.getByRole("cell",{name:/DROP TABLE orders/})).toBeVisible();
+ await expect(dialog.getByRole("gridcell",{name:/DROP TABLE orders/})).toBeVisible();
  await dialog.getByRole("button",{name:"加载下一页",exact:true}).click();
  // OFFSET pages have no keyset cursor; the second page advances by row count.
  await expect(dialog.getByRole("status")).toContainText("偏移分页");
- await expect(dialog.getByRole("cell",{name:"alpha"})).toBeVisible();
+ await expect(dialog.getByRole("gridcell",{name:"alpha"})).toBeVisible();
  await dialog.getByRole("button",{name:"显式计数",exact:true}).click();
  await expect(dialog.getByRole("status")).toContainText("共 2 行");
  await dialog.getByLabel("对象结构").evaluate(el=>{el.scrollTop=0;});
@@ -70,7 +72,7 @@ test("object browser reads bounded structure and inserts a SELECT without execut
 });
 test("object browser keeps drafts on failure and reports empty catalogs explicitly",async({page})=>{
  await openQuery(page,"browseError=1");
- await page.getByRole("button",{name:"对象浏览器",exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const dialog=page.getByRole("dialog",{name:"数据库对象"});
  await dialog.getByRole("button",{name:/orders table/}).click();
  await dialog.getByRole("button",{name:"浏览前 500 行",exact:true}).click();
@@ -78,7 +80,7 @@ test("object browser keeps drafts on failure and reports empty catalogs explicit
  await dialog.getByRole("button",{name:"关闭",exact:true}).last().click();
  await expect(page.locator(".database-sql-editor .monaco-editor")).toBeVisible();
  await page.setViewportSize({width:560,height:720});
- await page.getByRole("button",{name:"对象浏览器",exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const narrow=page.getByRole("dialog",{name:"数据库对象"});
  await expect(narrow).toBeVisible();
  await narrow.getByRole("button",{name:/orders table/}).click();
@@ -88,7 +90,7 @@ test("object browser keeps drafts on failure and reports empty catalogs explicit
 });
 test("object browser can cancel an in-flight count without pretending it completed",async({page})=>{
  await openQuery(page,"browseSlow=1");
- await page.getByRole("button",{name:"对象浏览器",exact:true}).click();
+ await editorAction(page,'对象浏览器');
  const dialog=page.getByRole("dialog",{name:"数据库对象"});
  await dialog.getByRole("button",{name:/orders table/}).click();
  await dialog.getByRole("button",{name:"显式计数",exact:true}).click();
@@ -96,4 +98,33 @@ test("object browser can cancel an in-flight count without pretending it complet
  await expect(dialog.getByRole("status")).toContainText("已取消计数");
  await expect(dialog.getByRole("status")).not.toContainText("共");
  expect(await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==="database_cancel_browse").length)).toBe(1);
+});
+
+test('browse follows a keyset cursor from the first page and exposes row 500',async({page})=>{
+ await openQuery(page,'browseLarge=1');
+ await editorAction(page,'对象浏览器');
+ const dialog=page.getByRole('dialog',{name:'数据库对象'});await dialog.getByRole('button',{name:/orders table/}).click();
+ await dialog.getByRole('button',{name:'浏览前 500 行',exact:true}).click();
+ const grid=dialog.getByRole('grid',{name:'表浏览数据'});await expect(grid).toHaveAttribute('aria-rowcount','501');
+ await grid.evaluate(el=>{el.scrollTop=el.scrollHeight;});await expect(grid.getByRole('gridcell',{name:'row-500',exact:true})).toBeVisible();
+ expect(await grid.getByRole('gridcell').count()).toBeLessThan(80);
+ await dialog.getByRole('button',{name:'加载下一页',exact:true}).click();
+ await expect(grid.getByRole('gridcell',{name:'501',exact:true})).toBeVisible();
+ const req=await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_browse').at(-1).args.request);
+ expect(req.after).toEqual(['500']);expect(req.offset).toBe(0);
+ await dialog.getByRole('button',{name:'添加过滤',exact:true}).click();await expect(dialog.getByRole('button',{name:'加载下一页',exact:true})).toBeDisabled();
+});
+for(const theme of ['light','dark'])test(`wide browse grid is virtual in both directions (${theme})`,async({page})=>{
+ await page.goto(`/tests/database/index.html?browseGrid=1&theme=${theme}`);
+ const grid=page.getByRole('grid',{name:'表浏览数据'});await expect(grid.getByRole('gridcell',{name:'r1c1',exact:true})).toBeVisible();
+ expect(await grid.getByRole('gridcell').count()).toBeLessThan(350);
+ await grid.evaluate(el=>{el.scrollTop=el.scrollHeight;el.scrollLeft=el.scrollWidth;});
+ await expect(grid.getByRole('gridcell',{name:'r500c512',exact:true})).toBeVisible();
+ expect(await grid.getByRole('gridcell').count()).toBeLessThan(350);
+ await page.screenshot({path:join(tmpdir(),`dssh-fixed-browse-${theme}.png`)});
+ await page.setViewportSize({width:560,height:720});
+ await page.evaluate(async()=>{const {appPaletteTokens}=await import('/src/theme/appPalette.ts');for(const [name,value]of Object.entries(appPaletteTokens('#936ac4',document.documentElement.dataset.theme)))document.documentElement.style.setProperty(name,value);});
+ await grid.focus();await expect(grid).toBeFocused();
+ await page.screenshot({path:join(tmpdir(),`dssh-fixed-browse-custom-${theme}.png`)});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

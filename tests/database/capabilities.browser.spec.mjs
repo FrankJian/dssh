@@ -15,7 +15,7 @@ for(const [name,id,version] of [['MySQL','mysql','8.4.synthetic'],['MariaDB','ma
  await form.getByLabel('名称',{exact:true}).fill(`New ${name}`);await form.getByLabel('主机',{exact:true}).fill('database.synthetic.test');await form.getByLabel('用户名',{exact:true}).fill('synthetic');await form.getByLabel('数据库',{exact:true}).fill('synthetic');
  await form.getByRole('button',{name:'测试连接',exact:true}).click();await expect(form.getByRole('status')).toContainText('TLS 已验证');await form.getByRole('button',{name:'保存',exact:true}).click();
  const request=await page.evaluate(()=>window.databaseFixture.calls.find(c=>c.command==='database_save_profile').args.request);expect(request.config.engine).toBe(id);expect(request.config.target.schema).toBe(null);
- await page.getByRole('searchbox',{name:'搜索数据库连接',exact:true}).fill(`New ${name}`);await page.getByRole('button',{name:'连接',exact:true}).click();const password=page.getByRole('dialog',{name:`连接 · New ${name}`});await password.getByLabel('本次密码').fill('synthetic');await password.getByRole('button',{name:'连接',exact:true}).click();
+ await page.getByRole('button',{name:'搜索连接或对象',exact:true}).click();await page.getByRole('searchbox',{name:'搜索连接或对象',exact:true}).fill(`New ${name}`);await page.getByRole('button',{name:'连接',exact:true}).click();const password=page.getByRole('dialog',{name:`连接 · New ${name}`});await password.getByLabel('本次密码').fill('synthetic');await password.getByRole('button',{name:'连接',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();await page.getByRole('button',{name:'连接能力',exact:true}).click();const info=page.getByRole('dialog',{name:'当前连接能力'});await expect(info).toContainText(version);await expect(info.getByRole('rowheader',{name,exact:true})).toBeVisible();
 });
 test('per-engine drafts restore PostgreSQL schema and ports without carrying schema into MySQL',async({page})=>{
@@ -32,7 +32,7 @@ test('missing cancellation permissions remain visible and capability errors neve
  const calls=await page.evaluate(()=>window.databaseFixture.calls.filter(c=>c.command==='database_get_capabilities'));expect(calls.length).toBeGreaterThan(0);for(const call of calls)expect(Object.keys(call.args)).toEqual(['target']);
 });
 test('unknown stored engine keeps its configuration and cannot connect through a fallback',async({page})=>{
- await page.goto('/tests/database/index.html?engine=future-engine');await expect(page.getByRole('button',{name:'连接',exact:true}).first()).toBeDisabled();await page.getByRole('button',{name:'编辑',exact:true}).first().click();const form=page.getByRole('dialog',{name:'编辑数据库连接'});await expect(form).toContainText('future-engine');await expect(form.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ await page.goto('/tests/database/index.html?engine=future-engine');await expect(page.getByRole('button',{name:'连接',exact:true}).first()).toBeDisabled();await page.getByRole('button',{name:'编辑连接',exact:true}).click();const form=page.getByRole('dialog',{name:'编辑数据库连接'});await expect(form).toContainText('future-engine');await expect(form.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>window.databaseFixture.calls.some(c=>c.command==='database_open_session'))).toBe(false);
 });
 

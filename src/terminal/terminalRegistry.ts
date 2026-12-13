@@ -999,6 +999,8 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     if (container !== previousContainer) {
       return;
     }
+    // xterm emits focus-out only if the CLI enabled DECSET 1004.
+    terminal.blur();
     container = null;
     hideSuggestions();
     host.remove();

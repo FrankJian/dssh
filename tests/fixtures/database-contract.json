@@ -5,7 +5,6 @@
     "config": {
       "name": "Synthetic",
       "engine": "postgres",
-      "environment": "production",
       "target": {
         "kind": "network",
         "host": "database.example.test",
@@ -43,8 +42,7 @@
     "generation": "9007199254740993",
     "ownerWindow": "main",
     "status": "ready",
-    "transactionState": "idle",
-    "productionLocked": true
+    "transactionState": "idle"
   },
   "events": [
     {

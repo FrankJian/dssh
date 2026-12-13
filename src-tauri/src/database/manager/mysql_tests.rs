@@ -1,4 +1,4 @@
-use super::production_tests::{approve, execute, target, terminal};
+use super::execution_tests::{execute, target, terminal};
 use super::*;
 use base64::Engine;
 
@@ -17,7 +17,7 @@ fn decode(events: &[DatabaseQueryEvent], column: usize) -> Vec<u8> {
 }
 #[tokio::test]
 #[ignore = "requires explicit synthetic MySQL and MariaDB loopback ports"]
-async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_production_policy() {
+async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_access_policy() {
     for (engine, variable) in [
         ("mysql", "DSSH_DATABASE_MYSQL_TEST_PORT"),
         ("mariadb", "DSSH_DATABASE_MARIADB_TEST_PORT"),
@@ -30,7 +30,7 @@ async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_production
         let repo = ProfileRepository::initialize(dir.path(), "config.sqlite").unwrap();
         let mut config = crate::database::postgres::tests::synthetic_config(port);
         config.engine = DatabaseEngine(engine.into());
-        config.environment = DatabaseEnvironment::Development;
+        config.read_only = false;
         let profile = repo
             .save_database_config(None, None, &config, None)
             .unwrap();
@@ -39,6 +39,8 @@ async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_production
             manager.open(
                 owner,
                 OpenDatabaseSessionRequest {
+                    database: None,
+                    source_session: None,
                     profile_id: profile.id.clone(),
                     expected_revision: profile.revision.clone(),
                     password: Some(zeroize::Zeroizing::new("dssh_synthetic".into())),
@@ -123,7 +125,6 @@ async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_production
                 ExecuteDatabaseQueryRequest {
                     target: target(&a),
                     sql: "SELECT SLEEP(30)".into(),
-                    approval_id: None,
                 },
                 Arc::new(move |event| {
                     if matches!(event.body, DatabaseQueryEventBody::Finished { .. }) {
@@ -255,58 +256,5 @@ async fn synthetic_mysql_and_mariadb_sessions_stream_types_cancel_and_production
         );
         manager.close(&a.owner_window, &target(&a)).unwrap();
         manager.close(&b.owner_window, &target(&b)).unwrap();
-        let mut production = config.clone();
-        production.environment = DatabaseEnvironment::Production;
-        let profile = manager
-            .repository
-            .save_database_config(None, None, &production, None)
-            .unwrap();
-        let session = manager
-            .open(
-                "mysql-production",
-                OpenDatabaseSessionRequest {
-                    profile_id: profile.id.clone(),
-                    expected_revision: profile.revision.clone(),
-                    password: Some(zeroize::Zeroizing::new("dssh_synthetic".into())),
-                },
-            )
-            .await
-            .unwrap();
-        assert!(
-            execute(
-                &manager,
-                &session,
-                "CREATE TEMPORARY TABLE protected_data(id INTEGER)",
-                None
-            )
-            .await
-            .is_err()
-        );
-        let sql = "CREATE TEMPORARY TABLE protected_data(id INTEGER)";
-        let id = approve(&manager, &session, sql, DatabaseUnlockScope::Once {}).await;
-        let events = execute(&manager, &session, sql, Some(id)).await.unwrap();
-        assert!(matches!(
-            terminal(&events),
-            DatabaseQueryEventBody::Finished {
-                outcome: DatabaseQueryOutcome::Done,
-                ..
-            }
-        ));
-        let sql = "START TRANSACTION;INSERT INTO protected_data VALUES(1)";
-        let id = approve(&manager, &session, sql, DatabaseUnlockScope::Once {}).await;
-        let events = execute(&manager, &session, sql, Some(id)).await.unwrap();
-        assert!(matches!(
-            terminal(&events),
-            DatabaseQueryEventBody::Finished {
-                outcome: DatabaseQueryOutcome::Done,
-                transaction_state: DatabaseTransactionState::Open,
-                ..
-            }
-        ));
-        assert!(execute(&manager, &session, "COMMIT", None).await.is_err());
-        execute(&manager, &session, "ROLLBACK", None).await.unwrap();
-        manager
-            .close(&session.owner_window, &target(&session))
-            .unwrap();
     }
 }

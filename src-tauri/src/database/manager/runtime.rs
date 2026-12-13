@@ -1,10 +1,15 @@
 use super::*;
-use crate::database::{approvals::ExecutionPolicy, flow::QueryFlow, safety::classify};
+use crate::database::{flow::QueryFlow, safety::classify, session_policy::ExecutionPolicy};
 use std::{
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     time::Duration,
 };
 use tokio::{sync::watch, task::AbortHandle};
+
+struct QueryScript {
+    sql: String,
+    grid: Option<crate::database::grid_edit::GridEditPlan>,
+}
 
 pub(super) struct Control {
     profile_id: String,
@@ -16,7 +21,7 @@ pub(super) struct Control {
     progress: Arc<AtomicU64>,
     started: Instant,
     emit: Arc<dyn Fn(DatabaseQueryEvent) -> AppResult<()> + Send + Sync>,
-    audit: Option<super::audit::ProductionAudit>,
+    audit: Option<super::audit::ExecutionAudit>,
 }
 pub(super) struct RunningQuery {
     control: Arc<Control>,
@@ -70,6 +75,15 @@ impl DatabaseManager {
         request: ExecuteDatabaseQueryRequest,
         emit: Arc<dyn Fn(DatabaseQueryEvent) -> AppResult<()> + Send + Sync>,
     ) -> AppResult<DatabaseQuerySubscription> {
+        self.execute_internal(owner, request, emit, None).await
+    }
+    pub(super) async fn execute_internal(
+        &self,
+        owner: String,
+        request: ExecuteDatabaseQueryRequest,
+        emit: Arc<dyn Fn(DatabaseQueryEvent) -> AppResult<()> + Send + Sync>,
+        grid: Option<crate::database::grid_edit::GridEditPlan>,
+    ) -> AppResult<DatabaseQuerySubscription> {
         let engine = self.engine(&owner, &request.target)?;
         let sql = request.sql;
         let history_repository = self.repository.clone();
@@ -122,14 +136,14 @@ impl DatabaseManager {
             .filter(|c| !c.is_closed())
             .ok_or_else(changed)?
             .clone();
-        let policy = entry.gate.as_mut().ok_or_else(changed)?.consume(
-            &sql.0,
-            &sql.1,
-            request.approval_id.as_deref(),
-            Instant::now(),
-        )?;
-        let audit = if policy.production && (policy.writable || policy.rollback) {
-            Some(super::audit::ProductionAudit::new(
+        if grid.is_some() && connection.transaction_state() != DatabaseTransactionState::Idle {
+            return Err(crate::database::grid_edit::invalid(
+                "请先结束当前事务再提交表格更改。",
+            ));
+        }
+        let policy = entry.gate.as_ref().ok_or_else(changed)?.consume(&sql.1);
+        let audit = if policy.writable || policy.rollback {
+            Some(super::audit::ExecutionAudit::new(
                 self.repository.clone(),
                 entry.info.profile_id.clone(),
                 policy.clone(),
@@ -162,7 +176,14 @@ impl DatabaseManager {
         let task_control = control.clone();
         let worker = tokio::spawn(async move {
             manager
-                .run_query(connection, sql.0, task_control, receiver, emit, policy)
+                .run_query(
+                    connection,
+                    QueryScript { sql: sql.0, grid },
+                    task_control,
+                    receiver,
+                    emit,
+                    policy,
+                )
                 .await;
         });
         entry.info.status = DatabaseSessionStatus::Running;
@@ -193,12 +214,14 @@ impl DatabaseManager {
     async fn run_query(
         &self,
         connection: Arc<DatabaseConnection>,
-        sql: String,
+        script: QueryScript,
         control: Arc<Control>,
         mut cancel: watch::Receiver<bool>,
         emit: Arc<dyn Fn(DatabaseQueryEvent) -> AppResult<()> + Send + Sync>,
         policy: ExecutionPolicy,
     ) {
+        let QueryScript { sql, grid } = script;
+        let is_grid = grid.is_some();
         let started = Instant::now();
         // Capture consent before sending SQL. The initial row is conservatively
         // unknown if this worker is aborted; finishing only updates that row.
@@ -258,15 +281,6 @@ impl DatabaseManager {
         let mut reusable = true;
         let run = async {
             send(DatabaseQueryEventBody::Started {})?;
-            if policy.production && !policy.rollback {
-                let context = connection.production_policy(policy.writable).await?;
-                if context != policy.context {
-                    return Err(AppError::new(
-                        "database_approval_invalid",
-                        "实际会话上下文已变化，本次提交已停止，请重新确认。",
-                    ));
-                }
-            }
             if let Some(audit) = &control.audit
                 && let Err(error) = audit.sent().await
             {
@@ -275,6 +289,18 @@ impl DatabaseManager {
                 } else {
                     return Err(error);
                 }
+            }
+            if let Some(plan) = grid {
+                return crate::database::grid_edit::run(
+                    &connection,
+                    plan,
+                    &control.flow,
+                    &self.budget,
+                    control.progress.clone(),
+                    &control.identity,
+                    &send,
+                )
+                .await;
             }
             connection
                 .run(
@@ -335,12 +361,24 @@ impl DatabaseManager {
                 } else {
                     tokio::time::timeout(Duration::from_secs(10), async {
                         connection.cancel().await?;
-                        connection.fence().await
+                        connection.fence().await?;
+                        if is_grid {
+                            connection.rollback().await?;
+                        }
+                        Ok(())
                     })
                     .await
                 };
                 reusable = matches!(cleanup, Ok(Ok(()))) && !connection.is_closed();
-                outcome = if !reusable {
+                outcome = if !reusable
+                    || (is_grid
+                        && matches!(
+                            error.code.as_str(),
+                            "database_query_cancel_requested"
+                                | "database_query_deadline"
+                                | "database_consumer_gone"
+                                | "database_transport_lost"
+                        )) {
                     DatabaseQueryOutcome::Unknown
                 } else if *cancel.borrow() || error.code == "database_query_cancelled" {
                     DatabaseQueryOutcome::Cancelled
@@ -360,36 +398,27 @@ impl DatabaseManager {
                 });
             }
         }
-        let mut actual_context = None;
-        if policy.production && reusable {
-            let refreshed = match connection.transaction_state() {
-                DatabaseTransactionState::Idle => Some(
-                    tokio::time::timeout(
-                        Duration::from_secs(5),
-                        connection.production_policy(false),
-                    )
-                    .await,
-                ),
-                DatabaseTransactionState::Open => Some(
-                    tokio::time::timeout(Duration::from_secs(5), connection.execution_context())
-                        .await,
-                ),
-                DatabaseTransactionState::Failed => None,
+        let actual_context = if reusable
+            && policy.writable
+            && matches!(
+                connection.transaction_state(),
+                DatabaseTransactionState::Idle | DatabaseTransactionState::Open
+            ) {
+            match tokio::time::timeout(Duration::from_secs(5), connection.execution_context()).await
+            {
+                Ok(Ok(context)) => Some(context),
                 _ => {
                     reusable = false;
+                    failure.get_or_insert(DatabaseFailure {
+                        code: "database_context_unverified".into(),
+                        message: "SQL 已结束，但会话状态无法确认；不会自动重试。".into(),
+                    });
                     None
                 }
-            };
-            if let Some(refreshed) = refreshed {
-                match refreshed {
-                    Ok(Ok(context)) => actual_context = Some(context),
-                    _ => {
-                        reusable = false;
-                        failure.get_or_insert(DatabaseFailure {code:"database_context_unverified".into(),message:"SQL 已结束，但只读约束或实际上下文无法确认，会话已隔离；不会自动重试。".into()});
-                    }
-                }
             }
-        }
+        } else {
+            None
+        };
         let transaction = if reusable {
             connection.transaction_state()
         } else {
@@ -444,19 +473,9 @@ impl DatabaseManager {
                     )
                 })
             && let Some(gate) = entry.gate.as_mut()
+            && let Some(context) = actual_context
         {
-            if let Some(context) = actual_context
-                && gate.update_context(context)
-            {
-                self.record_relock(entry.info.profile_id.clone());
-            }
-            gate.completed(&policy, transaction);
-            if transaction == DatabaseTransactionState::Failed {
-                gate.relock();
-            }
-            if !reusable {
-                gate.relock();
-            }
+            gate.update_context(context);
         }
         let first_terminal = !control.finished.swap(true, Ordering::AcqRel);
         if first_terminal {
@@ -498,7 +517,6 @@ impl DatabaseManager {
             };
             if !reusable {
                 entry.connection = None;
-                entry.info.production_locked = true;
             }
             // Dropping the AbortHandle wrapper aborts this worker after the final
             // synchronous state update; it cannot abort any successor task.

@@ -12,7 +12,7 @@ fn target(session: &DatabaseSession) -> DatabaseQueryTarget {
 
 #[tokio::test]
 async fn handoff_is_bound_to_target_and_commits_once() {
-    let (_dir, _repo, profile, manager) = setup(false);
+    let (_dir, _repo, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
     let prepared = manager
@@ -45,7 +45,7 @@ async fn handoff_is_bound_to_target_and_commits_once() {
             .is_ok()
     );
     // Old-source control identity must be rejected immediately after commit.
-    let old_control = super::production_tests::execute(&manager, &session, "SELECT 1", None)
+    let old_control = super::execution_tests::execute(&manager, &session, "SELECT 1", None)
         .await
         .unwrap_err();
     assert_eq!(old_control.code, "database_session_changed");
@@ -59,7 +59,7 @@ async fn handoff_is_bound_to_target_and_commits_once() {
 
 #[tokio::test]
 async fn handoff_requires_idle_transaction_and_running_query() {
-    let (_dir, _repo, profile, manager) = setup(false);
+    let (_dir, _repo, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
     {
@@ -92,7 +92,7 @@ async fn handoff_requires_idle_transaction_and_running_query() {
 
 #[tokio::test]
 async fn stale_source_generation_cannot_be_revived_after_commit() {
-    let (_dir, _repo, profile, manager) = setup(false);
+    let (_dir, _repo, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
     let prepared = manager
@@ -114,7 +114,7 @@ async fn stale_source_generation_cannot_be_revived_after_commit() {
 
 #[tokio::test]
 async fn a_prepared_handoff_freezes_new_queries_and_abort_releases_them() {
-    let (_dir, _repo, profile, manager) = setup(false);
+    let (_dir, _repo, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
     let prepared = manager
@@ -122,7 +122,7 @@ async fn a_prepared_handoff_freezes_new_queries_and_abort_releases_them() {
         .unwrap();
     let busy = manager.close("window-a", &query).unwrap_err();
     assert_eq!(busy.code, "database_handoff_pending");
-    let rejected = super::production_tests::execute(&manager, &session, "SELECT 1", None)
+    let rejected = super::execution_tests::execute(&manager, &session, "SELECT 1", None)
         .await
         .unwrap_err();
     assert_eq!(rejected.code, "database_handoff_pending");
@@ -135,7 +135,7 @@ async fn a_prepared_handoff_freezes_new_queries_and_abort_releases_them() {
 
 #[tokio::test]
 async fn handoff_target_is_single_use_and_source_close_clears_the_pending_freeze() {
-    let (_dir, _repo, profile, manager) = setup(false);
+    let (_dir, _repo, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
     let prepared = manager
@@ -158,7 +158,7 @@ async fn handoff_target_is_single_use_and_source_close_clears_the_pending_freeze
 
 #[tokio::test]
 async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_windows() {
-    let (_dir, repository, profile, manager) = setup(false);
+    let (_dir, repository, profile, manager) = setup();
     let session = open(&manager, &profile, "window-a").await;
     let query = target(&session);
 
@@ -166,7 +166,7 @@ async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_w
     let running = tokio::spawn({
         let manager = manager.clone();
         let session = session.clone();
-        async move { super::production_tests::execute(&manager, &session, "SELECT 42", None).await }
+        async move { super::execution_tests::execute(&manager, &session, "SELECT 42", None).await }
     });
     tokio::time::sleep(Duration::from_millis(1)).await;
 
@@ -188,7 +188,7 @@ async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_w
         sessions.get_mut(&session.id).unwrap().info.status = DatabaseSessionStatus::Ready;
     }
 
-    super::production_tests::execute(&manager, &session, "BEGIN", None)
+    super::execution_tests::execute(&manager, &session, "BEGIN", None)
         .await
         .unwrap();
     let blocked = manager
@@ -197,7 +197,7 @@ async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_w
     assert_eq!(blocked.code, "database_handoff_transaction");
     let busy = manager.close("window-a", &query).unwrap_err();
     assert_eq!(busy.code, "database_session_busy");
-    super::production_tests::execute(&manager, &session, "ROLLBACK", None)
+    super::execution_tests::execute(&manager, &session, "ROLLBACK", None)
         .await
         .unwrap();
 
@@ -208,7 +208,7 @@ async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_w
     manager.close_owner("window-a");
     assert!(manager.get("window-a", &query).is_err());
     assert!(manager.get("window-b", &target(&other)).is_ok());
-    super::production_tests::execute(&manager, &other, "SELECT 7", None)
+    super::execution_tests::execute(&manager, &other, "SELECT 7", None)
         .await
         .unwrap();
 
@@ -246,4 +246,104 @@ async fn running_task_and_open_transaction_block_handoff_and_close_keeps_other_w
         })
         .unwrap();
     assert_ne!(duplicate.profile.id, profile.id);
+}
+
+#[tokio::test]
+async fn snapshot_is_target_only_and_required_before_commit() {
+    let (_dir, _repo, profile, manager) = setup();
+    let session = open(&manager, &profile, "window-a").await;
+    assert!(
+        manager
+            .prepare_session_handoff_snapshot(
+                "window-a",
+                &target(&session),
+                "target",
+                "x".repeat(6 * 1024 * 1024 + 1)
+            )
+            .is_err()
+    );
+    let prepared = manager
+        .prepare_session_handoff_snapshot(
+            "window-a",
+            &target(&session),
+            "target",
+            "synthetic draft and packed result".into(),
+        )
+        .unwrap();
+    assert!(
+        manager
+            .session_handoff_snapshot("target", &prepared.id)
+            .is_err()
+    );
+    manager
+        .claim_session_handoff("target", &prepared.id)
+        .unwrap();
+    assert!(
+        manager
+            .session_handoff_snapshot("window-a", &prepared.id)
+            .is_err()
+    );
+    assert!(
+        manager
+            .commit_session_handoff("target", &prepared.id)
+            .is_err()
+    );
+    assert_eq!(
+        manager
+            .session_handoff_snapshot("target", &prepared.id)
+            .unwrap(),
+        "synthetic draft and packed result"
+    );
+    manager
+        .commit_session_handoff("target", &prepared.id)
+        .unwrap();
+    assert!(
+        manager
+            .session_handoff_snapshot("target", &prepared.id)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn snapshot_global_budget_rejects_without_freezing_the_failed_source() {
+    let (_dir, _repo, profile, manager) = setup();
+    let first = open(&manager, &profile, "window-a").await;
+    let second = open(&manager, &profile, "window-b").await;
+    let third = open(&manager, &profile, "window-c").await;
+    let a = manager
+        .prepare_session_handoff_snapshot(
+            "window-a",
+            &target(&first),
+            "target-a",
+            "x".repeat(6 * 1024 * 1024),
+        )
+        .unwrap();
+    let b = manager
+        .prepare_session_handoff_snapshot(
+            "window-b",
+            &target(&second),
+            "target-b",
+            "x".repeat(6 * 1024 * 1024),
+        )
+        .unwrap();
+    let rejected = manager
+        .prepare_session_handoff_snapshot(
+            "window-c",
+            &target(&third),
+            "target-c",
+            "x".repeat(6 * 1024 * 1024),
+        )
+        .unwrap_err();
+    assert_eq!(rejected.code, "database_handoff_snapshot");
+    super::execution_tests::execute(&manager, &third, "SELECT 1", None)
+        .await
+        .unwrap();
+    manager.abort_session_handoff("window-a", &a.id).unwrap();
+    manager.abort_session_handoff("window-b", &b.id).unwrap();
+    let retry = manager
+        .prepare_session_handoff_snapshot("window-c", &target(&third), "target-c", "small".into())
+        .unwrap();
+    manager
+        .abort_session_handoff("window-c", &retry.id)
+        .unwrap();
 }

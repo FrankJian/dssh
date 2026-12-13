@@ -40,19 +40,10 @@ impl DetachedWorkspaceManager {
         action: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<T> {
         let workspaces = self.workspaces.lock().map_err(|_| output_handoff_error())?;
-        let mut owners = workspaces
-            .values()
-            .filter(|workspace| {
-                workspace
-                    .workbench
-                    .as_ref()
-                    .map(|w| &w.session_ids)
-                    .or_else(|| workspace.terminal.as_ref().map(|t| &t.session_ids))
-                    .is_some_and(|ids| ids.iter().any(|candidate| candidate == id))
-            })
-            .map(|workspace| workspace.label.as_str());
-        let owner = owners.next().unwrap_or("main");
-        if owner != source || owners.next().is_some() {
+        let owner = terminal_owner_in(&workspaces, id).map_err(|_| {
+            AppError::new("shell_integration_owner", "终端归属已变化，请重新确认。")
+        })?;
+        if owner != source {
             return Err(AppError::new(
                 "shell_integration_owner",
                 "终端归属已变化，请重新确认。",
@@ -61,6 +52,12 @@ impl DetachedWorkspaceManager {
         let result = action();
         drop(workspaces);
         result
+    }
+
+    /// Resolve current ownership, rejecting ambiguous in-flight assignments.
+    pub fn terminal_owner(&self, id: &str) -> AppResult<String> {
+        let workspaces = self.workspaces.lock().map_err(|_| output_handoff_error())?;
+        terminal_owner_in(&workspaces, id).map(str::to_owned)
     }
 
     pub fn validate_output_source(
@@ -398,6 +395,31 @@ impl DetachedWorkspaceManager {
     }
 }
 
+fn terminal_owner_in<'a>(
+    workspaces: &'a HashMap<String, DetachedWorkspace>,
+    id: &str,
+) -> AppResult<&'a str> {
+    let mut owners = workspaces
+        .values()
+        .filter(|workspace| {
+            workspace
+                .workbench
+                .as_ref()
+                .map(|w| &w.session_ids)
+                .or_else(|| workspace.terminal.as_ref().map(|t| &t.session_ids))
+                .is_some_and(|ids| ids.iter().any(|candidate| candidate == id))
+        })
+        .map(|workspace| workspace.label.as_str());
+    let owner = owners.next().unwrap_or("main");
+    if owners.next().is_some() {
+        return Err(AppError::new(
+            "terminal_owner",
+            "终端归属正在变化，请重试。",
+        ));
+    }
+    Ok(owner)
+}
+
 fn output_handoff_error() -> AppError {
     AppError::new("terminal_output_handoff", "命令输出交接目标或记录无效。")
 }
@@ -478,6 +500,8 @@ mod output_handoff_tests {
             .lock()
             .unwrap()
             .insert(workspace.label.clone(), workspace);
+        assert_eq!(manager.terminal_owner("pty").unwrap(), "detached-test");
+        assert_eq!(manager.terminal_owner("another-pty").unwrap(), "main");
         let mut queued = false;
         assert!(
             manager
@@ -528,5 +552,49 @@ mod output_handoff_tests {
                 .unwrap()
                 .contains("commandOutputs")
         );
+    }
+    #[test]
+    fn notification_owner_tracks_moves_and_rejects_duplicate_assignments() {
+        let manager = DetachedWorkspaceManager::default();
+        assert_eq!(manager.terminal_owner("pty").unwrap(), "main");
+        let workspace = |label: &str| DetachedWorkspace {
+            label: label.into(),
+            parent_label: "main".into(),
+            kind: DetachedWorkspaceKind::Workbench,
+            title: "same-name".into(),
+            terminal: None,
+            sftp: None,
+            workbench: Some(DetachedWorkbench {
+                session_ids: vec!["pty".into()],
+                ..Default::default()
+            }),
+        };
+        manager
+            .workspaces
+            .lock()
+            .unwrap()
+            .insert("first".into(), workspace("first"));
+        assert_eq!(manager.terminal_owner("pty").unwrap(), "first");
+        manager
+            .workspaces
+            .lock()
+            .unwrap()
+            .insert("second".into(), workspace("second"));
+        assert!(manager.terminal_owner("pty").is_err());
+        assert!(
+            manager
+                .with_terminal_owner("first", "pty", || Ok(()))
+                .is_err()
+        );
+        manager.workspaces.lock().unwrap().remove("first");
+        assert_eq!(manager.terminal_owner("pty").unwrap(), "second");
+        assert!(
+            manager
+                .with_terminal_owner("first", "pty", || Ok(()))
+                .is_err()
+        );
+        manager
+            .with_terminal_owner("second", "pty", || Ok(()))
+            .unwrap();
     }
 }

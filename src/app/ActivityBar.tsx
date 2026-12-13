@@ -76,7 +76,15 @@ export function ActivityBar({
               active={selected}
               aria-current={selected ? "page" : undefined}
               label={activity.label}
-              onClick={() => onSelectActivity(activity.id)}
+              aria-expanded={activity.id === "database" && selected ? !sidebarCollapsed : undefined}
+              title={activity.id === "database" && selected ? `${sidebarCollapsed ? "显示" : "隐藏"}数据库资源管理器` : activity.label}
+              onClick={() => {
+                if (activity.id === "database" && selected && onToggleSidebar) {
+                  onToggleSidebar();
+                  return;
+                }
+                onSelectActivity(activity.id);
+              }}
             >
               <Icon name={activity.icon} />
             </IconButton>

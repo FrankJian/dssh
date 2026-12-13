@@ -329,7 +329,7 @@ mod tests {
             config: crate::models::database::DatabaseConfig {
                 name: "SQLite".into(),
                 engine: crate::models::database::DatabaseEngine("sqlite".into()),
-                environment: crate::models::database::DatabaseEnvironment::Local,
+                read_only: false,
                 target: crate::models::database::DatabaseTarget::File {
                     path: path.to_string_lossy().into_owned(),
                 },

@@ -1,6 +1,6 @@
 use super::sqlite_tests::{open, setup};
 use super::*;
-use crate::models::database::{DatabaseUnlockScope, SaveDatabaseProfileRequest};
+use crate::models::database::SaveDatabaseProfileRequest;
 use std::time::Duration;
 
 fn target(session: &DatabaseSession) -> DatabaseQueryTarget {
@@ -12,24 +12,13 @@ fn target(session: &DatabaseSession) -> DatabaseQueryTarget {
 
 #[tokio::test]
 async fn system_suspend_invalidates_every_session_without_replaying_or_touching_profiles() {
-    let (_directory, repository, profile, manager) = setup(true);
+    let (_directory, repository, profile, manager) = setup();
     let first = open(&manager, &profile, "window-a").await;
     let second = open(&manager, &profile, "window-b").await;
     let third = open(&manager, &profile, "window-c").await;
-    let begin =
-        super::production_tests::approve(&manager, &first, "BEGIN", DatabaseUnlockScope::Once {})
-            .await;
-    super::production_tests::execute(&manager, &first, "BEGIN", Some(begin))
+    super::execution_tests::execute(&manager, &first, "BEGIN", None)
         .await
         .unwrap();
-    let approval = super::production_tests::approve(
-        &manager,
-        &second,
-        "UPDATE sample SET value='never-replayed'",
-        DatabaseUnlockScope::Timed { seconds: 60 },
-    )
-    .await;
-    assert!(!approval.is_empty());
     let pending = manager
         .prepare_session_handoff("window-c", &target(&third), "detached-suspend")
         .unwrap();
@@ -39,7 +28,6 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
             ExecuteDatabaseQueryRequest {
                 target: target(&third),
                 sql: "SELECT 1".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )
@@ -54,7 +42,6 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
             .unwrap();
         assert_eq!(info.status, DatabaseSessionStatus::Invalidated);
         assert_eq!(info.transaction_state, DatabaseTransactionState::Unknown);
-        assert!(info.production_locked);
         assert!(
             manager
                 .execute(
@@ -62,7 +49,6 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
                     ExecuteDatabaseQueryRequest {
                         target: target(session),
                         sql: "SELECT 1".into(),
-                        approval_id: None,
                     },
                     Arc::new(|_| Ok(())),
                 )
@@ -76,21 +62,6 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
             .claim_session_handoff("detached-suspend", &pending.id)
             .is_err(),
         "a pending handoff cannot be replayed after resume"
-    );
-    assert!(
-        manager
-            .confirm_approval(
-                "window-b",
-                ConfirmDatabaseApprovalRequest {
-                    target: target(&second),
-                    approval_id: approval,
-                    connection_name: profile.config.name.clone(),
-                    scope: DatabaseUnlockScope::Once {},
-                }
-            )
-            .await
-            .is_err(),
-        "an approval prepared before suspend cannot be consumed after resume"
     );
     // Session rows remain visible as invalidated, but no physical connection,
     // active task, catalog password or idle budget remains.
@@ -120,6 +91,8 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
         .open(
             "window-a",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: None,
@@ -155,7 +128,7 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
 
 #[tokio::test]
 async fn system_suspend_cancels_active_queries_and_exports_and_reports_unknown_results() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sleep-owner").await;
     let connection = manager.sessions.lock().unwrap()[&session.id]
         .connection
@@ -172,7 +145,7 @@ async fn system_suspend_cancels_active_queries_and_exports_and_reports_unknown_r
             ExecuteDatabaseQueryRequest {
                 target: target(&session),
                 sql: "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT sum(x) FROM seq".into(),
-                approval_id: None,
+
             },
             Arc::new(move |event| {
                 if matches!(event.body, DatabaseQueryEventBody::Finished { .. }) {

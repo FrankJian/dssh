@@ -34,18 +34,7 @@ pub fn run_bound<'a>(
 ) -> futures::future::BoxFuture<'a, AppResult<QuerySummary>> {
     Box::pin(async move {
         connection.metadata().clear()?;
-        let values: Vec<String> = params
-            .iter()
-            .map(|value| {
-                value.clone().ok_or_else(|| {
-                    AppError::new(
-                        "database_bind",
-                        "浏览参数不支持 NULL；NULL 排序由 SQL 中的 IS NULL 处理。",
-                    )
-                })
-            })
-            .collect::<AppResult<_>>()?;
-        let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = values
+        let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
             .iter()
             .map(|value| value as &(dyn tokio_postgres::types::ToSql + Sync))
             .collect();
@@ -176,6 +165,12 @@ pub fn run_bound<'a>(
         {
             truncation = Some(DatabaseTruncationReason::ByteLimit);
         }
+        if let Some(count) = stream.as_ref().get_ref().rows_affected() {
+            emit(DatabaseQueryEventBody::Affected {
+                statement_index: 0,
+                rows_affected: count.to_string(),
+            })?;
+        }
         Ok(QuerySummary {
             rows_read: rows,
             truncation,
@@ -213,6 +208,7 @@ pub fn run_with_limits<'a>(
     limits: OutputLimits,
 ) -> futures::future::BoxFuture<'a, AppResult<QuerySummary>> {
     Box::pin(async move {
+        let origins = super::postgres_origins::resolve(connection, sql).await;
         connection.metadata().clear()?;
         let stream = connection
             .client
@@ -278,7 +274,10 @@ pub fn run_with_limits<'a>(
                     }
                     emit(DatabaseQueryEventBody::Columns {
                         result_set_id: set.to_string(),
-                        columns: columns.iter().map(PgColumn::public).collect(),
+                        columns: columns
+                            .iter()
+                            .map(|column| super::postgres_origins::public(column, &origins))
+                            .collect(),
                     })?;
                     builder = Some(BatchBuilder::with_budget(
                         &columns.iter().map(PgColumn::kind).collect::<Vec<_>>(),
@@ -573,7 +572,7 @@ mod tests {
         }
         // Raw scripts preserve semicolons inside quoted bodies. Sequence advancement
         // survives a statement error, making accidental execution/replay observable.
-        connection.production_policy(true).await.unwrap();
+        connection.access_policy(true).await.unwrap();
         connection
             .client
             .batch_execute("CREATE TEMPORARY SEQUENCE dssh_statement_scope_seq")
@@ -651,7 +650,7 @@ mod tests {
             .parse()
             .unwrap();
         let mut config = synthetic_config(port);
-        config.environment = crate::models::database::DatabaseEnvironment::Development;
+        config.read_only = false;
         let connection = PostgresConnection::connect(
             config,
             Some(zeroize::Zeroizing::new("dssh_synthetic".into())),
@@ -840,7 +839,7 @@ mod tests {
             .parse()
             .unwrap();
         let mut config = synthetic_config(port);
-        config.environment = crate::models::database::DatabaseEnvironment::Development;
+        config.read_only = false;
         let connection = PostgresConnection::connect(
             config,
             Some(zeroize::Zeroizing::new("dssh_synthetic".into())),

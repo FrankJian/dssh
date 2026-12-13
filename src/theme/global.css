@@ -28,6 +28,13 @@
   --bg-panel: rgb(29 40 42 / 96%);
   --bg-panel-muted: rgb(37 49 50 / 94%);
   --bg-sunken: #121b1d;
+  --icon-run: #6aab73;
+  --icon-object: #76a9fa;
+  --icon-relation: #b995ed;
+  --icon-key: #d6a563;
+  --icon-muted: #a0a7b4;
+  --database-console-background: #1e1f22;
+  --database-console-line-highlight: #26282e;
   --bg-elevated: rgb(42 55 56 / 97%);
   --bg-sidebar: rgb(29 40 42 / 96%);
   --bg-hover: rgb(217 239 226 / 7%);
@@ -279,6 +286,13 @@
   --bg-panel: rgb(251 252 249 / 97%);
   --bg-panel-muted: rgb(238 243 237 / 96%);
   --bg-sunken: #e9ede6;
+  --icon-run: #20823e;
+  --icon-object: #316bd7;
+  --icon-relation: #8054b5;
+  --icon-key: #9b651c;
+  --icon-muted: #697180;
+  --database-console-background: #ffffff;
+  --database-console-line-highlight: #f7f8fe;
   --bg-elevated: rgb(255 255 252 / 98%);
   --bg-sidebar: rgb(251 252 249 / 97%);
   --bg-hover: rgb(37 79 62 / 6%);
@@ -12723,3 +12737,17 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 @media (max-width: 560px) {
   .window-material-settings__row { align-items: stretch; flex-direction: column; gap: var(--space-2); }
 }
+
+/* Agent prompts share the task notice language, with a separate bottom stack. */
+.agent-attention-notices { inset-block-start: auto; inset-block-end: var(--space-4); }
+.agent-attention-indicator { display: inline-grid; place-items: center; flex: 0 0 auto; width: 16px; height: 16px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--text-strong); font-size: 11px; font-weight: 700; }
+.agent-attention-pane { position: absolute; z-index: 2; inset-block-start: var(--space-2); inset-inline-end: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-strong); font-size: 12px; pointer-events: none; }
+
+.app-palette-settings__scheme {display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;flex-wrap:wrap;}
+.app-palette-settings__scheme .select-menu {min-width:180px;max-width:100%;}
+.app-palette-settings__preview {display:flex;align-items:center;gap:var(--space-2);height:16px;}
+.app-palette-settings__preview span {height:10px;width:24px;border-radius:var(--radius-xs);background:var(--accent);}
+.app-palette-settings__preview span:nth-child(2) {background:var(--icon-run);}
+.app-palette-settings__preview span:nth-child(3) {background:var(--icon-object);}
+.app-palette-settings__preview span:nth-child(4) {background:var(--icon-relation);}
+.app-palette-settings__preview span:nth-child(5) {background:var(--icon-key);}

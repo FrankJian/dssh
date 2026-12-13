@@ -1,9 +1,7 @@
-use super::production_tests::{approve, execute, target, terminal};
+use super::execution_tests::{execute, target, terminal};
 use super::*;
 use base64::Engine;
-pub(super) fn setup(
-    production: bool,
-) -> (
+pub(super) fn setup() -> (
     tempfile::TempDir,
     ProfileRepository,
     DatabaseProfile,
@@ -19,11 +17,7 @@ pub(super) fn setup(
     let config = DatabaseConfig {
         name: "Synthetic SQLite".into(),
         engine: DatabaseEngine("sqlite".into()),
-        environment: if production {
-            DatabaseEnvironment::Production
-        } else {
-            DatabaseEnvironment::Development
-        },
+        read_only: false,
         target: DatabaseTarget::File {
             path: path.to_string_lossy().into_owned(),
         },
@@ -43,6 +37,8 @@ pub(super) async fn open(
         .open(
             owner,
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: None,
@@ -69,7 +65,7 @@ fn first_text(events: &[DatabaseQueryEvent]) -> String {
 }
 #[tokio::test]
 async fn sqlite_sessions_keep_transactions_temp_tables_and_exact_values_separate() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let a = open(&manager, &profile, "window-a").await;
     let b = open(&manager, &profile, "window-b").await;
     let info = manager.engine_info(&a.owner_window, &target(&a)).unwrap();
@@ -160,7 +156,7 @@ async fn sqlite_sessions_keep_transactions_temp_tables_and_exact_values_separate
 
 #[tokio::test]
 async fn one_tab_runs_one_query_while_another_tab_stays_available() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let a = open(&manager, &profile, "window-a").await;
     let b = open(&manager, &profile, "window-b").await;
     let first = manager
@@ -169,7 +165,7 @@ async fn one_tab_runs_one_query_while_another_tab_stays_available() {
             ExecuteDatabaseQueryRequest {
                 target: target(&a),
                 sql: "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT sum(x) FROM seq".into(),
-                approval_id: None,
+
             },
             Arc::new(|_| Ok(())),
         )
@@ -190,7 +186,6 @@ async fn one_tab_runs_one_query_while_another_tab_stays_available() {
             ExecuteDatabaseQueryRequest {
                 target: target(&a),
                 sql: "SELECT 2".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )
@@ -221,99 +216,10 @@ async fn one_tab_runs_one_query_while_another_tab_stays_available() {
     manager.close(&a.owner_window, &target(&a)).unwrap();
     manager.close(&b.owner_window, &target(&b)).unwrap();
 }
-#[tokio::test]
-async fn sqlite_production_uses_bound_approvals_and_cannot_disable_engine_protection() {
-    let (_directory, _repository, profile, manager) = setup(true);
-    let session = open(&manager, &profile, "sqlite-production").await;
-    assert_eq!(
-        first_text(
-            &execute(
-                &manager,
-                &session,
-                "SELECT value FROM sample WHERE id=1",
-                None
-            )
-            .await
-            .unwrap()
-        ),
-        "original"
-    );
-    assert!(
-        execute(
-            &manager,
-            &session,
-            "UPDATE sample SET value='changed' WHERE id=1",
-            None
-        )
-        .await
-        .is_err()
-    );
-    let sql = "UPDATE sample SET value='changed' WHERE id=1";
-    let id = approve(&manager, &session, sql, DatabaseUnlockScope::Once {}).await;
-    let result = execute(&manager, &session, sql, Some(id.clone()))
-        .await
-        .unwrap();
-    assert!(matches!(
-        terminal(&result),
-        DatabaseQueryEventBody::Finished {
-            outcome: DatabaseQueryOutcome::Done,
-            ..
-        }
-    ));
-    assert!(execute(&manager, &session, sql, Some(id)).await.is_err());
-    for sql in [
-        "PRAGMA query_only=OFF;UPDATE sample SET value='bypassed' WHERE id=1",
-        "PRAGMA writable_schema=ON",
-        "SELECT load_extension('anything')",
-    ] {
-        let id = approve(&manager, &session, sql, DatabaseUnlockScope::Once {}).await;
-        let result = execute(&manager, &session, sql, Some(id)).await.unwrap();
-        assert!(matches!(
-            terminal(&result),
-            DatabaseQueryEventBody::Finished {
-                outcome: DatabaseQueryOutcome::Failed,
-                ..
-            }
-        ));
-    }
-    assert_eq!(
-        first_text(
-            &execute(
-                &manager,
-                &session,
-                "SELECT value FROM sample WHERE id=1",
-                None
-            )
-            .await
-            .unwrap()
-        ),
-        "changed"
-    );
-    let begin = "BEGIN;UPDATE sample SET value='pending' WHERE id=1";
-    let id = approve(&manager, &session, begin, DatabaseUnlockScope::Once {}).await;
-    execute(&manager, &session, begin, Some(id)).await.unwrap();
-    assert!(execute(&manager, &session, "COMMIT", None).await.is_err());
-    execute(&manager, &session, "ROLLBACK", None).await.unwrap();
-    assert_eq!(
-        first_text(
-            &execute(
-                &manager,
-                &session,
-                "SELECT value FROM sample WHERE id=1",
-                None
-            )
-            .await
-            .unwrap()
-        ),
-        "changed"
-    );
-    manager
-        .close(&session.owner_window, &target(&session))
-        .unwrap();
-}
+
 #[tokio::test]
 async fn sqlite_missing_files_and_private_aliases_are_never_opened_or_created() {
-    let (directory, repository, profile, manager) = setup(false);
+    let (directory, repository, profile, manager) = setup();
     let missing = directory.path().join("absent.sqlite");
     let mut config = profile.config.clone();
     config.target = DatabaseTarget::File {
@@ -376,7 +282,7 @@ async fn sqlite_missing_files_and_private_aliases_are_never_opened_or_created() 
 
 #[tokio::test]
 async fn sqlite_interrupt_fences_before_successor_and_lock_errors_remain_reusable() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sqlite-cancel").await;
     let connection = manager.sessions.lock().unwrap()[&session.id]
         .connection
@@ -387,7 +293,7 @@ async fn sqlite_interrupt_fences_before_successor_and_lock_errors_remain_reusabl
     let events = received.clone();
     let finished = Arc::new(tokio::sync::Notify::new());
     let notify = finished.clone();
-    let query=manager.execute(session.owner_window.clone(),ExecuteDatabaseQueryRequest{target:target(&session),sql:"WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT sum(x) FROM seq".into(),approval_id:None},Arc::new(move|event|{if matches!(event.body,DatabaseQueryEventBody::Finished{..}){notify.notify_one();}events.lock().unwrap().push(event);Ok(())})).await.unwrap();
+    let query=manager.execute(session.owner_window.clone(),ExecuteDatabaseQueryRequest{target:target(&session),sql:"WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT sum(x) FROM seq".into()},Arc::new(move|event|{if matches!(event.body,DatabaseQueryEventBody::Finished{..}){notify.notify_one();}events.lock().unwrap().push(event);Ok(())})).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while connection.as_sqlite().work_units() == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -472,7 +378,7 @@ async fn sqlite_interrupt_fences_before_successor_and_lock_errors_remain_reusabl
 }
 #[tokio::test]
 async fn sqlite_returning_cap_native_tail_and_heap_guard_do_not_fake_success() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sqlite-preview").await;
     let result=execute(&manager,&session,"WITH RECURSIVE seq(x) AS(SELECT 2 UNION ALL SELECT x+1 FROM seq WHERE x<10002) INSERT INTO sample SELECT x,'inserted' FROM seq RETURNING id;SELECT count(*) FROM sample",None).await.unwrap();
     assert!(
@@ -513,7 +419,7 @@ async fn sqlite_returning_cap_native_tail_and_heap_guard_do_not_fake_success() {
 }
 #[tokio::test]
 async fn sqlite_lost_connection_and_configuration_revision_invalidate_without_replay() {
-    let (directory, repository, profile, manager) = setup(false);
+    let (directory, repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sqlite-invalidated").await;
     let result = execute(
         &manager,
@@ -553,14 +459,12 @@ async fn sqlite_lost_connection_and_configuration_revision_invalidate_without_re
         invalidated.transaction_state,
         DatabaseTransactionState::Unknown
     );
-    assert!(invalidated.production_locked);
     let replay = manager
         .execute(
             session.owner_window.clone(),
             ExecuteDatabaseQueryRequest {
                 target: target(&session),
                 sql: "UPDATE sample SET value='must_not_replay' WHERE id=1".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )
@@ -595,8 +499,8 @@ async fn sqlite_lost_connection_and_configuration_revision_invalidate_without_re
 }
 
 #[tokio::test]
-async fn sqlite_attach_validates_literal_targets_and_context_changes_revoke_grants() {
-    let (directory, repository, profile, manager) = setup(true);
+async fn sqlite_attach_validates_literal_targets() {
+    let (directory, repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sqlite-attach").await;
     let outside = directory.path().join("data/other.sqlite");
     rusqlite::Connection::open(&outside)
@@ -607,16 +511,7 @@ async fn sqlite_attach_validates_literal_targets_and_context_changes_revoke_gran
         "ATTACH '{}' AS other",
         outside.to_string_lossy().replace('\'', "''")
     );
-    let id = approve(
-        &manager,
-        &session,
-        &attach,
-        DatabaseUnlockScope::Timed { seconds: 60 },
-    )
-    .await;
-    let result = execute(&manager, &session, &attach, Some(id))
-        .await
-        .unwrap();
+    let result = execute(&manager, &session, &attach, None).await.unwrap();
     assert!(matches!(
         terminal(&result),
         DatabaseQueryEventBody::Finished {
@@ -624,12 +519,6 @@ async fn sqlite_attach_validates_literal_targets_and_context_changes_revoke_gran
             ..
         }
     ));
-    assert!(
-        manager
-            .production_status(&session.owner_window, &target(&session))
-            .unwrap()
-            .locked
-    );
     let path = repository
         .database_file_path()
         .to_string_lossy()
@@ -642,8 +531,7 @@ async fn sqlite_attach_validates_literal_targets_and_context_changes_revoke_gran
             directory.path().join("never.sqlite").display()
         ),
     ] {
-        let id = approve(&manager, &session, &sql, DatabaseUnlockScope::Once {}).await;
-        let result = execute(&manager, &session, &sql, Some(id)).await.unwrap();
+        let result = execute(&manager, &session, &sql, None).await.unwrap();
         assert!(matches!(
             terminal(&result),
             DatabaseQueryEventBody::Finished {
@@ -659,7 +547,7 @@ async fn sqlite_attach_validates_literal_targets_and_context_changes_revoke_gran
 }
 #[tokio::test]
 async fn sqlite_io_uncertainty_isolates_without_reusing_the_physical_session() {
-    let (_directory, _repository, profile, manager) = setup(false);
+    let (_directory, _repository, profile, manager) = setup();
     let session = open(&manager, &profile, "sqlite-io").await;
     let connection = manager.sessions.lock().unwrap()[&session.id]
         .connection
@@ -700,9 +588,9 @@ async fn sqlite_io_uncertainty_isolates_without_reusing_the_physical_session() {
 }
 #[cfg(unix)]
 #[tokio::test]
-async fn sqlite_readonly_file_stays_readable_after_an_approved_write_is_refused() {
+async fn sqlite_readonly_file_stays_readable_after_a_write_is_refused() {
     use std::os::unix::fs::PermissionsExt;
-    let (_directory, _repository, profile, manager) = setup(true);
+    let (_directory, _repository, profile, manager) = setup();
     let DatabaseTarget::File { path } = &profile.config.target else {
         panic!()
     };
@@ -718,8 +606,8 @@ async fn sqlite_readonly_file_stays_readable_after_an_approved_write_is_refused(
         "original"
     );
     let sql = "UPDATE sample SET value='forbidden'";
-    let id = approve(&manager, &session, sql, DatabaseUnlockScope::Once {}).await;
-    let result = execute(&manager, &session, sql, Some(id)).await.unwrap();
+
+    let result = execute(&manager, &session, sql, None).await.unwrap();
     assert!(matches!(
         terminal(&result),
         DatabaseQueryEventBody::Finished {
@@ -743,7 +631,7 @@ async fn sqlite_readonly_file_stays_readable_after_an_approved_write_is_refused(
 
 #[tokio::test]
 async fn sqlite_close_rolls_back_only_its_owner_and_file_connections_reject_passwords() {
-    let (_directory, repository, profile, manager) = setup(false);
+    let (_directory, repository, profile, manager) = setup();
     let a = open(&manager, &profile, "sqlite-owner-a").await;
     let b = open(&manager, &profile, "sqlite-owner-b").await;
     execute(
@@ -824,7 +712,7 @@ async fn sqlite_close_rolls_back_only_its_owner_and_file_connections_reject_pass
 
 #[tokio::test]
 async fn sqlite_runtime_records_history_without_replay_or_retroactive_sql_opt_in() {
-    let (_directory, repository, profile, manager) = setup(false);
+    let (_directory, repository, profile, manager) = setup();
     let session = open(&manager, &profile, "history-owner").await;
     let sql = "SELECT 'synthetic-no-history-literal'";
     let events = execute(&manager, &session, sql, None).await.unwrap();
@@ -847,7 +735,6 @@ async fn sqlite_runtime_records_history_without_replay_or_retroactive_sql_opt_in
                 ExecuteDatabaseQueryRequest {
                     target: target(&session),
                     sql: "SELECT 'synthetic-wrong-owner'".into(),
-                    approval_id: None
                 },
                 Arc::new(|_| Ok(()))
             )
@@ -937,21 +824,9 @@ async fn sqlite_runtime_records_history_without_replay_or_retroactive_sql_opt_in
         "synthetic-result-only-output"
     );
     repository
-        .save_database_space(
-            &DatabaseSpace {
-                id: "history-space".into(),
-                name: "Synthetic history".into(),
-                color: "#84c6ae".into(),
-                icon: "folder".into(),
-                profile_ids: vec![profile.id.clone()],
-            },
-            0,
-        )
-        .unwrap();
-    repository
         .save_database_query(&SavedDatabaseQuery {
             id: "history-saved".into(),
-            space_id: "history-space".into(),
+
             profile_id: profile.id.clone(),
             name: "Explicit saved SQL".into(),
             sql: "SELECT 777;".into(),

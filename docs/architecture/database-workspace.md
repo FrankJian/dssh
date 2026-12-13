@@ -1,5 +1,33 @@
 # 数据库工作区实现
 
+默认数据库可为空。MySQL/MariaDB 握手省略默认库，PostgreSQL 连接 `postgres` 入口库，空值配置保持原样。资源树读取可见数据库的有界目录页并默认全选已读取项。PostgreSQL 的其他数据库通过现有 `database_open_session` 的可选 `database` 和 `sourceSession` 建立独立会话，来源须匹配窗口、配置 ID、配置修订和会话 generation；密码只在后端复制，后续查询、目录、审批和导出使用该会话的实际绑定配置。该覆盖只对未指定数据库的 PostgreSQL 配置开放，不写回配置。
+
+## 数据库操作工作台（2026-12-10）
+
+`DatabaseWorkspace` 组合常驻 `DatabaseExplorer`、可调宽度资源区和右侧 Console/表操作标签。Console 继续绑定独立物理会话及原有 Monaco 和结果 store；表标签使用绑定会话的独立只读浏览通路，不修改 Console 事务。表标签按会话代次/schema/表去重，最多 16 个；关闭表不关闭 Console，底层会话关闭或代次变化时清理其关联表页。App 统一工作区标签仍保留会话选择、移窗和关闭保护。
+
+
+资源树仅在展开连接时读 schema、展开 schema 时读分页对象、展开表时读列/索引/外键；连接根与对象列表使用虚拟列表。对象搜索在服务端执行并防抖，单次最多 100 项、本地列表最多 1,000 项，超出须缩小搜索，不全量 describe。Console 和表各自维护输出，隐藏表页暂停虚拟表格计算。
+
+`database_browse` 新增 `statements: [{sql, parameters}]` 响应字段，直接取自后端本次执行的 BrowsePlan，显式计数时包含实际计数语句。前端兼容没有该字段的旧载荷，但不会自行生成替代执行记录。SQL 和参数仅返回该 owner，在当前表输出展示，不进入布局、普通日志或查询历史。浏览读取使用全局 4 个即时准入名额，超额返回可读错误，不无限创建只读连接或排队。
+
+表页按对象/字符串开销估算缓存大小，单页上限 16 MiB；它们与 packed 查询结果共同计入 64 MiB 窗口 LRU。淘汰表页同时释放对应 SQL 输出，保留标签及过滤草稿并提示显式刷新，不自动查询。选择已有页更新 LRU，关闭释放登记。
+
+新增几何偏好 `dssh.database.workbenchGeometry.v1.<窗口>` 仅保存 sidebar 与 tableTop，不修改既有布局保存语义，不保存 SQL、结果、会话或授权。指针预览按动画帧合并，取消不提交，键盘调整直接提交；内容与弹窗继续使用共享控件、图标和语义 token。参考已打开的 DataGrip 和 [2026.3 Database Output 说明](https://www.jetbrains.com/datagrip/whatsnew/)，不引入其无关功能或视觉资源。
+
+资源管理器只保留顶部统一搜索：连接名匹配时收窄根节点，未匹配连接名但可能匹配对象时保留已连接根，由已展开 schema 将同一搜索词发往后端过滤。对象计数来自当前已加载结果并保留“还有更多”标记；不再为每个 schema 渲染常驻筛选框。
+
+资源管理器采用 DataGrip 式层级：连接根（引擎图标、名称、连接状态）、业务/默认 schema、`表`/`视图` 分组、对象和对象下的 `列`/`键`/`索引`/`外键`。树行紧凑，分组带计数，主键和唯一索引有独立标记；搜索收进顶部图标，展开后显示统一搜索行。所有节点使用带名称的按钮和可见焦点，展开目录不执行用户 SQL 或读取表行。“服务器对象”在连接下与数据库或 schema 同级。
+
+连接折叠时也读取一次有界 schema 页，以支持 `可见/全部` 数量徽标。初始只显示当前业务 schema（PostgreSQL 配置 schema → `public` → 首个非系统 schema；SQLite `main`；MySQL/MariaDB 首个非系统 schema）。MySQL/MariaDB 的 `information_schema`、`mysql`、`performance_schema`、`sys`、`ndbinfo` 和 PostgreSQL 的 `pg_catalog`、`information_schema` 默认隐藏；点击徽标可勾选显示，面板三态全选、逐项即时生效，`Escape`/外部点击关闭并恢复焦点。搜索非空时临时显示全部 schema，清空后恢复当前可见集合。该集合不持久化，不进入配置、布局或历史。
+
+树几何每级固定缩进 20px，分组计数紧随标签；schema 使用方块图标，表/列/键/索引/外键使用文件夹，表对象使用网格图标，虚拟视图使用暖色文件夹，服务器对象使用服务器图标。MySQL/MariaDB 的服务器对象在展开排序规则时通过现有目录接口查询 `information_schema.COLLATIONS`。请求与会话绑定，无 schema 或表范围，每页 100 条，按二进制名称顺序使用游标。后续页保留已加载内容，目录搜索和刷新重新从第一页读取。
+
+
+结构解析按目录列头适配各引擎方言。MySQL/MariaDB 使用 `EXTRA`、`COLUMN_KEY`、`NON_UNIQUE` 等真实列语义，不再套用 PostgreSQL 的位置；SQLite 使用 `pk`/`hidden`；PostgreSQL 使用 `identity`/`generated`。旧载荷没有列头时保留位置兜底，当前后端响应始终走列头路径。目录仍按需分页，展开表只请求列、索引和外键，不读取业务行。
+
+表页把过滤与排序作为一种可移除的状态条，只有条件存在时显示；列头标识方向和多项排序序号。工具栏的“生成 SELECT”以引擎引号规则把列清单插入当前 Console，不执行。“导出本页”复用 `exportLoadedRows` 的临时文件、覆盖确认、取消与分块上限，只编码当前浏览页；它明确提示后续页未包含，且因表页不是可重执行查询而不提供全量重执行导出。
+
 行为与范围以 [数据库变更](../../openspec/changes/add-database-workspace/proposal.md)及其增量规格为准，实施进度只维护在该变更的 [tasks](../../openspec/changes/add-database-workspace/tasks.md)。本文记录已落地的模块边界，不表示完整数据库工作区已经可用。
 
 ## 契约
@@ -24,21 +52,11 @@ Rust DTO 位于 `src-tauri/src/models/database.rs`，TypeScript 位于 `src/mode
 
 `DatabaseQueryPane` 使用本地 Monaco 的独立 SQL model；`resultStore.ts` 保留列式批次、二分行索引及 LRU，每标签 16 MiB、窗口 64 MiB。`DatabaseResultGrid` 只创建视口附近行列，列宽最多采样前 200 行，不在更新时复制整张表。隐藏页面取消渲染订阅，但继续受限接收与 ACK。淘汰范围可见，不自动重跑原 SQL。
 
-当前连接库、统一工作区标签、空闲 SQL 标签移窗及 MySQL/MariaDB 已接入 App；原生窗口销毁/共享 SSH 隔离和完整未连接标签恢复仍以 tasks 中未完成项为准。后端生产只读检查不可由前端 approvalId 绕过。
+当前连接库、统一工作区标签、空闲 SQL 标签移窗及 MySQL/MariaDB 已接入 App；原生窗口销毁/共享 SSH 隔离和完整未连接标签恢复仍以 tasks 中未完成项为准。后端窗口、代次与独立只读用途不由前端控制。
 
-## PostgreSQL 生产保护
+## 统一执行边界
 
-`approvals.rs` 为每个物理会话持有独立 gate、随机密钥和至多一个待审批项。nonce 绑定实际 WebView owner、会话/配置代次、完整配置、实际数据库/current_user/current_schema/search_path 及 SQL 原文的 keyed HMAC；摘要与密钥不出后端。参数输入当前不开放，输入 DTO 拒绝未声明字段。审批阶段为 prepared/confirming/approved，确认写前记录成功后才能批准；消费或失败会烧毁 nonce，不能作为重试凭据。
-
-单次默认，限时最多 900 秒，审批最多 60 秒；只使用单调时钟。沿用限时授权不续期，依赖原限时授权的审批不会因改选单次而延长原截止时间。应用锁通过 `AppLockManager::emit` 撤销各会话授权；过期检查器、配置修改、窗口关闭和断线均撤销未消费授权。已接受任务不因到期自动回放、提交或撤销。
-
-`manager/production.rs` 在审批准备时读取实际会话上下文，同会话期间独占短暂准备状态；读取失败或请求被丢弃时不让不确定协议会话继续复用。`postgres.rs` 发送前将只读验证与上下文观察合并，提交与审批上下文不同则拒绝。每次受保护读取验证引擎只读；已批准写入临时允许写，空闲后恢复并验证只读。执行后检查实际身份/schema，变更撤销限时授权。失败事务不尝试元数据读取，保留明确 ROLLBACK 路径。
-
-`manager/close.rs` 的回滚关闭只发送固定 ROLLBACK，校验真实事务终态后关闭；不接受用户 SQL，不发送 COMMIT，不重连或重放。异常、超时、窗口销毁或 IPC future 丢弃使其连接隔离关闭，结果不能当作回滚证明。普通关闭拒绝活跃任务或仍连接的未结束事务；已失效连接允许在未知提示后关闭页面。
-
-`020_database_audit_scope.sql` 以事务迁移增加授权范围和非授权操作关联 ID；旧记录保留。审计输入没有 SQL/参数/结果/凭据/nonce，按 90 天及 10,000 条淘汰，有限字段载荷小于 16 MiB。写前确认与发送记录失败阻止新写入；完成记录失败保留原 SQL 结果并设全局/会话不完整标记。worker 被关闭时用独立轻量任务保存已知结果或保守未知，不保留传输和 SQL。操作 ID + 阶段唯一索引避免 drop 清理覆盖已知终态。它是本机可修改记录，不能替代服务端审计或最小权限。
-
-保护引入必要的引擎检查往返；原生首屏与高 RTT 测量必须计入这些开销，不能通过信任 SQL 前缀或永久缓存只读状态来换取基准数字。其他引擎的只读与事务语义仍按后续引擎任务分别验证，不由 PostgreSQL 结果推断。
+连接不区分环境。`SessionPolicy` 维护窗口/会话/代次/配置绑定与执行上下文；Console 不再使用生产锁或限时授权。目录、浏览、导出使用内部只读用途连接，`read_only` 不在公开或持久化配置中。写入结果记录不含值或 SQL。事务与未知结果继续由统一运行时处理。
 
 ## 合成数据
 
@@ -59,13 +77,12 @@ node scripts/database-fixtures.mjs postgres 1000000 100 /tmp/dssh-synthetic-wide
 
 底层协议参考 dbdelve/locus 的设计思路，独立实现；固定提交与许可核对边界见变更 design。数据库密码直接使用系统凭据库，不能复用旧明文 app_secrets。SSH 必须复用现有连接池和 TOFU，不扩大 JumpServer 的仅交互终端权限。
 
-## 编辑器运行范围与空间排序
+## 编辑器运行范围
 
-`sqlScope.ts` 使用与 Monaco 一致的 UTF-16 偏移识别当前语句，保留原始片段；支持嵌套 PostgreSQL 注释、显式 E 字符串及 dollar quote。不猜测 SQL 标准 BEGIN ATOMIC、MySQL 复合过程/可执行注释或依赖会话字符串模式的边界。完整脚本和显式选区直接交给后端，不经前端分句器改写。此模块用于选择范围，不是生产安全分类器。
+`sqlScope.ts` 使用与 Monaco 一致的 UTF-16 偏移识别当前语句，保留原始片段；支持嵌套 PostgreSQL 注释、显式 E 字符串及 dollar quote。不猜测 SQL 标准 BEGIN ATOMIC、MySQL 复合过程/可执行注释或依赖会话字符串模式的边界。完整脚本和显式选区直接交给后端，不经前端分句器改写。此模块用于选择范围，不是安全授权分类器。
 
 格式化使用本地 `sql-formatter` Worker，输入最多 2 MiB、输出最多 4 MiB，3 秒截止后终止 Worker。每编辑器最多一个格式任务；应用结果前检查 model 版本，编辑/撤销均使旧结果失效。通过 Monaco edit/undo stop 应用，不替换 model，不自动执行。Worker 随标签销毁释放。
 
-空间保存使用 SQLite immediate 事务：校验引用，按请求位置插入，统一编号，再提交名称/颜色/图标及引用。重排任一步失败时全部回滚，避免重复 position 或部分保存。位置为已有契约的目标索引，不修改既有导入导出。
 
 ## 表格交互与按需计算
 
@@ -104,7 +121,7 @@ JSON 只在用户打开详情并选择解析时校验和排版；输入最多 81
 
 `connection.rs` 分派 PostgreSQL、MySQL/MariaDB 与 SQLite，其他标识保留但拒绝连接；共用 owner、审批、任务、ACK、构造预留与终态管理。SQLite 不接受网络密码或 SSH。`sqlite.rs` 为每个物理会话创建单独后台线程，应用最多 20 个原生工作线程（16 个会话与四个连接测试），两项控制队列；许可在线程真正退出后归还。打开/准备/步进均不占 UI 或异步运行时线程。
 
-文件打开不使用 CREATE 或 URI 模式，先校验真实既有路径，拒绝应用配置目录与配置库硬链接；ATTACH 同样检查已有字面路径，动态路径保守拒绝。生产初始物理只读，首次批准写入且无事务时才能重新以读写打开；之后保留物理连接及临时表，通过 query_only 与 authorizer 重锁。实际 database_list 进入审批上下文，ATTACH 等变化撤销旧授权。保护性 PRAGMA、load_extension 即使获批也不可绕过。路径检查不是对本机恶意并发替换文件的通用沙箱。
+文件打开不使用 CREATE 或 URI 模式，先校验真实既有路径，拒绝应用配置目录与配置库硬链接；ATTACH 同样检查已有字面路径，动态路径保守拒绝。普通 Console 根据文件权限连接；目录、浏览和导出通过内部只读用途打开，并使用 query_only 与 authorizer 约束读取。路径检查不是对本机恶意并发替换文件的通用沙箱。
 
 原生 Batch 顺序准备脚本，保留触发器/字符串中的分号；输出经容量一的异步通道逐项应答，后台线程等待流控后才构造下一批。数值按实际存储类型传输，整数不经浮点；BLOB/文本只复制最多 4 KiB 预览。达到显示上限仍步进到原生结束，RETURNING 不提前成功。SQLite 自身可能为排序或 RETURNING 缓冲数据：单值/SQL/列数/VM 指令数限制、2 MiB 页缓存、禁用 mmap、临时数据写文件共同控制工作集；进度回调及每行边界采样进程内 SQLite 分配量，超过 128 MiB 则中断当前外部查询。该指标包含应用配置库和其他会话，阈值检查存在采样间隔，不是精确 RSS 上限，不设置会影响应用配置库的全局 allocator 上限。
 
@@ -121,9 +138,9 @@ JSON 只在用户打开详情并选择解析时校验和排版；输入最多 81
 
 原始脚本经 COM_QUERY 顺序流式读取多结果；服务端文本协议值保留原字节，不转换整数、小数和日期为浮点。按真实列类型/字符集区别文本与 BLOB，借用至多 4 KiB 的预览；接收包上限 16 MiB、逻辑单值上限 8 MiB、列数 4096，并使用共同的构造和投递预算。驱动在应用预览前仍会分配一个受限完整包和该行值。固定本地补丁后的驱动全局 buffer pool 默认最多 16 个缓存项，每项归还时尝试收缩至 512 KiB（名义 8 MiB）；这些缓存、行解码和当前列描述不属于 IPC 额度，原生进程树测量必须包含它们，不宣称现有批次额度就是整个驱动内存限制。MySQL/MariaDB 不使用 PostgreSQL RowDescription 队列，相关诊断计数为零。
 
-实际引擎必须与配置相符；当前基础要求 MySQL 8.0+ / MariaDB 10.6+ 的角色和会话能力，但实测版本仅以验证记录为准，不因版本满足下限声称已验收。会话设为 utf8mb4、UTC；MySQL 初始 max_execution_time=30000（仅适用其支持的 SELECT），MariaDB max_statement_time=30；共同客户端截止仍为 120 秒。生产策略核对各自的 transaction_read_only / tx_read_only 与真实事务标志，CURRENT_ROLE / sql_mode 纳入实际上下文。可执行注释不能按解析器忽略后的表面 SELECT 自动放行。
+实际引擎必须与配置相符；当前基础要求 MySQL 8.0+ / MariaDB 10.6+ 的角色和会话能力，但实测版本仅以验证记录为准，不因版本满足下限声称已验收。会话设为 utf8mb4、UTC；MySQL 初始 max_execution_time=30000（仅适用其支持的 SELECT），MariaDB max_statement_time=30；共同客户端截止仍为 120 秒。只读用途策略核对各自的 transaction_read_only / tx_read_only 与真实事务标志，CURRENT_ROLE / sql_mode 纳入实际上下文。可执行注释不能按解析器忽略后的表面 SELECT 自动放行。
 
-当前控制取消核对目标连接的随机连接属性后发送 KILL QUERY，需读取本会话连接属性的权限；数据栅栏完成前不接纳后继查询。合成 SSH、目标线程替换、取消权限不足及生产保护矩阵已分别回归；原生窗口、真实 TOFU/系统凭据及生产部署仍按后续验收记录。界面已启用四种引擎，版本与取消权限见能力面板；原生验收和完整工作区交付仍需完成后续任务。
+当前控制取消核对目标连接的随机连接属性后发送 KILL QUERY，需读取本会话连接属性的权限；数据栅栏完成前不接纳后继查询。合成 SSH、目标线程替换、取消权限不足及读取隔离矩阵已分别回归；原生窗口、真实 TOFU/系统凭据及生产部署仍按后续验收记录。界面已启用四种引擎，版本与取消权限见能力面板；原生验收和完整工作区交付仍需完成后续任务。
 
 
 ## 网络引擎的只读和取消补强
@@ -150,12 +167,12 @@ PostgreSQL 缓存启动参数的服务端版本，MySQL/MariaDB 缓存 VERSION()
 统一真实引擎入口为 `pnpm test:database-runtime --scenario engines --port <PG 回环端口> --mysql-port <MySQL 回环端口> --mariadb-port <MariaDB 回环端口> --ca <合成公共 CA 绝对路径>`。准备可丢弃的合成服务后，可用 [MySQL/MariaDB 初始化夹具](../../tests/fixtures/database-mysql-setup.sql)设置测试账号与权限，再配置两个服务的 localhost TLS 证书。MariaDB 需启用 performance_schema，配置文件需非全局可写，重启后重新读取实际映射端口。脚本组合跨语言契约、真实 SQLite、PostgreSQL、多结果/TLS/SSH/权限受限取消/生产只读及字符串模式场景，不创建服务或读取用户配置。输出耗时包含编译，不是原生性能数据。
 
 
-本机收藏以最多 1,000 条和 16 MiB 双限额保护；SQL、名称、引用的 UTF-8 字节和固定记录开销均计费，空正文也消耗额度。保存使用 immediate 事务，超限/无效标识/约束失败不会覆盖已有内容。读取先在同一快照检查数量与容量，再物化正文，避免旧版或异常本机数据触发无界分配。历史以 1,000 条、8 MiB 载荷和 30 天限制，读取也在事务内清理过期内容，不依赖下一次执行 SQL；关闭 SQL 历史开关不隐式删除已有记录，立即清除使用独立动作。历史/收藏管理界面及运行记录已接入；空间、编辑器比例与关系图几何恢复已接入，完整标签列布局和未连接标签恢复仍未完成。
+本机收藏以最多 1,000 条和 16 MiB 双限额保护；SQL、名称、引用的 UTF-8 字节和固定记录开销均计费，空正文也消耗额度。保存使用 immediate 事务，超限/无效标识/约束失败不会覆盖已有内容。索引分页不读取 SQL 正文；正文按单条显式读取，表约束限制单条 2 MiB。历史以 1,000 条、8 MiB 载荷和 30 天限制，读取也在事务内清理过期内容，不依赖下一次执行 SQL；关闭 SQL 历史开关不隐式删除已有记录，立即清除使用独立动作。历史/收藏管理界面及运行记录已接入；空间、编辑器比例与关系图几何恢复已接入，完整标签列布局和未连接标签恢复仍未完成。
 
 
 ## 查询库索引与运行历史
 
-`database_library.rs` 提供最多 100 条的本机游标页；界面每页 50 条。收藏索引只有名称与空间/配置引用，历史索引只有时间、状态、耗时及正文存在标记。索引/搜索不选择或匹配 SQL 正文；完整正文通过独立 get 命令在用户明确打开/编辑时读取。命令要求可信且已解锁的调用方，本机库按配置引用共享，不接受客户端 owner。DTO 以 Rust/TypeScript golden 检查严格 camelCase、精确字符串 ID/耗时及不混入正文或凭据。
+`database_library.rs` 提供最多 100 条的本机游标页；界面每页 50 条。收藏索引只有名称与配置引用，历史索引只有时间、状态、耗时及正文存在标记。索引/搜索不选择或匹配 SQL 正文；完整正文通过独立 get 命令在用户明确打开/编辑时读取。命令要求可信且已解锁的调用方，本机库按配置引用共享，不接受客户端 owner。DTO 以 Rust/TypeScript golden 检查严格 camelCase、精确字符串 ID/耗时及不混入正文或凭据。
 
 执行分类阶段捕获历史许可，许可不包含 SQL。编号迁移 `021_database_history_privacy.sql` 增加清理/同意代次默认值与分页索引，幂等且与原迁移共用事务。开始记录在 immediate 事务内比较当前代次：清理代次改变则放弃排队中的旧记录；同意代次改变则只记录元数据，不能补存旧 SQL。默认不开正文时不为历史额外克隆 SQL；用户启用后副本受原提交 2 MiB、八个活跃查询的限制。初始历史为 unknown；正常结束只按记录 ID UPDATE 状态/耗时，清除、配额淘汰或到期后不会重新 INSERT。worker 中断保留 unknown，不把它当作已执行成功。
 
@@ -176,9 +193,11 @@ PostgreSQL 缓存启动参数的服务端版本，MySQL/MariaDB 缓存 VERSION()
 
 ## 空闲 SQL 标签移窗交接
 
-移窗使用后端单次 token，而不是由渲染层直接改 owner。源窗口 `prepare_session_handoff` 校验目标会话仍归调用者、没有运行任务/取消清理/失效状态、事务为 idle 且物理连接可用，然后设置 `Entry.handoff` 冻结查询与生产审批。冻结期间源窗口不能再启动 SQL、准备/确认审批或回滚关闭；token 60 秒后过期，但过期本身不自动解冻，源窗口必须显式 abort 或由窗口销毁清理，避免并发恢复旧代次。
+移窗使用后端单次 token，而不是由渲染层直接改 owner。源窗口 `prepare_session_handoff` 校验目标会话仍归调用者、没有运行任务/取消清理/失效状态、事务为 idle 且物理连接可用，然后设置 `Entry.handoff` 冻结新查询。冻结期间源窗口不能再启动 SQL、执行或回滚关闭；token 60 秒后过期，但过期本身不自动解冻，源窗口必须显式 abort 或由窗口销毁清理，避免并发恢复旧代次。
 
-新窗口只能 claim 被 token 指定的目标标签，并复核源 owner、旧 generation、配置 revision、事务和冻结标记。commit 再次核对后转移逻辑 owner、生成新 generation、撤销旧审批与 ACK 身份并清除冻结；旧的 source generation 立即不再匹配。成功提交后 abort 被拒绝，源窗口不能“恢复”已被目标接管的会话。目标窗口加载失败、claim/commit 失败或等待超时则由源窗口 abort 并保留本地标签；源窗口以 `handoff_status` 轮询 prepared/claimed/committed/expired/missing，只有 `committed` 才 `forget` 原标签。窗口销毁清理与 token 绑定的 source/target 冻结，未提交的物理连接仍由后端回收。
+新窗口只能 claim 被 token 指定的目标标签，并复核源 owner、旧 generation、配置 revision、事务和冻结标记。commit 再次核对后转移逻辑 owner、生成新 generation、撤销旧窗口与 ACK 身份并清除冻结；旧的 source generation 立即不再匹配。成功提交后 abort 被拒绝，源窗口不能“恢复”已被目标接管的会话。目标窗口加载失败、claim/commit 失败或等待超时则由源窗口 abort 并保留本地标签；源窗口以 `handoff_status` 轮询 prepared/claimed/committed/expired/missing，只有 `committed` 才 `forget` 原标签。窗口销毁清理与 token 绑定的 source/target 冻结，未提交的物理连接仍由后端回收。
+
+交接快照使用独立的 `database_handoff_snapshot` IPC 通道，仅在内存保存，不进入窗口描述、偏好或日志。`database_handoff_prepare` 同时接收版本化快照：草稿和已提交 SQL 各至多 2 MiB，结果快照至多 1 MiB，整体 UTF-8 载荷至多 6 MiB，后端待交接载荷合计至多 16 MiB。超限时保留源标签；结果超过预算时保留连续尾部并明确提示裁剪。目标必须先 claim、读取并校验/暂存快照，再 commit；源只在 committed 后移除。编辑器比例、光标、滚动位置、选中结果集和结果/消息视图一起转移，不重新执行 SQL。目标恢复后释放临时快照，驻留结果重新计入标签/窗口缓存预算。commit 同时将生产审批绑定更新到新 owner/generation，清除旧授权，取消旧目录生命周期；下一次写入需重新确认。所有交接命令均要求可信且已解锁的 WebView。
 
 该协议验证逻辑 owner 的唯一性和源端本地标签保留；7.2 的合成/窗口状态机部分已完成。原生窗口销毁、跨进程共享 SSH 隔离及真实设备验收仍由 7.3 跟踪。
 
@@ -211,8 +230,36 @@ PostgreSQL 当前没有完整 CREATE TABLE 的保真渲染，DDL section 返回 
 
 `database_browse` 把当前表结构换算为生成查询：选择列、字面值过滤、排序、键集分页或受限 OFFSET。列与表名只来自已验证目录，过滤值全部通过驱动参数绑定；不把单元格文本或用户输入拼接进 SQL。页大小固定 500，先多取一条判断后续，默认不发 COUNT；计数使用独立可取消任务，取消仍尝试服务端取消与 fence。
 
-`browse_index.rs` 从目录索引元数据选择完整唯一键，不按列名猜测：要求索引非 partial、非表达式、无前缀长度、非 invisible，并包含全部排序列；主键/唯一索引可为复合键。SQLite 的 `INTEGER PRIMARY KEY` 回退为 rowid。无完整唯一键时不使用伪键集，退回最多 10,000 行的 OFFSET 并在响应中标识实际分页方式。键集投影保持键列原值，PostgreSQL 对文本参数先 `CAST(... AS text)` 再转为实际类型以保留索引选择；MySQL/MariaDB 用 `<=>` 处理 NULL；SQLite 用 `IS`。非原生 NULL 顺序使用 `(col IS NULL)` 组成组键，避免假装引擎支持 `NULLS FIRST/LAST`。前端只在 Keyset 页使用 `after` 游标，OFFSET 按实际行数推进，不提供虚假总页数。索引感知仅在 SQLite 真库执行验证；PostgreSQL/MySQL 目前只验证生成 SQL 与绑定形状，真实网络引擎覆盖仍需验收。
+`browse_index.rs` 从完整目录证明排序唯一性：要求可见、有效、非 partial、非表达式、无前缀长度的索引覆盖全部排序列，并包含一个所有列均非 NULL 的唯一键。可空 UNIQUE 不能单独证明全序；带非空唯一键作为后续分量的可空排序可用。SQLite rowid 仅从真实单列 `INTEGER PRIMARY KEY` 和没有独立主键索引共同确认，普通 INTEGER、复合主键及 `INTEGER PRIMARY KEY DESC` 不作猜测。索引的非键附加列不误判成表达式。PostgreSQL 用实际属性名区分普通列和表达式，不能仅因 `pg_get_indexdef` 非空就拒绝普通索引；MySQL IS_VISIBLE=YES、MariaDB IGNORED=NO 分别解释。
+
+首屏即返回可用的分页策略：Keyset 页面有后续时附游标，前端继续请求只发游标并将 offset 清零；不能证明唯一时使用最多 10,000 行的 OFFSET，且不返回伪键集游标。键集投影保持键列原值，PostgreSQL 参数转换为实际列类型以保留索引选择；MySQL/MariaDB 用 `<=>`、SQLite 用 `IS` 处理复合键相等。NULL 分组和方向匹配 ORDER BY，包括 PostgreSQL NULLS LAST 的 NULL 后缀，不漏掉空值行。表浏览每页的全部 500 行都可达，行/列双向虚拟化仅渲染视口及少量预取单元格；修改过滤或排序后须重新读首屏，不能沿用旧游标。索引感知在 SQLite 真库验证；PostgreSQL/MySQL/MariaDB 本轮仅验证目录/生成 SQL 契约，真实网络引擎仍需验收。
 
 导出分两种明确范围。已加载范围只编码前端当前驻留的行，CSV 与 JSON Lines 都在后端流式写出；精确数值不经过 JS number，NULL 与空字符串分离，二进制按既有显示/十六进制约定，截断预览使用显式标记，不冒充完整值。全量导出必须由用户显式选择，并重新执行当前提交的单条只读 SQL；它使用独立只读连接与独立受限任务，不接受脚本、写入或未知语句，有未结束事务的会话也拒绝自动重执行。导出结果可能与当前预览不同，界面在开始前提示。
 
 全量导出仍经过同一 Schema/权限、只读策略与路由，不改变交互会话事务或临时表。输出写目标同目录的唯一临时文件，成功后才原子替换；覆盖已有目标需明确确认，取消、磁盘满、无权限或失败会清理临时文件并保留原目标。进度只上报行数与字节数，前端不接收完整导出内容；完成任务在 30 秒后回收，避免状态无界增长。真实大结果并发终端/SFTP 的峰值与取消验证仍属未完成的原生性能验收。
+
+## Console 网格编辑
+
+本地编辑状态与 packed 结果缓存分离，受 100 行、200 列、1 MiB 限制，不复制整张结果表。`gridEditing.ts` 保守判断可编辑来源并验证原始行，`useGridEditing.tsx` 维护待提交变更、预览确认。结果页切换保留网格，不重新执行查询。`databaseEdit.ts` 对应 Rust `database/grid_edit.rs` 的 camelCase DTO，服务层封装准备与流式执行命令。Rust `manager/grid.rs` 校验表元数据并调用统一运行时，写入继承会话窗口归属、generation、连接限额及脱敏审计。原始值与修改值仅通过驱动参数绑定，审阅 SQL 含真实绑定值并按语句分行；执行只使用独立参数向量。提交占用当前 Console 物理会话的空闲事务，冲突回滚，取消时结果可能未知。MySQL 内部引擎验证流独立清理额度，前端在 finished 后确认会话就绪再刷新。
+
+只挂载当前与最近访问的最多 8 个结果网格，避免大量结果集同时创建虚拟化实例；隐藏网格不订阅批次。packed 结果仍由原缓存预算管理，重新选择标签不重放 SQL。可编辑结果限定为单结果集，待提交更改不会因网格缓存轮换丢失。
+
+单元格通过 `DatabaseInlineCellEditor` 原位编辑，编辑草稿与已暂存的行更改分离。Enter、失焦或 Tab 将输入暂存，Esc 保留进入编辑前的行更改。输入保留 NULL/默认模式，只有显式输入才转为字符串；右键可明确设置 NULL、空字符串或默认值。编辑行列额外保留在虚拟范围内，避免滚动卸载焦点。输入框拦截网格导航和查询快捷键，复制、撤销、文本选取及输入法仍由原生文本控件处理。预览前同步暂存当前输入，写入仍使用绑定参数。
+
+PostgreSQL 对简单单表投影在流式读取前使用 prepare 的真实 table OID / attribute 编号，再以绑定参数查询系统目录，最多解析 200 列、128 KiB 来源元数据。只在空闲事务描述，结果流开始后不发起嵌套查询，不从列标签猜测来源；实际 RowDescription 的 OID、属性和列名仍须匹配。SQLite 启用 bundled column_metadata，直接读取数据库、表、原始列名。MySQL/MariaDB 继续使用协议提供的 org_table/org_name/schema。DEFAULT_GENERATED 时间默认值与真正的 VIRTUAL/STORED GENERATED 计算列分别处理。
+
+## 命名应用配色
+
+`appPalettePresets.ts` 提供完整语义 token，不以一个主色生成命名方案。`useAppPalette` 使用新增本机键 `dssh.app.palettePreset` 保存命名选择，原 `dssh.app.paletteColor` 保留自定义 RGB。切换前清理两类方案所有受管 token，避免代码颜色、Console 背景等残留；保存失败保留当前状态，并在切回默认的部分写入失败时恢复原 RGB。StorageEvent 同步其他窗口。纯色属于同一中性族，设置快捷选择对应深浅外观，手动切换后显示当前中性变体。终端仍使用原独立偏好存储。数据库图标按运行、对象、关系和键使用语义色，禁用操作使用中性色。
+
+## 工作台整理与兼容迁移
+
+数据源设置使用左列表、右参数页；环境与空间 DTO/RPC 已移除。迁移 023 保留全部收藏、连接版本和凭据引用，重建按连接分页索引，删除旧 JSON 环境字段。旧本机布局仍可读取但忽略空间选择。
+
+资源树选中状态与 Console 活动标签分离；已有会话初次加载选择可用标签。输出通过 portal 挂载工作区底部，左右分区在上，输出跨整行；切换和调整尺寸不重建 store。全宽输出高度随窗口边界钳制。
+
+结果表头排序与筛选作用于已加载范围，Worker 处理排序，最多 100,000 行、8 MiB 涉及字段；行映射保持原始 ID，并维护反向索引定位显示行。排序筛选读取原始加载值，待提交编辑保持原位置，新插入行附在末尾且不被筛选隐藏；提交后重查再重新计算视图。失效 Worker 回应不接管视图，删除或还原插入行时清理失效选择和拖动锚点。
+
+行号支持拖动/Shift/Ctrl/Meta 多选，批量删除一次检查预算再整体暂存，避免部分删除。显式重跑 SELECT 在后端接纳查询后统一替换本地未提交编辑，不依赖订阅响应与首个事件的到达顺序；接纳失败保留编辑，提交仍在运行时禁止并发执行。
+
+原生网格专项入口为 `pnpm test:database-runtime --scenario grid --port <PG 回环端口> --mysql-port <MySQL 回环端口> --mariadb-port <MariaDB 回环端口>`。旧环境专用场景已移除；运行脚本先核对实际存在的测试名称，避免零用例被视为通过。

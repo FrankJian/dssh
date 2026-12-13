@@ -51,3 +51,24 @@ test("changing the chosen color's shade changes surfaces and accents", () => {
     }
   }
 });
+
+test('named palettes cover both appearances with readable surfaces, controls and semantic icons',async()=>{
+ const {APP_PALETTE_PRESETS,appPalettePresetTokens,normalizeAppPalettePreset}=await import('./appPalettePresets.ts');
+ for(const scheme of APP_PALETTE_PRESETS){
+  assert.ok(/[\u4e00-\u9fff]/.test(scheme.name));
+  const light=appPalettePresetTokens(scheme.id,'light'),dark=appPalettePresetTokens(scheme.id,'dark');
+  assert.deepEqual(Object.keys(light).sort(),Object.keys(dark).sort());
+  for(const tokens of [light,dark]){
+   for(const background of ['--bg-app','--bg-panel','--bg-toolbar','--bg-elevated','--bg-selected']){
+    for(const text of ['--text-base','--text-muted','--text-faint'])assert.ok(appPaletteContrast(tokens[text],tokens[background])>=4.5,`${scheme.id}: ${text} on ${background}`);
+   }
+   for(const background of ['--btn-primary-bg','--btn-primary-bg-hover'])assert.ok(appPaletteContrast(tokens['--btn-primary-fg'],tokens[background])>=4.5);
+   assert.ok(appPaletteContrast(tokens['--accent-fg'],tokens['--accent'])>=4.5);
+   for(const icon of ['--icon-run','--icon-object','--icon-relation','--icon-key'])assert.ok(appPaletteContrast(tokens[icon],tokens['--bg-panel'])>=3,`${scheme.id}: ${icon}`);
+   assert.equal(new Set(['--icon-run','--icon-object','--icon-relation','--icon-key'].map(key=>tokens[key])).size,4);
+  }
+ }
+ assert.equal(appPalettePresetTokens('pure-white','light')['--bg-panel'],'#ffffff');
+ assert.equal(appPalettePresetTokens('pure-black','dark')['--bg-panel'],'#000000');
+ for(const invalid of ['#fff','none','url(x)','__proto__',{},null])assert.equal(normalizeAppPalettePreset(invalid),null);
+});

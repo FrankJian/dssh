@@ -30,6 +30,8 @@
 - Treat appearance (light/dark/system), app palette, and terminal color scheme as distinct settings. Every app palette needs light and dark token variants, accessible state colors, and a solid-surface fallback.
 - Use a restrained Liquid Glass control plane: coherent nested corners, translucent stable chrome, navigation, menus and overlays, with a fine stationary highlight. Keep it restrained and legible; terminal, Monaco, remote desktops, and long scrolling content remain stable, near-opaque surfaces. Do not stack blur layers without a clear hierarchy.
 
+Optional named application palettes include DataGrip-style blue/gray, pure white and pure black. White/black selections choose their matching appearance; subsequent manual appearance changes remain available. Use semantic color roles for execution, database objects, relations and keys, with readable text and selected states. Built-in terminal labels include Chinese descriptions and retain stable identifiers; user-authored names remain unchanged.
+
 ## Controls and states
 - In settings, use the shared `SettingsSwitch` for on/off controls. Align labels on the left and switches on the right. Use a selector or segmented control for mutually exclusive choices.
 - Toolbar actions are transparent until hover. Use filled primary actions only for the single most important action in a focused workflow.

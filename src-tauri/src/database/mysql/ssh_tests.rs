@@ -211,7 +211,7 @@ async fn synthetic_mysql_and_mariadb_ssh_bridge_pins_tls_cancels_and_reclaims_on
         assert_eq!(&bytes, b"before");
         let mut config = crate::database::postgres::tests::synthetic_config(port);
         config.engine = DatabaseEngine(engine.into());
-        config.environment = DatabaseEnvironment::Development;
+        config.read_only = false;
         if let DatabaseTarget::Network {
             host,
             tls,

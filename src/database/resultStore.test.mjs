@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {DatabaseResultStore} from "./resultStore.ts";
+import {DatabaseResultStore,reserveDatabasePage,releaseDatabasePage} from "./resultStore.ts";
 const query={queryId:"q",sessionId:"s",sessionGeneration:"g",subscriptionGeneration:"v",ownerWindow:"main"};
 const event=body=>({query,body});
 const columns=(count=1)=>event({kind:"columns",resultSetId:"1",columns:Array.from({length:count},(_,i)=>({name:`col${i}`,typeName:"text",nullable:null,origin:null}))});
@@ -43,4 +43,30 @@ test('bounded ordered messages share metadata budget and the first terminal is f
  assert.throws(()=>store.ingest(event({kind:'message',statementIndex:0,message:'x'.repeat(16*1024+1)})));
  const finished={kind:'finished',outcome:'cancelled',rowsRead:'0',elapsedMicros:'1',truncation:null,transactionState:'idle',failure:null};store.ingest(event(finished));assert.equal(store.ingest(event({...finished,outcome:'done'})),false);assert.equal(store.ingest(event({kind:'message',statementIndex:0,message:'late'})),false);assert.equal(store.terminal.outcome,'cancelled');
  const next={...query,queryId:'next'};store.begin(next);assert.equal(store.messages.length,0);assert.equal(store.ingest(event({kind:'message',statementIndex:0,message:'stale'})),false);store.dispose();
+});
+
+test('handoff roundtrip preserves exact packed values without query replay or old identity',()=>{
+ const source=new DatabaseResultStore();source.begin(query,'SELECT exact;');source.ingest(columns(3));
+ const body=batch(1,['9007199254740993','中🙂','']).body;body.batch.columns[2].nulls=[1];source.ingest(event(body));
+ const snapshot=source.capture();const target=new DatabaseResultStore();target.restore(JSON.parse(JSON.stringify(snapshot)),source.submittedSql);
+ assert.equal(target.identity,null);assert.equal(target.cell('1',0,0).value,'9007199254740993');assert.equal(target.cell('1',0,1).value,'中🙂');assert.equal(target.cell('1',0,2).isNull,true);assert.equal(target.submittedSql,'SELECT exact;');
+ assert.equal(target.ingest(batch(2,['stale','',''])),false);
+ assert.equal(snapshot.trimmed,false);source.dispose();target.dispose();
+});
+test('handoff trimming keeps a contiguous bounded tail and never changes source rows',()=>{
+ const source=new DatabaseResultStore();source.begin(query);source.ingest(columns(40));
+ for(let i=1;i<=12;i++)source.ingest(batch(i,Array(40).fill(String(i).padStart(100,'x')),40));
+ const snapshot=source.capture();assert.ok(Buffer.byteLength(JSON.stringify(snapshot))<=1024*1024);assert.equal(snapshot.trimmed,true);
+ const target=new DatabaseResultStore();target.restore(snapshot,null);const set=target.sets.get('1');assert.equal(set.rows,480);assert.ok(set.evictedThrough>0);assert.equal(target.cell('1',479,0).value,'12'.padStart(100,'x'));assert.equal(source.cell('1',0,0).value,'1'.padStart(100,'x'));
+ const bad=structuredClone(snapshot);bad.sets[0].blocks[0].start++;assert.throws(()=>new DatabaseResultStore().restore(bad,null));source.dispose();target.dispose();
+});
+
+test('table pages share the query window budget and eviction never replays SQL',()=>{
+ const store=new DatabaseResultStore();store.begin(query);store.ingest(columns(100));
+ for(let i=1;i<=25;i++)store.ingest(batch(i,Array(100).fill('x'.repeat(100)),40));
+ const keys=Array.from({length:4},()=>Symbol());const evicted=[];
+ for(const key of keys)assert.equal(reserveDatabasePage(key,15*1024*1024,()=>evicted.push(key)),true);
+ assert.ok(store.sets.get('1').evictedThrough>0);assert.equal(evicted.length,0);
+ const latest=Symbol();assert.equal(reserveDatabasePage(latest,8*1024*1024,()=>evicted.push(latest)),true);assert.equal(evicted.length,1);assert.equal(evicted[0],keys[0]);
+ assert.equal(reserveDatabasePage(Symbol(),16*1024*1024+1,()=>{}),false);keys.forEach(releaseDatabasePage);releaseDatabasePage(latest);store.dispose();
 });

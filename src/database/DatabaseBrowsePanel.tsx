@@ -1,3 +1,9 @@
+import {reserveDatabasePage,releaseDatabasePage,touchDatabasePage} from './resultStore';
+import {IconButton} from '../ui/IconButton';
+import {Dialog} from '../ui/Dialog';
+import {Icon} from '../ui/Icon';
+import {DatabaseBrowseGrid} from './DatabaseBrowseGrid';
+import {DatabaseExportDialog} from './DatabaseExportDialog';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Button} from '../ui/Button';
 import {SelectMenu} from '../ui/SelectMenu';
@@ -13,7 +19,15 @@ const filterLabels:{value:DatabaseBrowseFilterOp;label:string}[]=[
 ];
 const noValue=(op:DatabaseBrowseFilterOp)=>op==='isNull'||op==='isNotNull';
 
-export function DatabaseBrowsePanel({target,schema,table,structure,initialFilters,related=false,autoLoad=false}:{target:DatabaseQueryTarget;schema:string|null;table:string;structure:CatalogStructure;initialFilters?:BrowseFilterDraft[];related?:boolean;autoLoad?:boolean}){
+export function DatabaseBrowsePanel({target,schema,table,structure,initialFilters,related=false,autoLoad=false,compact=false,onExecuted,onEvicted,active=true,onStructure,onSelectSql}:{target:DatabaseQueryTarget;schema:string|null;table:string;structure:CatalogStructure;initialFilters?:BrowseFilterDraft[];related?:boolean;autoLoad?:boolean;compact?:boolean;onExecuted?:(page:DatabaseBrowsePage)=>void;active?:boolean;onEvicted?:()=>void;onStructure?:()=>void;onSelectSql?:()=>void}){
+ const [options,setOptions]=useState(false);
+ const [filterColumn,setFilterColumn]=useState<string|null>(null);
+ const [columnOp,setColumnOp]=useState<DatabaseBrowseFilterOp>('eq');
+ const [columnValue,setColumnValue]=useState('');
+ const [columnError,setColumnError]=useState('');
+ const [exporting,setExporting]=useState(false);
+ const executedCallback=useRef(onExecuted);executedCallback.current=onExecuted;
+ const evictedCallback=useRef(onEvicted);evictedCallback.current=onEvicted;
  const columnNames=useMemo(()=>structure.columns.map(column=>column.name),[structure]);
  // Select every column for the first browse; sorting still defaults to the
  // primary key so keyset paging stays deterministic.
@@ -21,16 +35,19 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  const [filters,setFilters]=useState<BrowseFilterDraft[]>(initialFilters??[]);
  const [sorts,setSorts]=useState<BrowseSortDraft[]>([]);
  const [page,setPage]=useState<DatabaseBrowsePage|null>(null);
- const [,setRequest]=useState<DatabaseBrowseRequest|null>(null);
+ const [request,setRequest]=useState<DatabaseBrowseRequest|null>(null);
  const [cursor,setCursor]=useState<(string|null)[]|null>(null);
  const [offset,setOffset]=useState(0);
  const [busy,setBusy]=useState<'page'|'count'|null>(null);
  const [counting,setCounting]=useState(false);
  const [error,setError]=useState('');
  const [status,setStatus]=useState('');
+ const [cursorAt,setCursorAt]=useState<number|null>(null);
+ const cacheKey=useRef(Symbol('browse-page'));
+ useEffect(()=>{if(active&&page)touchDatabasePage(cacheKey.current);},[active,page]);
  const browseId=useRef<string|null>(null);
- const mounted=useRef(true);
- useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;const id=browseId.current;if(id)void api.cancelDatabaseBrowse(target.sessionId,id).catch(()=>{});};},[target.sessionId]);
+ const mounted=useRef(true);const epoch=useRef(0);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;releaseDatabasePage(cacheKey.current);epoch.current++;const id=browseId.current;if(id)void api.cancelDatabaseBrowse(target.sessionId,id).catch(()=>{});};},[target.sessionId]);
  const autoLoaded=useRef(false);
  const loadRef=useRef(load);
  loadRef.current=load;
@@ -40,40 +57,86 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   setSorts(current=>current.filter(sort=>checked||sort.column!==name));
   setFilters(current=>current.filter(filter=>checked||filter.column!==name));
  }
- function load(which:'page'|'count',nextCursor:(string|null)[]|null,nextOffset:number){
-  const built=browseRequestFromDrafts(structure,{columns:selected,filters,sorts});
+ function load(which:'page'|'count',nextCursor:(string|null)[]|null,nextOffset:number,draftFilters=filters,draftSorts=sorts){
+  const built=browseRequestFromDrafts(structure,{columns:selected,filters:draftFilters,sorts:draftSorts});
   if(!built.ok){setError(built.message);return;}
-  const body:DatabaseBrowseRequest={target,schema,table,columns:built.columns,filters:built.filters,sorts:built.sorts,after:nextCursor,offset:nextOffset,limit:500,count:which==='count'};
+  const body:DatabaseBrowseRequest={target,schema,table,columns:built.columns,filters:built.filters,sorts:built.sorts,after:nextCursor,offset:nextCursor?0:nextOffset,limit:500,count:which==='count'};
+  const version=++epoch.current;
   const id=which==='count'?crypto.randomUUID():undefined;
   browseId.current=id??null;
   setBusy(which);setCounting(which==='count');setError('');setStatus('');
   void api.browseDatabaseTable(body,id).then(result=>{
-   if(!mounted.current)return;
-   setPage(result);setRequest(body);setCursor(result.next);setOffset((result.offset??0)+(result.rows.length||0));
+   if(!mounted.current||version!==epoch.current)return;
+   const bytes=result.rows.reduce((sum,row)=>sum+row.reduce((sum,cell)=>sum+48+(cell.text?.length??0)*2,24),0)+JSON.stringify(result.statements??[]).length*2+result.columns.join('').length*2;
+   if(!reserveDatabasePage(cacheKey.current,bytes,()=>{if(mounted.current){setPage(null);evictedCallback.current?.();setStatus('浏览缓存已淘汰，请刷新重新读取。');}})){setError('本页超过 16 MiB 缓存预算，请减少浏览列。');return;}
+   executedCallback.current?.(result);setPage(result);setRequest(body);setCursor(result.next);setCursorAt(result.mode==='keyset'?nextOffset:result.offset??nextOffset);setOffset((result.mode==='keyset'?nextOffset:result.offset??nextOffset)+result.rows.length);
    // OFFSET pages have no keyset cursor but can still advance while another
    // row was observed; only `hasMore` decides whether "next" is truthful.
    setStatus(`${result.mode==='keyset'?'键集':'偏移'}分页 · ${result.rows.length} 行${result.count!==null?` · 共 ${result.count} 行`:''}${result.hasMore?' · 还有下一页':''}`);
-  }).catch(reason=>{if(mounted.current)setError(reason instanceof Error?reason.message:'表浏览失败。');}).finally(()=>{if(mounted.current){setBusy(null);setCounting(false);browseId.current=null;}});
+  }).catch(reason=>{if(mounted.current&&version===epoch.current)setError(reason instanceof Error?reason.message:'表浏览失败。');}).finally(()=>{if(mounted.current&&version===epoch.current){setBusy(null);setCounting(false);browseId.current=null;}});
  }
  useEffect(()=>{
-  if(!autoLoad||autoLoaded.current||!initialFilters?.length||!selected.length)return;
-  autoLoaded.current=true;
-  loadRef.current('page',null,0);
+  if(!autoLoad||autoLoaded.current||!selected.length)return;
+  const frame=requestAnimationFrame(()=>{autoLoaded.current=true;loadRef.current('page',null,0);});
+  return()=>cancelAnimationFrame(frame);
  },[autoLoad,initialFilters,selected.length]);
  async function cancelCount(){
   const id=browseId.current;
   if(!id)return;
-  browseId.current=null;setStatus('正在取消计数…');
+  epoch.current++;browseId.current=null;setStatus('正在取消计数…');
   try{await api.cancelDatabaseBrowse(target.sessionId,id);}catch(reason){if(mounted.current)setError(reason instanceof Error?reason.message:'无法取消计数。');}
   finally{if(mounted.current){setCounting(false);setBusy(null);setStatus('已取消计数；已显示页面不是一致快照。');}}
  }
 
+ const currentDraft=browseRequestFromDrafts(structure,{columns:selected,filters,sorts});
+ const stale=!!request&&(!currentDraft.ok||JSON.stringify([currentDraft.columns,currentDraft.filters,currentDraft.sorts])!==JSON.stringify([request.columns,request.filters,request.sorts]));
+ const effectiveSorts=currentDraft.ok?currentDraft.sorts:request?.sorts??sorts;
+ function sortBy(column:string,additive=false){
+  const current=sorts.length?sorts:(currentDraft.ok?currentDraft.sorts:[]);
+  const existing=current.find(sort=>sort.column===column);
+  const base=additive?current:current.filter(sort=>sort.column===column);
+  const next:BrowseSortDraft[]=!existing?[...base,{column,direction:'asc',nulls:'last'}]:existing.direction==='asc'?base.map(sort=>sort.column===column?{...sort,direction:'desc'}:sort):base.filter(sort=>sort.column!==column);
+  const built=browseRequestFromDrafts(structure,{columns:selected,filters,sorts:next});
+  if(!built.ok){setError(built.message);return;}
+  setSorts(next);
+  if(compact)load('page',null,0,filters,next);
+ }
+ function openColumnFilter(column:string){
+  const filter=filters.find(entry=>entry.column===column);
+  setFilterColumn(column);setColumnOp(filter?.op??'eq');setColumnValue(filter?.value??'');setColumnError('');
+ }
+ function applyColumnFilter(clear=false){
+  if(!filterColumn)return;
+  const next=filters.filter(filter=>filter.column!==filterColumn);
+  if(!clear)next.push({column:filterColumn,op:columnOp,value:noValue(columnOp)?'':columnValue});
+  const built=browseRequestFromDrafts(structure,{columns:selected,filters:next,sorts});
+  if(!built.ok){setColumnError(built.message);return;}
+  setFilters(next);setFilterColumn(null);load('page',null,0,next);
+ }
+ const filterLabel=(filter:BrowseFilterDraft)=>`${filter.column} ${filterLabels.find(option=>option.value===filter.op)?.label??filter.op}${noValue(filter.op)?'':` ${filter.value}`}`;
+ const sortLabel=(sort:BrowseSortDraft)=>`${sort.column} ${sort.direction==='asc'?'升序':'降序'}`;
  if(!columnNames.length)return <p className="database-muted">当前对象没有可浏览的列。</p>;
- return <div className="database-browse-panel" aria-label="表浏览">
-  <fieldset className="database-browse-columns"><legend>浏览列（{selected.length}/{columnNames.length}）</legend>
+ return <div className={`database-browse-panel${compact?" is-workbench":""}`} aria-label="表浏览">
+  {compact?<><div className="database-table-actions" role="toolbar" aria-label="表数据操作">
+   <IconButton label="刷新表数据" disabled={busy!==null} onClick={()=>load('page',null,0)}><Icon name="refresh"/></IconButton>
+   {onStructure?<IconButton label="表结构" onClick={onStructure}><Icon name="columns"/></IconButton>:null}
+   {onSelectSql?<IconButton label="生成 SELECT" onClick={onSelectSql}><Icon name="code"/></IconButton>:null}
+   <div className="database-table-actions__spacer"/>
+   <IconButton label="导出本页" disabled={!page?.rows.length||busy!==null} onClick={()=>setExporting(true)}><Icon name="download"/></IconButton>
+  </div>
+  <div className="database-table-conditions">
+   <button type="button" aria-label={`过滤与排序${filters.length?`，${filters.length} 个过滤条件`:''}`} aria-expanded={options} onClick={()=>setOptions(!options)}><Icon name="filter"/><span>{filters.length?filters.map(filter=>filterLabel(filter)).join(' AND '):'WHERE'}</span></button>
+   <button type="button" aria-label="排序条件" aria-expanded={options} onClick={()=>setOptions(!options)}><Icon name="sort"/><span>{sorts.length?sorts.map(sort=>sortLabel(sort)).join(', '):'ORDER BY'}</span></button>
+  </div></>:null}
+  {!compact&&(filters.length||sorts.length)?<div className="database-browse-chips" aria-label="当前过滤与排序">
+   {filters.map((filter,index)=><span className="database-browse-chip" key={`filter:${index}`}><span>{filterLabel(filter)}</span><button type="button" aria-label={`移除过滤 ${filterLabel(filter)}`} title="移除过滤" onClick={()=>setFilters(current=>current.filter((_,position)=>position!==index))}><Icon name="close" width="12" height="12"/></button></span>)}
+   {sorts.map((sort,index)=><span className="database-browse-chip is-sort" key={`sort:${sort.column}`}><span>{sortLabel(sort)}</span><button type="button" aria-label={`移除排序 ${sortLabel(sort)}`} title="移除排序" onClick={()=>setSorts(current=>current.filter((_,position)=>position!==index))}><Icon name="close" width="12" height="12"/></button></span>)}
+  </div>:null}
+  <div className="database-browse-options" hidden={compact&&!options}>
+  <fieldset disabled={busy!==null} className="database-browse-columns"><legend>浏览列（{selected.length}/{columnNames.length}）</legend>
    {columnNames.map(name=><label key={name}><input type="checkbox" checked={selected.includes(name)} onChange={event=>toggleColumn(name,event.target.checked)}/>{name}</label>)}
   </fieldset>
-  <fieldset className="database-browse-filters"><legend>过滤条件（字面值，不拼接 SQL）</legend>
+  <fieldset disabled={busy!==null} className="database-browse-filters"><legend>过滤条件</legend>
    {filters.map((filter,index)=><div className="database-browse-filter" key={index}>
     <SelectMenu ariaLabel={`过滤列 ${index+1}`} value={filter.column} disabled={!selected.length} onChange={value=>setFilters(current=>current.map((entry,position)=>position===index?{...entry,column:value}:entry))} options={selected.map(name=>({value:name,label:name}))}/>
     <SelectMenu ariaLabel={`过滤操作 ${index+1}`} value={filter.op} onChange={value=>setFilters(current=>current.map((entry,position)=>position===index?{...entry,op:value as DatabaseBrowseFilterOp,value:noValue(value as DatabaseBrowseFilterOp)?'':entry.value}:entry))} options={filterLabels}/>
@@ -82,7 +145,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
    </div>)}
    <Button disabled={!selected.length||filters.length>=64} onClick={()=>setFilters(current=>[...current,{column:selected[0],op:'eq',value:''}])}>添加过滤</Button>
   </fieldset>
-  <fieldset className="database-browse-sorts"><legend>排序（无显式排序时按主键或所选列）</legend>
+  <fieldset disabled={busy!==null} className="database-browse-sorts"><legend>排序</legend>
    {sorts.map((sort,index)=><div className="database-browse-sort" key={`${sort.column}:${index}`}>
     <SelectMenu ariaLabel={`排序列 ${index+1}`} value={sort.column} onChange={value=>setSorts(current=>current.map((entry,position)=>position===index?{...entry,column:value}:entry))} options={selected.map(name=>({value:name,label:name}))}/>
     <SelectMenu ariaLabel={`排序方向 ${index+1}`} value={sort.direction} onChange={value=>setSorts(current=>current.map((entry,position)=>position===index?{...entry,direction:value==='desc'?'desc':'asc'}:entry))} options={[{value:'asc',label:'升序'},{value:'desc',label:'降序'}]}/>
@@ -91,17 +154,25 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
    </div>)}
    <Button disabled={!selected.length||sorts.length>=8} onClick={()=>setSorts(current=>current.some(sort=>sort.column===selected[0])?current:[...current,{column:selected[0],direction:'asc',nulls:'last'}])}>添加排序</Button>
   </fieldset>
+  </div>
   {error?<p className="database-error" role="alert">{error}</p>:null}
   <div className="database-browse-actions">
-   {related?<span className="database-notice" role="status">关联行视图：按钮值全部通过参数绑定，不改变当前事务。</span>:null}
-   <Button disabled={!selected.length||busy!==null} onClick={()=>load('page',null,0)}>{related?'读取关联行':'浏览前 500 行'}</Button>
-   <Button disabled={!selected.length||!page?.hasMore||busy!==null} onClick={()=>{if(!page)return;load('page',page.mode==='keyset'?cursor:null,offset);}}>加载下一页</Button>
-   {counting?<Button onClick={()=>void cancelCount()}>取消计数</Button>:<Button disabled={!selected.length||busy!==null} onClick={()=>load('count',null,0)}>显式计数</Button>}
-   {status?<span role="status">{status}</span>:null}
+   {related?<span className="database-notice" role="status">关联行视图：值通过参数绑定，不改变当前事务。</span>:null}
+   {compact?null:<Button aria-label={related?'读取关联行':'浏览前 500 行'} title={related?'读取关联行':'刷新前 500 行'} disabled={!selected.length||busy!==null} onClick={()=>load('page',null,0)}>{related?'读取关联行':'刷新前 500 行'}</Button>}
+   {<Button aria-label="加载下一页" title="加载下一页" disabled={!selected.length||!page?.hasMore||busy!==null||stale} onClick={()=>{if(!page)return;load('page',page.mode==='keyset'?cursor:null,offset);}}>加载下一页</Button>}
+   {compact?null:(counting?<Button onClick={()=>void cancelCount()}>取消计数</Button>:<Button aria-label="显式计数" title="显式计数" disabled={!selected.length||busy!==null} onClick={()=>load('count',null,0)}>显式计数</Button>)}
+   {status?<span className="database-browse-actions__status" role="status">{cursorAt!==null&&page?.mode==='offset'&&page.rows.length?`${cursorAt+1}–${cursorAt+page.rows.length} · `:''}{status}</span>:null}
   </div>
   {page?<div className="database-browse-preview" aria-label="表浏览预览"><p className="database-muted">{page.note}</p>
-   <div className="database-object-scroll"><table className="database-object-table"><thead><tr>{page.columns.map(column=><th key={column}>{column}</th>)}</tr></thead><tbody>{page.rows.slice(0,50).map((row,index)=><tr key={index}>{row.map((cell,columnIndex)=><td key={columnIndex}>{cell.text===null?'NULL':`${cell.text}${cell.truncated?'…':''}`}</td>)}</tr>)}</tbody></table></div>
-   {page.rows.length>50?<p className="database-muted">预览仅显示前 50 行；导出与完整翻页按受限范围执行。</p>:null}
+   <DatabaseBrowseGrid page={page} active={active} sorts={effectiveSorts} draftSorts={currentDraft.ok?currentDraft.sorts:undefined} onSort={sortBy} onFilter={compact?openColumnFilter:undefined} disabled={busy!==null} filteredColumns={filters.map(filter=>filter.column)} primaryKey={structure.primaryKey} rowNumbers={compact} rowOffset={cursorAt??0}/>
   </div>:null}
+  {filterColumn?<Dialog title={`筛选 · ${filterColumn}`} className="database-column-filter-dialog" onClose={()=>setFilterColumn(null)} footer={<><Button onClick={()=>applyColumnFilter(true)}>清除筛选</Button><Button variant="primary" onClick={()=>applyColumnFilter()}>应用</Button></>}>
+   <form className="database-column-filter-form" onSubmit={event=>{event.preventDefault();applyColumnFilter();}}>
+    <label>条件<SelectMenu ariaLabel="列筛选条件" value={columnOp} options={filterLabels} onChange={value=>setColumnOp(value as DatabaseBrowseFilterOp)}/></label>
+    {!noValue(columnOp)?<label>值<input aria-label="列筛选值" autoFocus value={columnValue} maxLength={4096} onChange={event=>setColumnValue(event.target.value)}/></label>:null}
+    {columnError?<p className="database-error" role="alert">{columnError}</p>:null}
+   </form>
+  </Dialog>:null}
+  {active&&exporting&&page?<DatabaseExportDialog source={{columns:page.columns.map(name=>({name})),rows:page.rows.length,evictedThrough:0}} sourceLabel={`表 ${table} · 当前页`} rowsTruncated={false} pageTruncated={page.hasMore} valuesTruncated={page.rows.some(row=>row.some(cell=>cell.truncated))} cell={(row,column)=>{const cell=page.rows[row]?.[column];return cell?{value:cell.text??'',isNull:cell.text===null,truncated:cell.truncated,binary:false}:null;}} row={row=>page.rows[row]?.map(cell=>({value:cell.text??'',isNull:cell.text===null,truncated:cell.truncated,binary:false}))??null} onClose={()=>setExporting(false)}/>:null}
  </div>;
 }

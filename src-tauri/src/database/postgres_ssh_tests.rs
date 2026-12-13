@@ -3,9 +3,9 @@ use crate::{
     database::postgres::PostgresConnection,
     models::{
         database::{
-            DatabaseConfig, DatabaseEnvironment, DatabaseExportFormat, DatabasePasswordUpdate,
-            DatabaseTarget, DatabaseTlsMode, OpenDatabaseSessionRequest,
-            SaveDatabaseProfileRequest, StartDatabaseExportRequest,
+            DatabaseConfig, DatabaseExportFormat, DatabasePasswordUpdate, DatabaseTarget,
+            DatabaseTlsMode, OpenDatabaseSessionRequest, SaveDatabaseProfileRequest,
+            StartDatabaseExportRequest,
         },
         ssh_profile::{AuthMethod, CreateSshProfileRequest, SshProfile},
     },
@@ -420,7 +420,7 @@ fn config(port: u16, ca: &str, tls: DatabaseTlsMode) -> DatabaseConfig {
         target_tls.ca_file = (tls == DatabaseTlsMode::VerifyFull).then(|| ca.to_string());
         *ssh_profile_id = Some("synthetic-openssh".into());
     }
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     config
 }
 
@@ -771,6 +771,8 @@ async fn synthetic_large_export_runs_beside_exec_and_sftp_over_one_ssh_pool() {
                 .open(
                     "window-a",
                     OpenDatabaseSessionRequest {
+                        database: None,
+                        source_session: None,
                         profile_id: profile.id.clone(),
                         expected_revision: profile.revision.clone(),
                         password: None,

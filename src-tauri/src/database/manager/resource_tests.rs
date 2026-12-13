@@ -12,7 +12,7 @@ async fn connection_tests_reject_overload_and_caller_abort_releases_the_handshak
         .await
         .unwrap();
     let mut config = synthetic_config(listener.local_addr().unwrap().port());
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let accepted = Arc::new(AtomicUsize::new(0));
     let observed = accepted.clone();
     let server = tokio::spawn(async move {
@@ -143,7 +143,6 @@ async fn capture(manager: &DatabaseManager, session: &DatabaseSession, sql: &str
                     session_generation: session.generation.clone(),
                 },
                 sql: sql.into(),
-                approval_id: None,
             },
             Arc::new(move |event| {
                 sender.try_send(event).map_err(|_| {
@@ -271,7 +270,7 @@ async fn synthetic_backpressure_cancel_fence_and_late_controls_never_cancel_succ
     let repository =
         ProfileRepository::initialize(directory.path(), "backpressure.sqlite").unwrap();
     let mut config = synthetic_config(port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -280,6 +279,8 @@ async fn synthetic_backpressure_cancel_fence_and_late_controls_never_cancel_succ
         .open(
             "synthetic-flow-window",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -457,6 +458,8 @@ async fn synthetic_backpressure_cancel_fence_and_late_controls_never_cancel_succ
         .open(
             "synthetic-observer-window",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: session.profile_id.clone(),
                 expected_revision: session.profile_revision.clone(),
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -597,7 +600,7 @@ async fn synthetic_cancel_transport_timeout_isolates_the_session_without_replayi
     let repository =
         ProfileRepository::initialize(directory.path(), "cancel-timeout.sqlite").unwrap();
     let mut config = synthetic_config(proxy_port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -606,6 +609,8 @@ async fn synthetic_cancel_transport_timeout_isolates_the_session_without_replayi
         .open(
             "synthetic-timeout-window",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -697,7 +702,6 @@ async fn synthetic_cancel_transport_timeout_isolates_the_session_without_replayi
             ExecuteDatabaseQueryRequest {
                 target: target.clone(),
                 sql: "SELECT 42".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )
@@ -721,7 +725,7 @@ async fn synthetic_disappeared_consumer_has_bounded_wait_and_reclaims_credit_aft
     let repository =
         ProfileRepository::initialize(directory.path(), "consumer-timeout.sqlite").unwrap();
     let mut config = synthetic_config(port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -730,6 +734,8 @@ async fn synthetic_disappeared_consumer_has_bounded_wait_and_reclaims_credit_aft
         .open(
             "synthetic-absent-consumer",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id,
                 expected_revision: profile.revision,
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -830,7 +836,7 @@ async fn synthetic_server_stop_reclaims_tasks_sequences_and_leases_within_ten_se
     let directory = tempfile::tempdir().unwrap();
     let repository = ProfileRepository::initialize(directory.path(), "server-stop.sqlite").unwrap();
     let mut config = synthetic_config(port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -842,6 +848,8 @@ async fn synthetic_server_stop_reclaims_tasks_sequences_and_leases_within_ten_se
             .open(
                 &owner,
                 OpenDatabaseSessionRequest {
+                    database: None,
+                    source_session: None,
                     profile_id: profile.id.clone(),
                     expected_revision: profile.revision.clone(),
                     password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -911,7 +919,7 @@ async fn synthetic_server_stop_reclaims_tasks_sequences_and_leases_within_ten_se
     let admin = PostgresConnection::connect(
         {
             let mut config = config.clone();
-            config.environment = DatabaseEnvironment::Development;
+            config.read_only = false;
             config
         },
         Some(Zeroizing::new("dssh_synthetic".into())),
@@ -986,7 +994,6 @@ async fn synthetic_server_stop_reclaims_tasks_sequences_and_leases_within_ten_se
                     ExecuteDatabaseQueryRequest {
                         target,
                         sql: "SELECT 1".into(),
-                        approval_id: None,
                     },
                     Arc::new(|_| Ok(())),
                 )
@@ -1029,7 +1036,7 @@ async fn synthetic_container_stop_reclaims_tasks_and_rejects_new_connections() {
     let repository =
         ProfileRepository::initialize(directory.path(), "container-stop.sqlite").unwrap();
     let mut config = synthetic_config(port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -1038,6 +1045,8 @@ async fn synthetic_container_stop_reclaims_tasks_and_rejects_new_connections() {
         .open(
             "synthetic-container-stop",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -1156,7 +1165,6 @@ async fn synthetic_container_stop_reclaims_tasks_and_rejects_new_connections() {
                         session_generation: session.generation.clone(),
                     },
                     sql: "SELECT 1".into(),
-                    approval_id: None,
                 },
                 Arc::new(|_| Ok(())),
             )
@@ -1168,6 +1176,8 @@ async fn synthetic_container_stop_reclaims_tasks_and_rejects_new_connections() {
             .open(
                 "synthetic-container-stop",
                 OpenDatabaseSessionRequest {
+                    database: None,
+                    source_session: None,
                     profile_id: profile.id,
                     expected_revision: profile.revision,
                     password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -1200,7 +1210,7 @@ async fn synthetic_slow_link_keeps_cancel_handoff_and_disconnect_isolated() {
     let directory = tempfile::tempdir().unwrap();
     let repository = ProfileRepository::initialize(directory.path(), "slow-link.sqlite").unwrap();
     let mut config = synthetic_config(link.port);
-    config.environment = DatabaseEnvironment::Development;
+    config.read_only = false;
     let profile = repository
         .save_database_config(None, None, &config, None)
         .unwrap();
@@ -1209,6 +1219,8 @@ async fn synthetic_slow_link_keeps_cancel_handoff_and_disconnect_isolated() {
         .open(
             "synthetic-slow-window",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id.clone(),
                 expected_revision: profile.revision.clone(),
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -1232,7 +1244,6 @@ async fn synthetic_slow_link_keeps_cancel_handoff_and_disconnect_isolated() {
             ExecuteDatabaseQueryRequest {
                 target: target.clone(),
                 sql: "SELECT 1".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )
@@ -1276,6 +1287,8 @@ async fn synthetic_slow_link_keeps_cancel_handoff_and_disconnect_isolated() {
         .open(
             "synthetic-slow-window",
             OpenDatabaseSessionRequest {
+                database: None,
+                source_session: None,
                 profile_id: profile.id,
                 expected_revision: profile.revision,
                 password: Some(Zeroizing::new("dssh_synthetic".into())),
@@ -1315,7 +1328,6 @@ async fn synthetic_slow_link_keeps_cancel_handoff_and_disconnect_isolated() {
             ExecuteDatabaseQueryRequest {
                 target: target.clone(),
                 sql: "SELECT 2".into(),
-                approval_id: None,
             },
             Arc::new(|_| Ok(())),
         )

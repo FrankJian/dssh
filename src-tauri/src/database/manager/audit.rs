@@ -1,10 +1,12 @@
 use super::*;
-use crate::{database::approvals::ExecutionPolicy, storage::database_history::DatabaseAuditAction};
+use crate::{
+    database::session_policy::ExecutionPolicy, storage::database_history::DatabaseAuditAction,
+};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// If a window/configuration aborts the worker, persist a conservative terminal
 /// record without keeping its session, SQL, channel or transport alive.
-pub(super) struct ProductionAudit {
+pub(super) struct ExecutionAudit {
     repository: ProfileRepository,
     profile: String,
     policy: ExecutionPolicy,
@@ -12,7 +14,7 @@ pub(super) struct ProductionAudit {
     warning: Arc<AtomicBool>,
     outcome: AtomicU8,
 }
-impl ProductionAudit {
+impl ExecutionAudit {
     pub(super) fn new(
         repository: ProfileRepository,
         profile: String,
@@ -38,7 +40,7 @@ impl ProductionAudit {
                 DatabaseAuditAction::Sent,
                 DatabaseQueryOutcome::Unknown,
                 policy.statement_count,
-                policy.scope,
+                None,
                 policy.operation.as_deref(),
             )
         })
@@ -67,7 +69,7 @@ impl ProductionAudit {
                 },
                 outcome,
                 policy.statement_count,
-                policy.scope,
+                None,
                 policy.operation.as_deref(),
             )
         })
@@ -76,7 +78,7 @@ impl ProductionAudit {
         result
     }
 }
-impl Drop for ProductionAudit {
+impl Drop for ExecutionAudit {
     fn drop(&mut self) {
         if self.recorded.load(Ordering::Acquire) {
             return;
@@ -102,7 +104,7 @@ impl Drop for ProductionAudit {
                     },
                     outcome,
                     policy.statement_count,
-                    policy.scope,
+                    None,
                     policy.operation.as_deref(),
                 )
                 .is_err()

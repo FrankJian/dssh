@@ -1,6 +1,8 @@
+import {sqlVocabulary,sqlCompletionRank} from './completionVocabulary.ts';
 import type {DatabaseQueryTarget} from "../models/database.ts";
 import * as api from "../services/database.ts";
 import type * as Monaco from "monaco-editor";
+import {defaultDatabaseSchema} from "./catalogView.ts";
 
 export interface CompletionTable {name:string;kind:string}
 export interface CompletionColumn {name:string;type:string}
@@ -167,7 +169,7 @@ export async function suggestDatabaseCompletion(source:CompletionSource,context:
   };
   const lower=context.prefix.toLowerCase();
   const match=(name:string)=>name.toLowerCase().startsWith(lower)||name.toLowerCase().includes(lower);
-  const defaultSchema=source.defaultSchema??(await schemaList())[0]??null;
+  const defaultSchema=source.defaultSchema??defaultDatabaseSchema(source.engine??"",await schemaList(),null);
   const refs=tableReferences(sql,offset);
   let targetSchema=defaultSchema;
   let reason:"table"|"column"="column";
@@ -207,22 +209,32 @@ export function registerDatabaseCompletion(monaco:typeof Monaco,model:Monaco.edi
   if(!provider){
     provider=monaco.languages.registerCompletionItemProvider("sql",{
       triggerCharacters:["."," ","\n"],
-      provideCompletionItems:async(model,position,context,token)=>{
+      provideCompletionItems:async(model,position,_context,token)=>{
         const source=sources.get(model.uri.toString());
         if(!source)return {suggestions:[]};
         const word=model.getWordUntilPosition(position);
         const offset=model.getOffsetAt(position);
         const parsed=sqlCompletionContext(model.getValue(),offset);
         if(!parsed)return {suggestions:[]};
-        // Suggestions are scoped to the statement at the cursor; don't scan the
-        // whole script to infer refs for a different statement.
-        const statement=model.getValue().slice(statementStart(model.getValue(),offset),offset);
-        if(context.triggerKind===monaco.languages.CompletionTriggerKind.Invoke&&!statement.trim())return {suggestions:[]};
-        try{
-          const suggestions=await suggestDatabaseCompletion(source,parsed,model.getValue(),offset);
-          if(token.isCancellationRequested)return {suggestions:[]};
-          return {suggestions:suggestions.map(item=>({...item,range:{startLineNumber:position.lineNumber,startColumn:word.startColumn,endLineNumber:position.lineNumber,endColumn:word.endColumn}}))};
-        }catch{return {suggestions:[]};}
+        const trailingSpace=model.getLineContent(position.lineNumber)[word.endColumn-1]===' ';
+        const range={startLineNumber:position.lineNumber,startColumn:word.startColumn,endLineNumber:position.lineNumber,endColumn:trailingSpace?word.endColumn+1:word.endColumn};
+        const keywords=!parsed.qualifier&&parsed.role!=="table"
+          ?sqlVocabulary(source.engine??'').flatMap(item=>{
+            const rank=sqlCompletionRank(item.label,parsed.prefix);
+            if(rank===null)return [];
+            return [{label:item.label,insertText:item.insertText,filterText:item.label,preselect:item.label==='SELECT'&&rank===0,
+              sortText:`${rank}${item.kind==='keyword'?'0':'1'}${item.label}`,detail:item.detail,range,
+              kind:item.kind==='keyword'?monaco.languages.CompletionItemKind.Keyword:item.kind==='function'?monaco.languages.CompletionItemKind.Function:monaco.languages.CompletionItemKind.Snippet,
+              insertTextRules:item.kind==='keyword'?undefined:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet}];
+          }):[];
+        // Keywords remain available while catalog access is unavailable.
+        let metadata:Monaco.languages.CompletionItem[]=[];
+        if(parsed.qualifier||parsed.role==="table"||tableReferences(model.getValue(),offset).length){
+          try{metadata=await suggestDatabaseCompletion(source,parsed,model.getValue(),offset);}
+          catch{/* Catalog failures must not suppress local keyword suggestions. */}
+        }
+        if(token.isCancellationRequested)return {suggestions:[]};
+        return {suggestions:[...metadata,...keywords].map(item=>({...item,insertText:item.insertTextRules?item.insertText:`${item.insertText} `,range}))};
       },
     });
   }

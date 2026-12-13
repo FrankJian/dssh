@@ -58,36 +58,6 @@ pub async fn database_retry_credential_cleanup(
     super::blocking(move || profiles.retry_cleanup()).await
 }
 #[tauri::command]
-pub async fn database_list_spaces(
-    caller: Webview,
-    state: State<'_, AppState>,
-) -> AppResult<Vec<DatabaseSpace>> {
-    unlocked(&caller, &state)?;
-    let repo = state.profiles.clone();
-    super::blocking(move || repo.list_database_spaces()).await
-}
-#[tauri::command]
-pub async fn database_save_space(
-    caller: Webview,
-    state: State<'_, AppState>,
-    space: DatabaseSpace,
-    position: u32,
-) -> AppResult<()> {
-    unlocked(&caller, &state)?;
-    let repo = state.profiles.clone();
-    super::blocking(move || repo.save_database_space(&space, position)).await
-}
-#[tauri::command]
-pub async fn database_delete_space(
-    caller: Webview,
-    state: State<'_, AppState>,
-    id: String,
-) -> AppResult<()> {
-    unlocked(&caller, &state)?;
-    let repo = state.profiles.clone();
-    super::blocking(move || repo.delete_database_space(&id)).await
-}
-#[tauri::command]
 pub async fn database_test_connection(
     caller: Webview,
     state: State<'_, AppState>,
@@ -173,58 +143,16 @@ pub fn database_cancel_query(
 }
 
 #[tauri::command]
-pub async fn database_prepare_approval(
+pub async fn database_execution_context(
     caller: Webview,
     state: State<'_, AppState>,
-    request: PrepareDatabaseApprovalRequest,
-) -> AppResult<Option<DatabaseProductionApproval>> {
+    target: DatabaseQueryTarget,
+) -> AppResult<DatabaseExecutionContext> {
     unlocked(&caller, &state)?;
     state
         .database
-        .prepare_approval(caller.label(), request)
+        .current_context(caller.label(), &target)
         .await
-}
-#[tauri::command]
-pub async fn database_confirm_approval(
-    caller: Webview,
-    state: State<'_, AppState>,
-    request: ConfirmDatabaseApprovalRequest,
-) -> AppResult<()> {
-    unlocked(&caller, &state)?;
-    state
-        .database
-        .confirm_approval(caller.label(), request)
-        .await
-}
-#[tauri::command]
-pub fn database_discard_approval(
-    caller: Webview,
-    state: State<'_, AppState>,
-    target: DatabaseQueryTarget,
-    approval_id: String,
-) -> AppResult<()> {
-    crate::browser::trusted(&caller)?;
-    state
-        .database
-        .discard_approval(caller.label(), &target, &approval_id)
-}
-#[tauri::command]
-pub fn database_production_status(
-    caller: Webview,
-    state: State<'_, AppState>,
-    target: DatabaseQueryTarget,
-) -> AppResult<DatabaseProductionStatus> {
-    unlocked(&caller, &state)?;
-    state.database.production_status(caller.label(), &target)
-}
-#[tauri::command]
-pub async fn database_relock(
-    caller: Webview,
-    state: State<'_, AppState>,
-    target: DatabaseQueryTarget,
-) -> AppResult<()> {
-    crate::browser::trusted(&caller)?;
-    state.database.relock(caller.label(), &target).await
 }
 
 #[tauri::command]
@@ -376,12 +304,16 @@ pub fn database_handoff_prepare(
     caller: Webview,
     state: State<'_, AppState>,
     target: DatabaseQueryTarget,
+    snapshot: String,
 ) -> AppResult<DatabaseSessionHandoff> {
-    crate::browser::trusted(&caller)?;
+    unlocked(&caller, &state)?;
     let target_window = format!("detached-database-{}", crate::workspace::next_window_id());
-    state
-        .database
-        .prepare_session_handoff(caller.label(), &target, &target_window)
+    state.database.prepare_session_handoff_snapshot(
+        caller.label(),
+        &target,
+        &target_window,
+        snapshot,
+    )
 }
 
 #[tauri::command]
@@ -390,7 +322,7 @@ pub fn database_handoff_claim(
     state: State<'_, AppState>,
     handoff_id: String,
 ) -> AppResult<DatabaseSessionHandoff> {
-    crate::browser::trusted(&caller)?;
+    unlocked(&caller, &state)?;
     state
         .database
         .claim_session_handoff(caller.label(), &handoff_id)
@@ -402,7 +334,7 @@ pub fn database_handoff_commit(
     state: State<'_, AppState>,
     handoff_id: String,
 ) -> AppResult<DatabaseSession> {
-    crate::browser::trusted(&caller)?;
+    unlocked(&caller, &state)?;
     state
         .database
         .commit_session_handoff(caller.label(), &handoff_id)
@@ -414,7 +346,7 @@ pub fn database_handoff_abort(
     state: State<'_, AppState>,
     handoff_id: String,
 ) -> AppResult<()> {
-    crate::browser::trusted(&caller)?;
+    unlocked(&caller, &state)?;
     state
         .database
         .abort_session_handoff(caller.label(), &handoff_id)
@@ -426,8 +358,20 @@ pub fn database_handoff_status(
     state: State<'_, AppState>,
     handoff_id: String,
 ) -> AppResult<DatabaseHandoffStatus> {
-    crate::browser::trusted(&caller)?;
+    unlocked(&caller, &state)?;
     state.database.handoff_status(caller.label(), &handoff_id)
+}
+
+#[tauri::command]
+pub fn database_handoff_snapshot(
+    caller: Webview,
+    state: State<'_, AppState>,
+    handoff_id: String,
+) -> AppResult<String> {
+    unlocked(&caller, &state)?;
+    state
+        .database
+        .session_handoff_snapshot(caller.label(), &handoff_id)
 }
 
 #[tauri::command]
@@ -588,4 +532,39 @@ pub fn database_export_cancel_full(
     state
         .database
         .cancel_full_export(caller.label(), &export_id)
+}
+
+#[tauri::command]
+pub async fn database_prepare_grid_edit(
+    caller: Webview,
+    state: State<'_, AppState>,
+    request: crate::database::grid_edit::GridEditRequest,
+) -> AppResult<String> {
+    unlocked(&caller, &state)?;
+    Ok(state
+        .database
+        .grid_plan(caller.label(), &request)
+        .await?
+        .review_sql)
+}
+#[tauri::command]
+pub async fn database_execute_grid_edit(
+    caller: Webview,
+    state: State<'_, AppState>,
+    request: crate::database::grid_edit::GridEditRequest,
+    events: tauri::ipc::Channel<DatabaseQueryEvent>,
+) -> AppResult<DatabaseQuerySubscription> {
+    unlocked(&caller, &state)?;
+    state
+        .database
+        .execute_grid(
+            caller.label().to_owned(),
+            request,
+            std::sync::Arc::new(move |event| {
+                events
+                    .send(event)
+                    .map_err(|_| AppError::new("database_consumer_gone", "结果页面已关闭。"))
+            }),
+        )
+        .await
 }

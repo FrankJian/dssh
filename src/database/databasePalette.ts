@@ -8,10 +8,9 @@ import {databaseEngineAvailable} from "./engineInfo.ts";
 export interface DatabasePaletteSource {
   profiles: ReadonlyArray<DatabaseProfile>;
   sessions: ReadonlyArray<DatabaseSession>;
-  spaces: ReadonlyArray<{id:string;name:string;profileIds:string[]}>;
   selectedSessionId:string;
   objects: ReadonlyArray<{session:DatabaseSession;schema:string|null;objects:ReadonlyArray<CatalogObject>}>;
-  saved: ReadonlyArray<{id:string;spaceId:string;profileId:string;name:string}>;
+  saved: ReadonlyArray<{id:string;profileId:string;name:string}>;
   history: ReadonlyArray<{id:string;profileId:string;createdAt:string;outcome:string;hasSql:boolean}>;
   engineInfos: ReadonlyArray<import("../models/database.ts").DatabaseEngineInfo>;
 }
