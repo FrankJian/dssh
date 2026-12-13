@@ -616,3 +616,23 @@ DSSH_DATABASE_STOP_TEST_PORT=32809 DSSH_DATABASE_STOP_TEST_CONTAINER=dssh-pg-sto
 本轮 `pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test:database`（115 项）及数据库浏览器完整回归（155 项）通过。新增 `review-integrity.browser.spec.mjs` 覆盖上述交互、混合多选还原后的 Shift 连选、101 行删除整批拒绝、零结果重查、接纳失败保留编辑及提交中禁止并发查询。构建仍有既有 chunk 与动态导入提示。
 
 本轮浏览器验证使用模拟 IPC，未重新执行真实数据库写入、Rust 测试或 Windows 原生 WebView 验收；前一节的三引擎证据不作为本轮重新执行的结果。既有原生性能、平台与睡眠唤醒未完成项继续保留。
+
+## 跨平台 CI 修复与提速（2026-12-13）
+
+最新失败 Run 的 Windows 质量任务在严格 Clippy 阶段停止。日志指出 `suspend.rs` 的 `OnceLock`、原子排序导入和唤醒标志只服务于 macOS 路径，在 Windows 非测试构建中成为未使用或死代码；同一提交的 macOS 质量任务通过。修复将 `OnceLock` 限定到 macOS，将唤醒标志与原子类型限定到 macOS 或测试构建，因此 Windows 非测试构建不再保留无效状态，Windows 测试仍可编译唤醒标志消费测试。
+
+常规 CI 的性能与功能边界经核对后保持分开：质量任务运行 `cargo test` 的功能回归，不运行 ignored 的数据库压力、网络取消、原生性能和手动浏览器采样；前端数据库浏览器与性能脚本也没有接入常规 CI。为减少双平台重复编译和缓存负载，质量任务关闭 dev/test 调试符号并移除独立 `tsc` 步骤，生产构建仍会先运行 TypeScript 检查。发布打包配置未改变。
+
+验证结果：
+
+| 范围 | 实际结果 |
+| --- | --- |
+| 原始 Windows 失败 | 严格 Clippy 明确报告 `OnceLock`/`Ordering` 未使用与 `WAKE_PENDING` 死代码 |
+| 本地严格 Clippy | `cargo clippy --all-targets -- -D warnings` 通过 |
+| Windows 非测试元数据编译 | rustup 的 Windows target 下通过，链接前的平台编译未再报诊断 |
+| Windows 测试编译 | 编译通过，在当前 macOS 主机因缺少 `link.exe` 无法完成链接和执行；交给新 Windows Action 验证 |
+| 本地 Rust 回归 | `cargo test` 468 passed / 27 ignored，`suspend::tests::wake_flag_is_consumed_once_without_a_runtime_or_window` 通过 |
+| 前端构建 | `pnpm build` 通过，TypeScript 检查与 Vite 构建均成功；仍有既有 chunk 和动态导入提示 |
+| CI 静态检查 | GitHub Actions YAML 可解析，未引用性能、压力、ignored 或数据库浏览器测试；OpenSpec 严格校验与 `git diff --check` 通过 |
+
+该记录证明失败原因、代码修复、功能回归和 CI 精简；Windows 测试链接与完整双平台运行结果以随后推送产生的 Action Run 为准。既有原生 release 性能阈值、平台安装包与睡眠唤醒未完成项继续保留。

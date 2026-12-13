@@ -3,11 +3,12 @@
 //! Tauri does not surface desktop sleep/resume events. macOS posts
 //! `NSWorkspaceDidWakeNotification`; the observer only sets a flag, and the
 //! main event loop performs invalidation so it never blocks AppKit.
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
+#[cfg(any(target_os = "macos", test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(any(target_os = "macos", test))]
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]

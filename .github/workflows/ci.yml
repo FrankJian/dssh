@@ -17,6 +17,11 @@ jobs:
   quality:
     name: ${{ matrix.os }} quality
     runs-on: ${{ matrix.os }}
+    env:
+      # CI checks need diagnostics, not native debugger symbols. Keep release
+      # packaging untouched and reduce compile/cache work for both check profiles.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -53,13 +58,12 @@ jobs:
 
       - name: Run Rust tests
         working-directory: src-tauri
+        # Benchmarks and synthetic database stress scenarios remain opt-in
+        # ignored tests; routine CI only runs the functional regression suite.
         run: cargo test
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Type-check frontend
-        run: pnpm exec tsc --noEmit
 
       - name: Test appearance and native material fallback
         run: pnpm test:appearance
@@ -83,7 +87,7 @@ jobs:
         run: node --experimental-strip-types --test src/terminal/commandCompletion.test.mjs src/terminal/completionPosition.test.mjs src/settings/terminalInsets.test.mjs
 
       - name: Build frontend
-        # Session revisions prevent late RDP events from reviving closed windows.
+        # pnpm build already runs tsc before Vite, so type-check only once.
         run: pnpm build
 
       - name: Test RDP session state
