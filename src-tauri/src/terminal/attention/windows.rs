@@ -69,13 +69,31 @@ impl Drop for TrackedToast {
 #[derive(Default)]
 pub struct Transport(Mutex<HashMap<String, TrackedToast>>);
 impl Transport {
-    pub fn allowed(app_id: &str) -> Result<bool> {
+    pub fn permission(app_id: &str, request: bool) -> Result<Option<bool>> {
         let _apartment = step("runtime", Apartment::enter())?;
         let notifier = step(
             "identity",
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id)),
         )?;
-        Ok(step("permission", notifier.Setting())? == NotificationSetting::Enabled)
+        let current = notification_setting(notifier.Setting())?;
+        if current.is_some() || !request {
+            return Ok(current);
+        }
+        // On first use Windows can return ERROR_NOT_FOUND until Show creates
+        // the sender's notification settings. Only an explicit opt-in may
+        // initialize them. Do not infer permission from this error or write
+        // Windows' private settings registry keys ourselves.
+        let xml = step("content", XmlDocument::new())?;
+        step("content", xml.LoadXml(&HSTRING::from("<toast><visual><binding template=\"ToastGeneric\"><text>Duo SSH</text><text>桌面通知已启用。</text></binding></visual></toast>")))?;
+        let toast = step("content", ToastNotification::CreateToastNotification(&xml))?;
+        step("content", toast.SetSuppressPopup(true))?;
+        step("send", notifier.Show(&toast))?;
+        // This initializes a sender, not an actionable session notification.
+        // Withdraw it immediately; it has no navigation or activation payload.
+        let setting = notification_setting(notifier.Setting());
+        let hidden = step("send", notifier.Hide(&toast));
+        hidden?;
+        setting
     }
     pub fn clear(&self, session_id: &str) {
         // Drop outside the mutex: removing a native toast may dispatch events.
@@ -134,5 +152,46 @@ impl Transport {
             });
         }
         Ok(())
+    }
+}
+
+fn notification_setting(setting: WinResult<NotificationSetting>) -> Result<Option<bool>> {
+    match setting {
+        Ok(setting) => Ok(Some(setting == NotificationSetting::Enabled)),
+        Err(error) if error.code().0 == 0x80070490_u32 as i32 => Ok(None),
+        Err(error) => Err(ToastError {
+            stage: "permission",
+            hresult: error.code().0,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::{Error, HRESULT};
+
+    #[test]
+    fn first_use_is_undetermined_and_other_errors_are_preserved() {
+        assert_eq!(
+            notification_setting(Ok(NotificationSetting::Enabled)).unwrap(),
+            Some(true)
+        );
+        for setting in [
+            NotificationSetting::DisabledForApplication,
+            NotificationSetting::DisabledForUser,
+            NotificationSetting::DisabledByGroupPolicy,
+            NotificationSetting::DisabledByManifest,
+        ] {
+            assert_eq!(notification_setting(Ok(setting)).unwrap(), Some(false));
+        }
+        assert_eq!(
+            notification_setting(Err(Error::from_hresult(HRESULT(0x80070490_u32 as i32)))).unwrap(),
+            None
+        );
+        let error = notification_setting(Err(Error::from_hresult(HRESULT(0x80070005_u32 as i32))))
+            .unwrap_err();
+        assert_eq!(error.stage, "permission");
+        assert_eq!(error.hresult, 0x80070005_u32 as i32);
     }
 }

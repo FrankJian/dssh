@@ -45,14 +45,11 @@ async fn notification_permission(
     }
     #[cfg(windows)]
     {
-        let _ = request;
-        windows::Transport::allowed(&app.config().identifier)
-            .map(|allowed| {
-                if allowed {
-                    NotificationPermission::Granted
-                } else {
-                    NotificationPermission::Denied
-                }
+        windows::Transport::permission(&app.config().identifier, request)
+            .map(|allowed| match allowed {
+                Some(true) => NotificationPermission::Granted,
+                Some(false) => NotificationPermission::Denied,
+                None => NotificationPermission::Prompt,
             })
             .map_err(|error| windows_notification_error(error.stage, error.hresult))
     }

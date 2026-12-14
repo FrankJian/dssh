@@ -18,7 +18,9 @@ try {
     $stage = 'create notification identity'
     $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
     $stage = 'query notification setting'
-    Write-Output ('Notification setting: ' + $notifier.Setting.ToString())
+    # PowerShell's property adapter can swallow a WinRT getter exception and
+    # return null, replacing the real HRESULT with a subsequent null error.
+    Write-Output ('Notification setting: ' + $notifier.get_Setting().ToString())
 } catch {
     $failure = $_.Exception
     while ($null -ne $failure.InnerException) { $failure = $failure.InnerException }

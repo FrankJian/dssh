@@ -58,3 +58,19 @@
 现有 Windows 安装版可使用 `scripts/diagnose-windows-notifications.ps1`（Windows PowerShell 5.1）只读检查通知身份登记、开始菜单中的匹配身份及 ToastNotifier.Setting，失败时仅输出阶段和 HRESULT。脚本不写注册表、不发送通知、不申请权限、不重启服务、不清理配置或缓存；当前未在 Windows 实机执行，实际结果继续维护在任务 4.4。
 
 本次收尾：类型检查、生产构建、Rust fmt / 严格 Clippy / 全量测试通过（471 通过、27 忽略），OpenSpec 严格校验、链接及 diff 格式通过。Windows 现场诊断仍需用户提供脚本输出，未据此勾选实机任务。
+
+## Windows 本机首次通知修复（2026-12-14）
+
+本轮已在 Windows 10.0.26300.0（26H2）、Windows PowerShell 5.1.26100.10248 执行。安装版为 0.7.4，仓库源码为 0.8.1；开始菜单快捷方式的 AUMID 为 `com.dssh.desktop`。WpnService 与当前用户 WpnUserService 均在运行。CodeGraph 本机目录仅含忽略规则，没有索引，未创建索引。
+
+诊断必须在普通桌面用户上下文运行：受限沙箱中的身份创建返回 `0x80073D54`，沙箱外创建正常。旧脚本通过 `.Setting.ToString()` 得到包装错误 `0x80131501`；改为直接调用 `get_Setting()` 后保留实际权限查询错误 `0x80070490`。Chrome 与 Intel 已有发送方查询均返回 Enabled，故不能归为通知服务普遍不可用。
+
+为当前用户临时补充 AppUserModelId DisplayName 后仍失败，已验证并撤回该临时键，没有遗留身份登记修改。随后提交一条仅含通用诊断文案的 Duo SSH 通知，Show 成功，权限立即变为 Enabled；撤回临时身份键后仍为 Enabled。最终只读脚本确认：无 HKCU AppUserModelId 登记、有匹配开始菜单应用、权限 Enabled。此证据说明本机首次发送前缺少发送方通知设置，不能仅凭没有注册表身份键就要求修复安装。未修改系统通知开关或应用偏好，未重启服务、清理应用数据。
+
+修复将权限 getter 的 ERROR_NOT_FOUND 映射为尚未授权。仅用户主动开启时用固定文案、SuppressPopup 的初始化通知建立发送方，立即撤回后复查真实权限；已有拒绝/组织策略状态直接返回，其他错误继续保留阶段与 HRESULT。初始化没有会话映射或点击/导航载荷。
+
+实际 Windows API 对照及直接引用仓库 `windows.rs` 的独立 Rust 运行检查均通过：独立测试身份首次只读查询为 prompt，主动初始化为 granted，后续只读查询为 granted；初始化设置静默并立即 Hide。实际 transport 的错误分类回归通过，包含各拒绝枚举、ERROR_NOT_FOUND 与 AccessDenied。该检查编译并执行真实 WinRT 调用，不是跨目标类型检查。完整 Windows 工程严格 Clippy、Rust 格式和本变更 OpenSpec 严格校验通过。
+
+完整 Windows `cargo test` 通过：459 通过、0 失败、21 忽略，包含本次通知错误分类回归；二进制测试及 doc-tests 均通过（各 0 项）。忽略项仍未验收。受影响文档的文件链接与 `git diff --check` 通过。
+
+本轮没有改动前端文件，未执行前端构建或浏览器回归；未生成或部署新版安装包，未通过 UI 确认横幅呈现、真实 CLI 等待、通知点击路由及最小化/独立窗口矩阵，任务 4.4 保持未完成。上述系统权限恢复不等于后台桌面通知偏好已经开启。
