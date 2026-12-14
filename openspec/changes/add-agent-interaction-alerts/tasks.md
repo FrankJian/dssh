@@ -27,6 +27,8 @@
 - [ ] 3.5 将去重与待处理状态纳入工作区移交，验证 handoff 期间连续输出、回放、旧窗口通知点击均只路由到当前 owner，原 session 与进程保持。
 - [x] 3.6 接入应用锁的内容隐藏、解锁前拦截和解锁后二次验证；测试锁定时通知、点击后目标失效与伪造载荷，记录授权边界，确保无自动回答/批准路径。
 
+- [x] 3.7 为 Windows 通知运行时、身份创建、权限查询及发送失败保留固定阶段和 HRESULT，回归安全映射、前端错误显示并对实际 transport 完成 Windows 目标类型检查；真实安装包结果仍维护于 4.4。
+
 ## 4. 集成与发布验收
 
 - [x] 4.1 运行交互提醒新回归、pnpm test:command-output、pnpm test:interactive-input、pnpm test:workspace-tabs、pnpm test:browser、pnpm exec tsc --noEmit 与 pnpm build；记录实际结果和未覆盖边界。

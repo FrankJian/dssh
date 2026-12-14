@@ -54,7 +54,7 @@ async fn notification_permission(
                     NotificationPermission::Denied
                 }
             })
-            .map_err(|_| failure())
+            .map_err(|error| windows_notification_error(error.stage, error.hresult))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -213,6 +213,35 @@ impl Registry {
 
 #[derive(Default)]
 pub struct AgentAttention(Mutex<Registry>, #[cfg(windows)] windows::Transport);
+/// Never surface COM's arbitrary message text or terminal content.
+#[cfg(any(windows, test))]
+fn windows_notification_error(stage: &str, hresult: i32) -> AppError {
+    let stage = match stage {
+        "runtime" => "初始化通知运行时",
+        "identity" => "创建通知身份",
+        "permission" => "查询通知权限",
+        "content" => "准备通知内容",
+        "activation" => "注册通知点击",
+        "send" => "发送通知",
+        _ => "调用通知服务",
+    };
+    let hint = match hresult as u32 {
+        0x80070490 => {
+            "请使用安装版并检查开始菜单中的 Duo SSH（dssh）快捷方式；必要时使用安装程序修复安装。"
+        }
+        0x80040154 => "Windows 通知组件未注册，请检查 Windows 通知服务和系统组件。",
+        0x80070005 => "请检查系统通知设置及组织策略是否允许此应用。",
+        _ => "请检查系统通知设置、通知服务和安装版应用身份。",
+    };
+    AppError::new(
+        "agent_notification_windows",
+        format!(
+            "Windows {stage}失败（HRESULT 0x{:08X}）。{hint}",
+            hresult as u32
+        ),
+    )
+}
+
 fn failure() -> AppError {
     AppError::new("agent_attention", "交互提醒暂不可用，请直接查看终端。")
 }
@@ -357,7 +386,7 @@ pub async fn agent_attention_update(
                             notification_id,
                             std::sync::Arc::new(move |id| activate(&clicked_app, id, &epoch)),
                         )
-                        .map_err(|_| failure())?;
+                        .map_err(|error| windows_notification_error(error.stage, error.hresult))?;
                 }
                 #[cfg(not(windows))]
                 app.notification()
@@ -573,6 +602,26 @@ mod tests {
         assert!(registry.target("pty-a", 7, "second").is_err());
         assert!(registry.target("pty-a", 7, "").is_err());
     }
+    #[test]
+    fn windows_notification_errors_keep_stage_and_hresult_without_raw_messages() {
+        for (stage, name) in [
+            ("runtime", "初始化"),
+            ("identity", "身份"),
+            ("permission", "权限"),
+            ("activation", "点击"),
+            ("send", "发送"),
+        ] {
+            let error = windows_notification_error(stage, 0x80070490_u32 as i32);
+            assert_eq!(error.code, "agent_notification_windows");
+            assert!(error.message.contains(name));
+            assert!(error.message.contains("0x80070490"));
+            assert!(error.message.contains("快捷方式"));
+        }
+        let error = windows_notification_error("private/path/token", 0x81234567_u32 as i32);
+        assert!(error.message.contains("0x81234567"));
+        assert!(!error.message.contains("private"));
+    }
+
     #[test]
     fn payload_has_no_terminal_content_and_rejects_unexpected_fields() {
         assert!(serde_json::from_str::<AttentionUpdate>(r#"{"sessionId":"a","generation":1,"requestId":"r","pending":true,"desktop":true,"url":"https://example.invalid"}"#).is_err());

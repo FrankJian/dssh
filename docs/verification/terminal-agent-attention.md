@@ -47,3 +47,14 @@
 新增回归确认：跨包与 ANSI 重绘可识别、方向键不重复、下一请求可提醒、旧快照不通知；缺失专用操作或页脚后出现普通 shell 输出时不识别。浏览器分别验证该面板触发应用内消息并定位终端，以及在模拟最小化且用户已开启桌面通知时提交一次不含问题正文的原生请求。系统通知呈现与原生 WebView 最小化调度仍需安装包实测；本轮未修改 Rust，沿用上次原生检查结果。
 
 本轮重新运行 `pnpm test:agent-attention`（12 通过）、Playwright 交互提醒回归（19 通过）、类型检查和生产构建，均通过。桌面通知默认关闭的既有设置保持；用户需在设置主动开启并获得系统授权，开发模式无 bundle 时仍不可用。
+
+
+## Windows 通知失败诊断补充（2026-12-14）
+
+用户报告 Windows 设置中也出现“交互提醒暂不可用”。源码确认权限查询和发送路径曾将原始 WinRT 错误统一映射为通用 AppError，无法据此确认现场原因。现在实际 transport 将 runtime、identity、permission、content、activation、send 固定阶段及 HRESULT 交给服务层，界面显示阶段和十六进制代码；不展示 COM 原始消息、路径或终端内容。已知 ElementNotFound、ClassNotRegistered、AccessDenied 分别提供身份/快捷方式、系统组件、权限/策略检查建议，这些建议不构成现场根因已确认的证据。
+
+验证：安全错误映射回归、实际 Windows transport 的 x86_64-pc-windows-msvc 类型检查，以及通知浏览器回归 22 项通过。Windows 权限开关失败后保持关闭，仍可打开系统通知设置。宿主为 macOS，未运行 Windows API、未生成或部署 Windows 安装包。
+
+现有 Windows 安装版可使用 `scripts/diagnose-windows-notifications.ps1`（Windows PowerShell 5.1）只读检查通知身份登记、开始菜单中的匹配身份及 ToastNotifier.Setting，失败时仅输出阶段和 HRESULT。脚本不写注册表、不发送通知、不申请权限、不重启服务、不清理配置或缓存；当前未在 Windows 实机执行，实际结果继续维护在任务 4.4。
+
+本次收尾：类型检查、生产构建、Rust fmt / 严格 Clippy / 全量测试通过（471 通过、27 忽略），OpenSpec 严格校验、链接及 diff 格式通过。Windows 现场诊断仍需用户提供脚本输出，未据此勾选实机任务。

@@ -61,7 +61,7 @@ Claude Code 和 Codex 各自维护版本化适配规则：已知 CLI 身份/界�
 
 点击由后端解析实时 owner 并检查锁状态，锁定时只展示解锁入口并暂存不透明目标；解锁后再次验证。导航顺序：恢复/显示所属窗口、聚焦窗口、切换终端工作区、选择当前所属标签、退出遮蔽目标的放大/文件视图、聚焦具体 pane / xterm。复用现有 handleFocusTerminal / openCompletedCommand 模式，增加 stale target 防护；无效时给出受控提示。异步操作每阶段检查请求/owner，避免移窗竞争。
 
-Rust / TS DTO 使用 camelCase，错误经 AppError 和服务层转换；发送失败不影响 PTY。通知本身不构成可信审批信号，即使远端伪造 OSC，也至多触发有界、限流的通用提醒，不能获得权限或跳转到其他 session。待处理表每会话一条，主动通知同会话至少间隔两秒；防洪时保留最新标记，避免全局节流饿死其他会话。
+Rust / TS DTO 使用 camelCase，错误经 AppError 和服务层转换；Windows WinRT 错误保留固定失败阶段和 HRESULT，提供受控检查建议，不把所有错误合并为“暂不可用”，不展示 COM 原始消息。发送失败不影响 PTY。通知本身不构成可信审批信号，即使远端伪造 OSC，也至多触发有界、限流的通用提醒，不能获得权限或跳转到其他 session。待处理表每会话一条，主动通知同会话至少间隔两秒；防洪时保留最新标记，避免全局节流饿死其他会话。
 
 ## Risks / Trade-offs
 

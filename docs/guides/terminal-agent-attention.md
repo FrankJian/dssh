@@ -48,3 +48,14 @@ macOS 采用固定版本 `tauri-plugin-notification 2.8.1` 发送和接收点击
 - 勿扰、横幅样式和系统策略可能抑制通知，授权通过不保证立即显示。回到应用后仍可从标签待处理标记进入。
 
 系统请求等待时会显示状态。macOS 屏幕共享可能静音首次授权提示，可在系统通知设置中允许 Duo SSH 后重新检查；不要通过清理配置或缓存重置权限。安装版修复及实际验证见 [macOS 运行验证](../verification/macos-installed-runtime.md)。
+
+
+### Windows 通知报错排查
+
+Windows 的运行时、身份、权限查询、点击注册和发送错误会显示固定失败阶段及 HRESULT（例如 `0x80070490`）；不要仅凭旧版通用错误判断为缓存问题。源码仓库提供只读 `scripts/diagnose-windows-notifications.ps1`，可复制到 Windows 后在 Windows PowerShell 5.1 中执行：
+
+```powershell
+powershell -NoProfile -File .\diagnose-windows-notifications.ps1
+```
+
+将输出的失败阶段和 HRESULT 用于定位，不需要清空配置、重置通知权限或绕过 PowerShell 的现有执行策略。若系统策略不允许脚本执行，保留原策略并反馈该限制。Windows 桌面通知的应用身份/开始菜单快捷方式要求见 [Microsoft 文档](https://learn.microsoft.com/en-us/windows/win32/shell/enable-desktop-toast-with-appusermodelid)；这不代表当前报错必然由快捷方式缺失引起。

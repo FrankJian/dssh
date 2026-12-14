@@ -211,3 +211,14 @@ test('waiting authorization explains the next action and can open OS settings',a
   await page.evaluate(()=>{window.permissionQA.state='granted';for(const reply of window.permissionQA.replies.splice(0))reply();});
   await expect(page.getByRole('switch',{name:'智能体后台桌面通知'})).toBeChecked();
 });
+
+
+test('Windows notification diagnostics retain stage and HRESULT in the settings error',async({page})=>{
+  await ready(page,'?native=1');
+  const message='Windows 创建通知身份失败（HRESULT 0x80070490）。请使用安装版并检查开始菜单中的 Duo SSH（dssh）快捷方式；必要时使用安装程序修复安装。';
+  await page.evaluate(message=>{window.permissionQA.failure=message;},message);
+  await page.getByRole('switch',{name:'智能体后台桌面通知'}).click();
+  await expect(page.getByRole('alert')).toHaveText(message);
+  await expect(page.getByRole('switch',{name:'智能体后台桌面通知'})).not.toBeChecked();
+  await expect(page.getByRole('button',{name:'打开系统通知设置',exact:true})).toBeEnabled();
+});

@@ -11,12 +11,25 @@ use windows::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-    core::{HSTRING, IInspectable, Result},
+    core::{HSTRING, IInspectable, Result as WinResult},
 };
+
+#[derive(Debug)]
+pub struct ToastError {
+    pub stage: &'static str,
+    pub hresult: i32,
+}
+type Result<T> = std::result::Result<T, ToastError>;
+fn step<T>(stage: &'static str, result: WinResult<T>) -> Result<T> {
+    result.map_err(|error| ToastError {
+        stage,
+        hresult: error.code().0,
+    })
+}
 
 struct Apartment(bool);
 impl Apartment {
-    fn enter() -> Result<Self> {
+    fn enter() -> WinResult<Self> {
         // SAFETY: Every successful RoInitialize is balanced on the same thread.
         // RPC_E_CHANGED_MODE means Tauri already initialized a usable STA.
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
@@ -57,9 +70,12 @@ impl Drop for TrackedToast {
 pub struct Transport(Mutex<HashMap<String, TrackedToast>>);
 impl Transport {
     pub fn allowed(app_id: &str) -> Result<bool> {
-        let _apartment = Apartment::enter()?;
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?;
-        Ok(notifier.Setting()? == NotificationSetting::Enabled)
+        let _apartment = step("runtime", Apartment::enter())?;
+        let notifier = step(
+            "identity",
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id)),
+        )?;
+        Ok(step("permission", notifier.Setting())? == NotificationSetting::Enabled)
     }
     pub fn clear(&self, session_id: &str) {
         // Drop outside the mutex: removing a native toast may dispatch events.
@@ -77,22 +93,25 @@ impl Transport {
         id: i32,
         clicked: Arc<dyn Fn(i32) + Send + Sync>,
     ) -> Result<()> {
-        let _apartment = Apartment::enter()?;
+        let _apartment = step("runtime", Apartment::enter())?;
         self.clear(session_id);
         let app_id = HSTRING::from(app_id);
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)?;
-        let xml = XmlDocument::new()?;
+        let notifier = step(
+            "identity",
+            ToastNotificationManager::CreateToastNotifierWithId(&app_id),
+        )?;
+        let xml = step("content", XmlDocument::new())?;
         // Fixed content only. No terminal output or launch/URL arguments.
-        xml.LoadXml(&HSTRING::from("<toast><visual><binding template=\"ToastGeneric\"><text>Duo SSH</text><text>编程智能体需要你处理，点击前往终端。</text></binding></visual></toast>"))?;
-        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        step("content", xml.LoadXml(&HSTRING::from("<toast><visual><binding template=\"ToastGeneric\"><text>Duo SSH</text><text>编程智能体需要你处理，点击前往终端。</text></binding></visual></toast>")))?;
+        let toast = step("content", ToastNotification::CreateToastNotification(&xml))?;
         let tag = HSTRING::from(format!("a{id:x}"));
-        toast.SetTag(&tag)?;
-        toast.SetGroup(&HSTRING::from("agent"))?;
+        step("content", toast.SetTag(&tag))?;
+        step("content", toast.SetGroup(&HSTRING::from("agent")))?;
         let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
             clicked(id);
             Ok(())
         });
-        let token = toast.Activated(&handler)?;
+        let token = step("activation", toast.Activated(&handler))?;
         let tracked = TrackedToast {
             toast,
             notifier,
@@ -109,7 +128,10 @@ impl Transport {
             .insert(session_id.to_owned(), tracked);
         if let Err(error) = notifier.Show(&toast) {
             self.clear(session_id);
-            return Err(error);
+            return Err(ToastError {
+                stage: "send",
+                hresult: error.code().0,
+            });
         }
         Ok(())
     }
