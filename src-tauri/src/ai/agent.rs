@@ -71,7 +71,7 @@ open_ssh_session 返回真实后台 session_id，后续显式使用此 ID 读取
 - 不要直接粘贴超长的原始输出：先给出简明的表格/要点总结，必要时再附关键片段。\n\
 - 默认沿用用户的语言，先给结论再补充细节。产品名写作 Duo SSH，直接回答问题，避免添加翻译提示或无关的开场白。";
 
-enum Approval {
+pub(super) enum Approval {
     Approved,
     Rejected,
     Cancelled,
@@ -157,6 +157,9 @@ async fn drive(
     request: &AiSendMessageRequest,
     handles: &mut RunHandles,
 ) -> Result<(), String> {
+    if request.local_agent {
+        return super::local_agent::run(window, state, request, handles).await;
+    }
     let run_id = request.run_id.clone();
     if let Some(reply) = casual_reply(&request.message) {
         if !handles.cancel.load(Ordering::SeqCst) {
@@ -171,7 +174,6 @@ async fn drive(
         return Ok(());
     }
 
-    let app = window.app_handle();
     let mut provider = state
         .profiles
         .get_ai_provider(&request.provider_id)
@@ -256,11 +258,7 @@ async fn drive(
         model_config.max_output_tokens,
     );
     let mut context_retries = 0u32;
-    let mut jumpserver_login = JumpServerLoginFlow {
-        window,
-        run_id: &run_id,
-        prompted: HashSet::new(),
-    };
+    let mut tool_runner = ToolRunner::new(window, state, request);
 
     for _step in 0..max_steps {
         if handles.cancel.load(Ordering::SeqCst) {
@@ -345,213 +343,10 @@ async fn drive(
         chat_req = chat_req.append_message(assistant_turn);
 
         for tool_call in tool_calls {
-            if handles.cancel.load(Ordering::SeqCst) {
+            let Some((result, _)) = tool_runner.execute(handles, tool_call.clone()).await else {
                 return Ok(());
-            }
-            let terminal_input = (tool_call.fn_name == "write_terminal").then(|| {
-                crate::ai::terminal::prepare_input(
-                    state,
-                    &tool_call.fn_arguments,
-                    request.current_server.as_ref(),
-                    &request.conversation_id,
-                )
-            });
-            let jumpserver_target = if tool_call.fn_name == "open_jumpserver_asset" {
-                Some(
-                    jumpserver_login
-                        .request(state, handles, &tool_call.fn_arguments, |generation| {
-                            super::jumpserver::prepare_target(
-                                state,
-                                &tool_call.fn_arguments,
-                                generation,
-                            )
-                        })
-                        .await,
-                )
-            } else {
-                None
             };
-            if handles.cancel.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-            let needs_approval = tool_needs_approval(&tool_call.fn_name)
-                && !matches!(terminal_input, Some(Err(_)))
-                && !matches!(jumpserver_target, Some(Err(_)));
-            let display_args = if tool_call.fn_name == "open_ssh_session" {
-                open_ssh_session_confirmation_args(state, &tool_call.fn_arguments)
-            } else if let Some(Ok(target)) = &jumpserver_target {
-                let platform = state
-                    .profiles
-                    .get_jumpserver_profile(&target.profile_id)
-                    .map(|(profile, _)| profile.name)
-                    .unwrap_or_else(|_| target.profile_id.clone());
-                serde_json::json!({"jumpserverTarget": {
-                    "platform": platform, "asset": target.asset_name,
-                    "assetId": target.asset_id, "account": target.account_label,
-                    "accountAlias": target.account_alias,
-                }})
-            } else if tool_call.fn_name.starts_with("browser_") {
-                crate::browser::ai::confirmation_args(
-                    app,
-                    &tool_call.fn_name,
-                    &tool_call.fn_arguments,
-                )
-                .await
-            } else if let Some(Ok(input)) = &terminal_input {
-                input.confirmation_args()
-            } else {
-                tool_call.fn_arguments.clone()
-            };
-            emit(
-                window,
-                AiEvent::ToolCall {
-                    run_id: run_id.clone(),
-                    call_id: tool_call.call_id.clone(),
-                    tool_name: tool_call.fn_name.clone(),
-                    args: display_args,
-                    needs_approval,
-                },
-            );
-
-            if needs_approval {
-                match wait_for_approval(handles, &tool_call.call_id).await {
-                    Approval::Cancelled => return Ok(()),
-                    Approval::Rejected => {
-                        let message = "用户拒绝执行该操作。".to_string();
-                        emit(
-                            window,
-                            AiEvent::ToolResult {
-                                run_id: run_id.clone(),
-                                call_id: tool_call.call_id.clone(),
-                                tool_name: tool_call.fn_name.clone(),
-                                result: message.clone(),
-                                is_error: true,
-                            },
-                        );
-                        chat_req = chat_req
-                            .append_message(ToolResponse::new(tool_call.call_id.clone(), message));
-                        continue;
-                    }
-                    Approval::Approved => {}
-                }
-            }
-
-            if handles.cancel.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-            let (result, is_error) = if let Some(input) = terminal_input {
-                match input {
-                    Ok(input) => tokio::select! {
-                        result = input.execute(state, app) => result,
-                        _ = handles.cancel_notify.notified() => return Ok(()),
-                    },
-                    Err(error) => (error, true),
-                }
-            } else if let Some(target) = jumpserver_target {
-                let result = match target
-                    .and_then(|target| super::jumpserver::register_target(state, target))
-                    .map_err(|error| error.message)
-                {
-                    Ok(profile) => {
-                        super::background::open_profile(
-                            app,
-                            state,
-                            profile,
-                            &request.conversation_id,
-                            handles,
-                        )
-                        .await
-                    }
-                    Err(error) => Err(error),
-                };
-                match result {
-                    Ok(value) => (value.to_string(), false),
-                    Err(error) => (error, true),
-                }
-            } else if matches!(
-                tool_call.fn_name.as_str(),
-                "search_jumpserver_assets" | "list_jumpserver_accounts"
-            ) {
-                super::jumpserver::observation(
-                    jumpserver_login
-                        .request(state, handles, &tool_call.fn_arguments, |generation| {
-                            super::jumpserver::discover(
-                                state,
-                                &tool_call.fn_name,
-                                &tool_call.fn_arguments,
-                                generation,
-                            )
-                        })
-                        .await,
-                )
-            } else if tool_call.fn_name == "open_ssh_session" {
-                crate::ai::background::open(
-                    app,
-                    state,
-                    &tool_call.fn_arguments,
-                    &request.conversation_id,
-                    handles,
-                )
-                .await
-            } else if tool_call.fn_name.starts_with("browser_") {
-                tokio::select! {
-                    result = crate::browser::ai::execute(app, &tool_call.fn_name, &tool_call.fn_arguments) => result,
-                    _ = handles.cancel_notify.notified() => return Ok(()),
-                }
-            } else if tool_call.fn_name == "control_app" {
-                match prepare_app_action(state, &tool_call.fn_arguments) {
-                    Ok(request) => {
-                        emit(
-                            window,
-                            AiEvent::AppAction {
-                                run_id: run_id.clone(),
-                                call_id: tool_call.call_id.clone(),
-                                action: request.action,
-                                args: request.args,
-                            },
-                        );
-                        ("已请求应用执行该快捷操作。".to_string(), false)
-                    }
-                    Err(message) => (message, true),
-                }
-            } else if tool_call.fn_name == "ask_user_question" {
-                match parse_user_question(&tool_call.fn_arguments) {
-                    Ok(question) => match wait_for_question(handles, &tool_call.call_id).await {
-                        Some(answer) => match answer.custom_text {
-                            Some(text) => (format!("用户自定义回答：{text}"), false),
-                            None => question.format_answer(&answer.option_ids),
-                        },
-                        None => return Ok(()),
-                    },
-                    Err(message) => (message, true),
-                }
-            } else {
-                tokio::select! {
-                  result = execute_tool(
-                    state,
-                    &tool_call.fn_name,
-                    &tool_call.fn_arguments,
-                    request.current_server.as_ref(),
-                    &request.conversation_id,
-                ) => result,
-                  _ = handles.cancel_notify.notified() => return Ok(()),
-                }
-            };
-            if handles.cancel.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-            emit(
-                window,
-                AiEvent::ToolResult {
-                    run_id: run_id.clone(),
-                    call_id: tool_call.call_id.clone(),
-                    tool_name: tool_call.fn_name.clone(),
-                    result: result.clone(),
-                    is_error,
-                },
-            );
-            chat_req =
-                chat_req.append_message(ToolResponse::new(tool_call.call_id.clone(), result));
+            chat_req = chat_req.append_message(ToolResponse::new(tool_call.call_id, result));
         }
     }
 
@@ -563,6 +358,244 @@ async fn drive(
         },
     );
     Ok(())
+}
+
+pub(super) struct ToolRunner<'a> {
+    window: &'a WebviewWindow,
+    state: &'a AppState,
+    request: &'a AiSendMessageRequest,
+    jumpserver_login: JumpServerLoginFlow<'a>,
+}
+
+impl<'a> ToolRunner<'a> {
+    pub fn new(
+        window: &'a WebviewWindow,
+        state: &'a AppState,
+        request: &'a AiSendMessageRequest,
+    ) -> Self {
+        Self {
+            window,
+            state,
+            request,
+            jumpserver_login: JumpServerLoginFlow {
+                window,
+                run_id: &request.run_id,
+                prompted: HashSet::new(),
+            },
+        }
+    }
+
+    pub async fn execute(
+        &mut self,
+        handles: &mut RunHandles,
+        tool_call: genai::chat::ToolCall,
+    ) -> Option<(String, bool)> {
+        let window = self.window;
+        let state = self.state;
+        let request = self.request;
+        let run_id = request.run_id.clone();
+        let app = window.app_handle();
+        if handles.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let terminal_input = (tool_call.fn_name == "write_terminal").then(|| {
+            crate::ai::terminal::prepare_input(
+                state,
+                &tool_call.fn_arguments,
+                request.current_server.as_ref(),
+                &request.conversation_id,
+            )
+        });
+        let jumpserver_target = if tool_call.fn_name == "open_jumpserver_asset" {
+            Some(
+                self.jumpserver_login
+                    .request(state, handles, &tool_call.fn_arguments, |generation| {
+                        super::jumpserver::prepare_target(
+                            state,
+                            &tool_call.fn_arguments,
+                            generation,
+                        )
+                    })
+                    .await,
+            )
+        } else {
+            None
+        };
+        if handles.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let needs_approval = tool_needs_approval(&tool_call.fn_name)
+            && !matches!(terminal_input, Some(Err(_)))
+            && !matches!(jumpserver_target, Some(Err(_)));
+        let display_args = if tool_call.fn_name == "open_ssh_session" {
+            open_ssh_session_confirmation_args(state, &tool_call.fn_arguments)
+        } else if let Some(Ok(target)) = &jumpserver_target {
+            let platform = state
+                .profiles
+                .get_jumpserver_profile(&target.profile_id)
+                .map(|(profile, _)| profile.name)
+                .unwrap_or_else(|_| target.profile_id.clone());
+            serde_json::json!({"jumpserverTarget": {
+                "platform": platform, "asset": target.asset_name,
+                "assetId": target.asset_id, "account": target.account_label,
+                "accountAlias": target.account_alias,
+            }})
+        } else if tool_call.fn_name.starts_with("browser_") {
+            crate::browser::ai::confirmation_args(app, &tool_call.fn_name, &tool_call.fn_arguments)
+                .await
+        } else if let Some(Ok(input)) = &terminal_input {
+            input.confirmation_args()
+        } else {
+            tool_call.fn_arguments.clone()
+        };
+        emit(
+            window,
+            AiEvent::ToolCall {
+                run_id: run_id.clone(),
+                call_id: tool_call.call_id.clone(),
+                tool_name: tool_call.fn_name.clone(),
+                args: display_args,
+                needs_approval,
+            },
+        );
+
+        if needs_approval {
+            match wait_for_approval(handles, &tool_call.call_id).await {
+                Approval::Cancelled => return None,
+                Approval::Rejected => {
+                    let message = "用户拒绝执行该操作。".to_string();
+                    emit(
+                        window,
+                        AiEvent::ToolResult {
+                            run_id: run_id.clone(),
+                            call_id: tool_call.call_id.clone(),
+                            tool_name: tool_call.fn_name.clone(),
+                            result: message.clone(),
+                            is_error: true,
+                        },
+                    );
+                    return Some((message, true));
+                }
+                Approval::Approved => {}
+            }
+        }
+
+        if handles.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (result, is_error) = if let Some(input) = terminal_input {
+            match input {
+                Ok(input) => tokio::select! {
+                    result = input.execute(state, app) => result,
+                    _ = handles.cancel_notify.notified() => return None,
+                },
+                Err(error) => (error, true),
+            }
+        } else if let Some(target) = jumpserver_target {
+            let result = match target
+                .and_then(|target| super::jumpserver::register_target(state, target))
+                .map_err(|error| error.message)
+            {
+                Ok(profile) => {
+                    super::background::open_profile(
+                        app,
+                        state,
+                        profile,
+                        &request.conversation_id,
+                        handles,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(value) => (value.to_string(), false),
+                Err(error) => (error, true),
+            }
+        } else if matches!(
+            tool_call.fn_name.as_str(),
+            "search_jumpserver_assets" | "list_jumpserver_accounts"
+        ) {
+            super::jumpserver::observation(
+                self.jumpserver_login
+                    .request(state, handles, &tool_call.fn_arguments, |generation| {
+                        super::jumpserver::discover(
+                            state,
+                            &tool_call.fn_name,
+                            &tool_call.fn_arguments,
+                            generation,
+                        )
+                    })
+                    .await,
+            )
+        } else if tool_call.fn_name == "open_ssh_session" {
+            crate::ai::background::open(
+                app,
+                state,
+                &tool_call.fn_arguments,
+                &request.conversation_id,
+                handles,
+            )
+            .await
+        } else if tool_call.fn_name.starts_with("browser_") {
+            tokio::select! {
+                result = crate::browser::ai::execute(app, &tool_call.fn_name, &tool_call.fn_arguments) => result,
+                _ = handles.cancel_notify.notified() => return None,
+            }
+        } else if tool_call.fn_name == "control_app" {
+            match prepare_app_action(state, &tool_call.fn_arguments) {
+                Ok(request) => {
+                    emit(
+                        window,
+                        AiEvent::AppAction {
+                            run_id: run_id.clone(),
+                            call_id: tool_call.call_id.clone(),
+                            action: request.action,
+                            args: request.args,
+                        },
+                    );
+                    ("已请求应用执行该快捷操作。".to_string(), false)
+                }
+                Err(message) => (message, true),
+            }
+        } else if tool_call.fn_name == "ask_user_question" {
+            match parse_user_question(&tool_call.fn_arguments) {
+                Ok(question) => match wait_for_question(handles, &tool_call.call_id).await {
+                    Some(answer) => match answer.custom_text {
+                        Some(text) => (format!("用户自定义回答：{text}"), false),
+                        None => question.format_answer(&answer.option_ids),
+                    },
+                    None => return None,
+                },
+                Err(message) => (message, true),
+            }
+        } else {
+            tokio::select! {
+              result = execute_tool(
+                state,
+                &tool_call.fn_name,
+                &tool_call.fn_arguments,
+                request.current_server.as_ref(),
+                &request.conversation_id,
+            ) => result,
+              _ = handles.cancel_notify.notified() => return None,
+            }
+        };
+        if handles.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        emit(
+            window,
+            AiEvent::ToolResult {
+                run_id: run_id.clone(),
+                call_id: tool_call.call_id.clone(),
+                tool_name: tool_call.fn_name.clone(),
+                result: result.clone(),
+                is_error,
+            },
+        );
+        Some((result, is_error))
+    }
 }
 
 struct JumpServerLoginFlow<'a> {
@@ -658,7 +691,7 @@ impl JumpServerLoginFlow<'_> {
     }
 }
 
-async fn wait_for_approval(handles: &mut RunHandles, call_id: &str) -> Approval {
+pub(super) async fn wait_for_approval(handles: &mut RunHandles, call_id: &str) -> Approval {
     loop {
         if handles.cancel.load(Ordering::SeqCst) {
             return Approval::Cancelled;
@@ -685,7 +718,10 @@ async fn wait_for_approval(handles: &mut RunHandles, call_id: &str) -> Approval 
     }
 }
 
-async fn wait_for_question(handles: &mut RunHandles, call_id: &str) -> Option<QuestionAnswer> {
+pub(super) async fn wait_for_question(
+    handles: &mut RunHandles,
+    call_id: &str,
+) -> Option<QuestionAnswer> {
     loop {
         if handles.cancel.load(Ordering::SeqCst) {
             return None;

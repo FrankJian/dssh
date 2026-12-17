@@ -1,8 +1,9 @@
-use tauri::{State, WebviewWindow};
+use tauri::{State, Webview, WebviewWindow};
 
 use crate::{
     ai::{client::build_reqwest_client, run_agent},
     app::AppState,
+    browser,
     error::{AppError, AppResult},
     models::ai::{
         AiAnswerQuestionRequest, AiApproveToolRequest, AiConversation, AiListModelsRequest,
@@ -101,9 +102,11 @@ pub async fn ai_list_models(
 #[tauri::command]
 pub async fn ai_send_message(
     window: WebviewWindow,
+    webview: Webview,
     state: State<'_, AppState>,
     request: AiSendMessageRequest,
 ) -> AppResult<()> {
+    browser::trusted(&webview)?;
     if request.run_id.is_empty() || request.run_id.len() > 128 {
         return Err(AppError::new("ai_run", "无效的 AI 运行标识。"));
     }
@@ -177,9 +180,11 @@ pub async fn ai_close_background_session(
 #[tauri::command]
 pub fn ai_approve_tool(
     window: WebviewWindow,
+    webview: Webview,
     state: State<'_, AppState>,
     request: AiApproveToolRequest,
 ) -> AppResult<()> {
+    browser::trusted(&webview)?;
     state.ai.approve(
         window.label(),
         &request.run_id,
@@ -192,9 +197,11 @@ pub fn ai_approve_tool(
 #[tauri::command]
 pub fn ai_answer_question(
     window: WebviewWindow,
+    webview: Webview,
     state: State<'_, AppState>,
     mut request: AiAnswerQuestionRequest,
 ) -> AppResult<()> {
+    browser::trusted(&webview)?;
     request.validate_answer()?;
     state.ai.answer_question(
         window.label(),
@@ -209,9 +216,11 @@ pub fn ai_answer_question(
 #[tauri::command]
 pub fn ai_cancel_run(
     window: WebviewWindow,
+    webview: Webview,
     state: State<'_, AppState>,
     run_id: String,
 ) -> AppResult<()> {
+    browser::trusted(&webview)?;
     state.ai.cancel(window.label(), &run_id);
     Ok(())
 }

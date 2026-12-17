@@ -36,7 +36,10 @@
     "test:database-performance": "node --test scripts/database-performance.test.mjs",
     "database:fixture": "node scripts/database-performance.mjs fixture",
     "database:sample": "node scripts/database-performance.mjs sample",
-    "test:agent-attention": "node --experimental-strip-types --test src/terminal/agentAttention.test.mjs src/settings/agentAttentionStore.test.mjs"
+    "test:agent-attention": "node --experimental-strip-types --test src/terminal/agentAttention.test.mjs src/settings/agentAttentionStore.test.mjs",
+    "build:local-agent": "vite build --config scripts/local-agent/vite.config.mjs",
+    "test:local-agents": "node --test scripts/local-agent/*.test.mjs",
+    "test:local-agents-browser": "playwright test --config playwright.local-agents.config.ts"
   },
   "dependencies": {
     "@monaco-editor/react": "4.7.0",
@@ -94,6 +97,7 @@
     "zxcvbn": "^4.4.2"
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.347",
     "@playwright/test": "1.65.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/mime-db": "^1.43.6",

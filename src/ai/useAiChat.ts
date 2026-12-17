@@ -1,5 +1,6 @@
+import { selectLocalAgent } from "./localAgents";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AiEvent, AiConversation, AiModelSelection, AiOptions, AiProvider, AiQuestionAnswer, AiServerContext } from "../models/ai";
+import type { AiLocalAgentChoice, AiEvent, AiConversation, AiModelSelection, AiOptions, AiProvider, AiQuestionAnswer, AiServerContext } from "../models/ai";
 import {
   answerAiQuestion, approveAiTool, cancelAiRun, createAiConversation, generateAiConversationTitle, listAiConversations,
   onAiEvent, resetAiConversation, saveAiConversation, sendAiMessage,
@@ -34,7 +35,7 @@ type AppAction = { conversationId: string; itemId: string };
 type AppActionHandler = (event: Extract<AiEvent, { kind: "appAction" }>, run: Run) => void;
 
 interface SendArgs {
-  provider: AiProvider;
+  provider: AiProvider | null;
   reasoningLevel: string | null;
   options: AiOptions;
   message: string;
@@ -156,6 +157,7 @@ export function useAiChat(windowLabel: string) {
   const ensureTitle = useCallback((id: string) => {
     const current = conversationsRef.current.find((item) => item.id === id);
     const selection = current?.selection;
+    if (current?.localAgent) return;
     if (!current || current.title || !selection || closingRef.current || resets.current.has(id)) return;
 
     // Match the latest completed answer with its prompt, skipping failed turns.
@@ -190,6 +192,15 @@ export function useAiChat(windowLabel: string) {
       if (disposed || !run) return;
       const id = run.conversationId;
       switch (event.kind) {
+        case "localText": {
+          const messageId = `local-${event.runId}-${event.messageId}`;
+          updateItems(id, (items) => {
+            const previous = items.findIndex((item) => item.id === messageId);
+            const message: ChatItem = { id: messageId, type: "assistant", text: event.text, final: event.finalMessage };
+            return previous < 0 ? [...items, message] : items.map((item, index) => index === previous ? message : item);
+          });
+          break;
+        }
         case "assistant":
           updateItems(id, (items) => [...items, { id: crypto.randomUUID(), type: "assistant", text: event.text, final: false }]);
           break;
@@ -286,6 +297,7 @@ export function useAiChat(windowLabel: string) {
     const conversation = conversationsRef.current.find((item) => item.id === activeId);
     if (!trimmed || !isHistoryReady || !eventsReady || !conversation || closingRef.current ||
       resets.current.has(conversation.id) || [...runs.current.values()].some((run) => run.conversationId === conversation.id)) return;
+    if (!conversation.localAgent && !provider) return;
     const id = conversation.id;
     const history = conversation.items.flatMap((item) =>
       item.type === "user" || (item.type === "assistant" && item.final)
@@ -294,11 +306,13 @@ export function useAiChat(windowLabel: string) {
     runs.current.set(runId, { id: runId, conversationId: id, currentServer, toolItems: new Map(), appActions: new Set(), stopping: false });
     setRunning((ids) => [...ids, id]);
     update(id, (current) => ({
-      ...current, draft: "", selection: { providerId: provider.id, model: provider.model, reasoningLevel },
+      ...current, draft: "",
+      title: current.localAgent && !current.title ? [...trimmed.replace(/[\u0000-\u001f\u007f]/gu, " ")].slice(0, 32).join("") : current.title,
+      selection: provider && !current.localAgent ? { providerId: provider.id, model: provider.model, reasoningLevel } : current.selection,
       items: [...current.items, { id: crypto.randomUUID(), type: "user", text: trimmed }],
     }));
     try {
-      await sendAiMessage({ runId, conversationId: id, providerId: provider.id, model: provider.model, reasoningLevel, options, history, message: trimmed, currentServer });
+      await sendAiMessage({ runId, conversationId: id, localAgent: Boolean(conversation.localAgent), providerId: provider?.id ?? "", model: provider?.model ?? "", reasoningLevel, options, history, message: trimmed, currentServer });
     } catch (cause) {
       runs.current.delete(runId);
       setRunning((ids) => ids.filter((item) => item !== id));
@@ -417,6 +431,13 @@ export function useAiChat(windowLabel: string) {
     if (activeId && !running.includes(activeId)) ensureTitle(activeId);
   }, [activeId, running, ensureTitle]);
 
+  const configureLocalAgent = async (selection: AiLocalAgentChoice | null, transferHistory = false, newSession = false) => {
+    const current = conversationsRef.current.find((item) => item.id === activeId);
+    if (!current || closingRef.current || resets.current.has(current.id) || [...runs.current.values()].some((run) => run.conversationId === current.id)) return;
+    await persist(current);
+    const localAgent = await selectLocalAgent(current.id, selection, transferHistory, newSession);
+    update(current.id, (conversation) => ({ ...conversation, localAgent }));
+  };
   const setSelection = (selection: AiModelSelection) => {
     if (activeId && !closingRef.current && !resets.current.has(activeId)) update(activeId, (current) => ({ ...current, selection }));
   };
@@ -433,7 +454,7 @@ export function useAiChat(windowLabel: string) {
     activeId, conversation, conversations, loading, creating, resetting,
     error: (activeId ? conversationErrors[activeId] : null) ?? error, running, stopping,
     isHistoryReady, eventsReady, create, select: setActiveId, retryLoad: () => reload((n) => n + 1),
-    send, approve, answerQuestion, cancel, reset, flush, setSelection, setDraft, rename, setAppActionHandler, completeAppAction,
+    send, approve, answerQuestion, cancel, reset, flush, setSelection, configureLocalAgent, setDraft, rename, setAppActionHandler, completeAppAction,
   };
 }
 

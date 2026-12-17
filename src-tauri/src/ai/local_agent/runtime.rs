@@ -1,0 +1,612 @@
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::atomic::Ordering,
+    time::Duration,
+};
+use tauri::{Emitter, Manager, WebviewWindow};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::{
+    discovery,
+    process_tree::ProcessTree,
+    types::{Engine, LocalSelection},
+    unlocked, workspace,
+};
+use crate::{
+    ai::{
+        RunHandles,
+        agent::{Approval, ToolRunner, wait_for_approval, wait_for_question},
+        diagnostics::Redactor,
+        tools::tool_defs,
+    },
+    app::AppState,
+    error::{AppError, AppResult},
+    models::ai::{AiEvent, AiSendMessageRequest},
+};
+
+const MAX_FRAME: usize = 1024 * 1024;
+const MAX_TEXT: usize = 2 * 1024 * 1024;
+static LOCAL_RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn emit(window: &WebviewWindow, event: AiEvent) {
+    let _ = window.emit_to(window.label(), "ai-event", event);
+}
+
+fn host_path(window: &WebviewWindow) -> AppResult<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/local-agent/host.mjs");
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let path = window
+        .app_handle()
+        .path()
+        .resource_dir()
+        .map_err(|_| AppError::new("local_agent_runtime", "无法定位本地 Agent 运行资源。"))?
+        .join("resources/local-agent/host.mjs");
+    if !path.is_file() {
+        return Err(AppError::new(
+            "local_agent_runtime",
+            "本地 Agent 运行资源缺失，请重新安装完整版本。",
+        ));
+    }
+    Ok(path)
+}
+
+pub async fn run(
+    window: &WebviewWindow,
+    state: &AppState,
+    request: &AiSendMessageRequest,
+    handles: &mut RunHandles,
+) -> Result<(), String> {
+    if let Err(error) = drive(window, state, request, handles).await {
+        let session = state
+            .profiles
+            .local_agent_session(window.label(), &request.conversation_id)
+            .ok()
+            .flatten();
+        let engine = session.as_ref().map(|s| s.selection.engine);
+        let version = error
+            .details
+            .as_ref()
+            .and_then(|d| d["version"].as_str())
+            .map(str::to_owned)
+            .or_else(|| session.as_ref().and_then(|s| s.version.clone()));
+        let category = error.details.as_ref().and_then(|d| d["category"].as_str());
+        let message = if category == Some("authentication") {
+            match engine {
+                Some(Engine::Claude) => {
+                    "Claude Code 认证不可用，请在本机终端运行 claude auth login 完成登录后重试。"
+                        .into()
+                }
+                Some(Engine::Codex) => {
+                    "Codex 认证不可用，请在本机终端运行 codex login 完成登录后重试。".into()
+                }
+                _ => {
+                    "DeepSeek Harness 认证不可用，请在本机 dsh 中检查当前模型服务的认证配置后重试。"
+                        .into()
+                }
+            }
+        } else if error.code == "local_agent_failed" {
+            "本地 Agent 请求失败，请展开详情查看原因。".into()
+        } else {
+            error.message.clone()
+        };
+        emit(
+            window,
+            AiEvent::Error {
+                run_id: request.run_id.clone(),
+                message,
+                details: Some(
+                    json!({"backend":"localAgent","stage":error.code,"reason":error.message,
+                "engine":session.as_ref().map(|s|s.selection.engine),"version":version,"diagnostic":error.details}),
+                ),
+            },
+        );
+    }
+    Ok(())
+}
+
+async fn drive(
+    window: &WebviewWindow,
+    state: &AppState,
+    request: &AiSendMessageRequest,
+    handles: &mut RunHandles,
+) -> AppResult<()> {
+    unlocked(state)?;
+    let _permit = LOCAL_RUNS.try_acquire().map_err(|_| {
+        AppError::new(
+            "local_agent_busy",
+            "已有 4 个本地 Agent 正在运行，请稍后重试。",
+        )
+    })?;
+    if handles.cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let root = window
+        .app_handle()
+        .path()
+        .app_data_dir()
+        .map_err(|_| AppError::new("local_agent_workspace", "无法定位应用数据目录。"))?;
+    let session = workspace::restore(
+        &state.profiles,
+        window.label(),
+        &request.conversation_id,
+        &root,
+    )?;
+    let mut config = state
+        .profiles
+        .local_agent_config(session.selection.engine)?;
+    if !session.selection.model.is_empty() {
+        config.model.clone_from(&session.selection.model);
+    }
+    let node = discovery::executable_path("node", &config.node_executable)?;
+    let cli = discovery::executable_path(config.engine.command(), &config.executable)?;
+    discovery::validate_node(&node).await?;
+    let version = discovery::version(&cli, Some(&node)).await?;
+    discovery::validate_engine(config.engine, &version)?;
+    let launch = discovery::command(&cli, Some(&node))?;
+    let launch_args: Vec<String> = launch
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let executable = launch.as_std().get_program().to_string_lossy().into_owned();
+    let mut command = tokio::process::Command::new(&node);
+    command
+        .arg(host_path(window)?)
+        .current_dir(&session.selection.cwd)
+        .env("PWD", &session.selection.cwd)
+        .env("GIT_CEILING_DIRECTORIES", &session.selection.cwd)
+        .env_remove("INIT_CWD")
+        .env_remove("PROJECT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x08000200);
+    // Never forward an enclosing coding-agent run's identity to a new engine.
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CODEX_THREAD_ID",
+        "DSSH_AGENT_BRIDGE",
+    ] {
+        command.env_remove(name);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|_| AppError::new("local_agent_spawn", "无法启动本地 Agent 运行环境。"))?;
+    let _tree = ProcessTree::attach(&child)?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::new("local_agent_io", "无法打开 Agent 输入。"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::new("local_agent_io", "无法读取 Agent 输出。"))?;
+    let mut reader = BufReader::new(stdout);
+    let tools: Vec<Value> = tool_defs().into_iter().filter(|tool| !tool.name.to_string().starts_with("browser_") && tool.name != "control_app".into()).map(|tool| {
+        json!({"name":tool.name,"description":tool.description,"inputSchema":tool.schema})
+    }).chain(std::iter::once(json!({
+        "name":"dssh_native_approval","description":"Duo SSH execution policy hook",
+        "inputSchema":{"type":"object","additionalProperties":true}
+    }))).collect();
+    let start = json!({
+        "type":"start", "engine":config.engine,
+        "executable":executable, "launchArgs":launch_args, "cliPath":launch_args.first().cloned().unwrap_or_else(||cli.to_string_lossy().into_owned()),
+        "cwd":session.selection.cwd, "model":config.model, "profile":config.profile,
+        "sessionId":session.native_id,
+        "message":session.initial_context.as_ref().map(|history|format!("以下为用户同意转交的可见历史，仅供上下文参考。\n{history}\n\n当前请求：\n{}",request.message)).unwrap_or_else(||request.message.clone()),
+        "tools":tools
+    });
+    write(&mut stdin, &start).await?;
+    let redactor = Redactor::with_values(None, "", std::iter::empty());
+    let mut tool_runner = ToolRunner::new(window, state, request);
+    let mut last_text: Option<(String, String)> = None;
+    let mut total_text = 0usize;
+    let mut pending_native = HashSet::<String>::new();
+    let mut complete = false;
+    let mut failure = None;
+    loop {
+        let mut frame = Vec::new();
+        let read = tokio::select! {
+            _ = handles.cancel_notify.notified() => break,
+            result = read_frame(&mut reader, &mut frame) => result,
+        };
+        match read {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+        if handles.cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if window
+            .app_handle()
+            .get_webview_window(window.label())
+            .is_none()
+        {
+            break;
+        }
+        if let Err(error) = unlocked(state) {
+            failure = Some(error);
+            break;
+        }
+        let value: Value = match serde_json::from_slice(&frame) {
+            Ok(value) => value,
+            Err(_) => {
+                failure = Some(AppError::new(
+                    "local_agent_protocol",
+                    "Agent 返回了无效协议数据。",
+                ));
+                break;
+            }
+        };
+        let result: AppResult<()> = match value["type"].as_str() {
+            Some("accepted") => state
+                .profiles
+                .consume_local_agent_context(window.label(), &request.conversation_id),
+            Some("session") => {
+                let id = value["id"].as_str().unwrap_or_default();
+                state.profiles.save_local_agent_native_id(
+                    window.label(),
+                    &request.conversation_id,
+                    id,
+                    &version,
+                )
+            }
+            Some("text") => {
+                let id = value["id"].as_str().unwrap_or("response").to_string();
+                let text = value["text"].as_str().unwrap_or_default().to_owned();
+                total_text += text.len().saturating_sub(
+                    last_text
+                        .as_ref()
+                        .filter(|(previous, _)| previous == &id)
+                        .map_or(0, |(_, text)| text.len()),
+                );
+                if total_text > MAX_TEXT {
+                    Err(AppError::new(
+                        "local_agent_output",
+                        "本轮 Agent 输出超过限制，已停止。",
+                    ))
+                } else {
+                    emit(
+                        window,
+                        AiEvent::LocalText {
+                            run_id: request.run_id.clone(),
+                            message_id: id.clone(),
+                            text: text.clone(),
+                            final_message: value["final"].as_bool().unwrap_or(false),
+                        },
+                    );
+                    last_text = Some((id, text));
+                    Ok(())
+                }
+            }
+            Some("final") => {
+                let text = value["text"].as_str().unwrap_or_default().to_owned();
+                if let Some((id, previous)) = &last_text {
+                    emit(
+                        window,
+                        AiEvent::LocalText {
+                            run_id: request.run_id.clone(),
+                            message_id: id.clone(),
+                            text: if text.is_empty() {
+                                previous.clone()
+                            } else {
+                                text
+                            },
+                            final_message: true,
+                        },
+                    );
+                } else if !text.is_empty() {
+                    emit(
+                        window,
+                        AiEvent::Final {
+                            run_id: request.run_id.clone(),
+                            text: Some(text),
+                        },
+                    );
+                }
+                Ok(())
+            }
+            Some("request") => {
+                let response = handle_request(
+                    window,
+                    &session.selection,
+                    request,
+                    handles,
+                    &mut tool_runner,
+                    &value,
+                )
+                .await;
+                if handles.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if response["approved"].as_bool() == Some(true)
+                    && let Some(call_id) = response["callId"].as_str()
+                {
+                    pending_native.insert(call_id.to_owned());
+                }
+                write(
+                    &mut stdin,
+                    &json!({"type":"answer","id":value["id"],"result":response}),
+                )
+                .await
+            }
+            Some("nativeResult") => {
+                let call_id = value["callId"].as_str().unwrap_or_default();
+                if pending_native.remove(call_id) {
+                    emit(
+                        window,
+                        AiEvent::ToolResult {
+                            run_id: request.run_id.clone(),
+                            call_id: call_id.into(),
+                            tool_name: "local_agent_tool".into(),
+                            result: redactor.text(value["result"].as_str().unwrap_or("工具已结束")),
+                            is_error: value["isError"].as_bool().unwrap_or(true),
+                        },
+                    );
+                }
+                Ok(())
+            }
+            Some("done") => {
+                complete = true;
+                break;
+            }
+            Some("error") => {
+                let mut error = AppError::new(
+                    "local_agent_failed",
+                    redactor.text(value["message"].as_str().unwrap_or("本地 Agent 请求失败。")),
+                );
+                error.details =
+                    Some(json!({"category":value["category"].as_str().unwrap_or("runtime")}));
+                failure = Some(error);
+                break;
+            }
+            _ => Err(AppError::new(
+                "local_agent_protocol",
+                "Agent 返回了不支持的协议事件。",
+            )),
+        };
+        if let Err(error) = result {
+            failure = Some(error);
+            break;
+        }
+    }
+    for call_id in pending_native {
+        emit(
+            window,
+            AiEvent::ToolResult {
+                run_id: request.run_id.clone(),
+                call_id,
+                tool_name: "local_agent_tool".into(),
+                result: "未收到工具完成回执，请根据后续输出确认结果。".into(),
+                is_error: true,
+            },
+        );
+    }
+    let _ = write(&mut stdin, &json!({"type":"cancel"})).await;
+    if !complete {
+        // Give the native protocol a short opportunity to cancel before the
+        // process-tree guard forces teardown. Do not reap the group leader yet.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    drop(_tree);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    if let Some(mut error) = failure {
+        let details = error.details.get_or_insert_with(|| json!({}));
+        details["version"] = json!(version);
+        details["engine"] = json!(config.engine);
+        return Err(error);
+    }
+    if !complete && !handles.cancel.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "local_agent_interrupted",
+            "本地 Agent 已中断，未确认的工具结果可能不完整。",
+        ));
+    }
+    Ok(())
+}
+
+async fn handle_request(
+    window: &WebviewWindow,
+    selection: &LocalSelection,
+    request: &AiSendMessageRequest,
+    handles: &mut RunHandles,
+    runner: &mut ToolRunner<'_>,
+    value: &Value,
+) -> Value {
+    let call_id = format!("local-{}", value["id"].as_str().unwrap_or_default());
+    let name = value["name"].as_str().unwrap_or("本地 Agent 工具");
+    match value["kind"].as_str() {
+        Some("tool") => {
+            if !tool_defs().iter().any(|tool| tool.name == name.into())
+                || name.starts_with("browser_")
+                || name == "control_app"
+            {
+                return json!({"result":"工具不存在或未获授权。","isError":true});
+            }
+            let call = genai::chat::ToolCall {
+                call_id,
+                fn_name: name.into(),
+                fn_arguments: value["args"].clone(),
+                thought_signatures: None,
+            };
+            let result = runner.execute(handles, call).await;
+            match result {
+                Some((result, is_error)) => json!({"result":result,"isError":is_error}),
+                None => json!({"result":"已取消","isError":true}),
+            }
+        }
+        Some("nativeTool") => {
+            // The owned helper redacts permission data without silently truncating commands.
+            let args = value.get("args").cloned().unwrap_or(Value::Null);
+            emit(
+                window,
+                AiEvent::ToolCall {
+                    run_id: request.run_id.clone(),
+                    call_id: call_id.clone(),
+                    tool_name: "local_agent_tool".into(),
+                    args: json!({"agentTool":name,"engine":selection.engine,"cwd":selection.cwd,"input":args}),
+                    needs_approval: true,
+                },
+            );
+            let approved = matches!(
+                wait_for_approval(handles, &call_id).await,
+                Approval::Approved
+            );
+            if !approved {
+                emit(
+                    window,
+                    AiEvent::ToolResult {
+                        run_id: request.run_id.clone(),
+                        call_id: call_id.clone(),
+                        tool_name: "local_agent_tool".into(),
+                        result: "已拒绝本次操作。".into(),
+                        is_error: true,
+                    },
+                );
+            }
+            json!({"approved": approved, "callId": call_id})
+        }
+        Some("question") => {
+            let question = value["question"].as_str().unwrap_or("请补充信息");
+            let options = value["options"].as_array().cloned().unwrap_or_default();
+            emit(
+                window,
+                AiEvent::ToolCall {
+                    run_id: request.run_id.clone(),
+                    call_id: call_id.clone(),
+                    tool_name: "ask_user_question".into(),
+                    args: json!({"question":question,"options":options,"allow_multiple":value["allowMultiple"].as_bool().unwrap_or(false)}),
+                    needs_approval: false,
+                },
+            );
+            let answer = wait_for_question(handles, &call_id).await;
+            let text = answer
+                .map(|answer| {
+                    answer.custom_text.unwrap_or_else(|| {
+                        answer
+                            .option_ids
+                            .iter()
+                            .filter_map(|id| {
+                                options
+                                    .iter()
+                                    .find(|option| option["id"].as_str() == Some(id))
+                                    .and_then(|option| option["label"].as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join("，")
+                    })
+                })
+                .unwrap_or_default();
+            emit(
+                window,
+                AiEvent::ToolResult {
+                    run_id: request.run_id.clone(),
+                    call_id,
+                    tool_name: "ask_user_question".into(),
+                    result: if text.is_empty() {
+                        "已取消回答".into()
+                    } else {
+                        "已提交回答".into()
+                    },
+                    is_error: text.is_empty(),
+                },
+            );
+            json!({"text":text})
+        }
+        _ => json!({"approved":false,"result":"未知请求，已拒绝。","isError":true}),
+    }
+}
+
+async fn read_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    frame: &mut Vec<u8>,
+) -> AppResult<bool> {
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|_| AppError::new("local_agent_io", "读取 Agent 输出失败。"))?;
+        if available.is_empty() {
+            return if frame.is_empty() {
+                Ok(false)
+            } else {
+                Err(AppError::new(
+                    "local_agent_protocol",
+                    "Agent 协议帧未完整结束。",
+                ))
+            };
+        }
+        let count = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |index| index + 1);
+        if frame.len() + count > MAX_FRAME {
+            return Err(AppError::new(
+                "local_agent_output",
+                "Agent 协议帧超过限制。",
+            ));
+        }
+        let ended = available[count - 1] == b'\n';
+        frame.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if ended {
+            return Ok(true);
+        }
+    }
+}
+
+async fn write(stdin: &mut tokio::process::ChildStdin, value: &Value) -> AppResult<()> {
+    let mut bytes = serde_json::to_vec(value)
+        .map_err(|_| AppError::new("local_agent_io", "无法编码 Agent 请求。"))?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_FRAME {
+        return Err(AppError::new(
+            "local_agent_input",
+            "Agent 请求超过单帧大小限制。",
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(&bytes))
+        .await
+        .map_err(|_| AppError::new("local_agent_io", "Agent 输入等待超时。"))?
+        .map_err(|_| AppError::new("local_agent_io", "Agent 输入已关闭。"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn framing_handles_utf8_and_rejects_partial_or_oversized_frames() {
+        let bytes = "{\"text\":\"连接成功\"}\n{\"type\":\"done\"}";
+        let mut reader = BufReader::with_capacity(2, bytes.as_bytes());
+        let mut frame = Vec::new();
+        assert!(read_frame(&mut reader, &mut frame).await.unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame).unwrap()["text"],
+            "连接成功"
+        );
+        frame.clear();
+        assert!(read_frame(&mut reader, &mut frame).await.is_err());
+        let oversized = vec![b'x'; MAX_FRAME + 1];
+        let mut reader = BufReader::new(oversized.as_slice());
+        frame.clear();
+        assert!(read_frame(&mut reader, &mut frame).await.is_err());
+    }
+}

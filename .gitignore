@@ -87,3 +87,6 @@ release/latest.json
 
 # Isolated editor UI test evidence
 test-results/
+
+# Bundled local Agent host
+src-tauri/resources/local-agent/

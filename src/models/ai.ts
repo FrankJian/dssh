@@ -1,3 +1,29 @@
+export type AiLocalAgentEngine = "claude" | "codex" | "dsh";
+export interface AiLocalAgentConfig {
+  engine: AiLocalAgentEngine;
+  executable: string;
+  nodeExecutable: string;
+  model: string;
+  profile: string;
+}
+export interface AiLocalAgentInstallation {
+  engine: AiLocalAgentEngine;
+  label: string;
+  executable: string | null;
+  nodeExecutable: string | null;
+  version: string | null;
+  status: "missing" | "incompatible" | "needsSetup" | "detected";
+  message: string;
+  config: AiLocalAgentConfig;
+}
+export type AiLocalAgentChoice = Pick<AiLocalAgentSelection, "engine" | "model">;
+
+export interface AiLocalAgentSelection {
+  engine: AiLocalAgentEngine;
+  cwd: string;
+  model: string;
+}
+
 /** Explicit API wire protocol, independent of the model name. */
 export type AiProviderKind = "openai-completions" | "openai-responses" | "anthropic-messages";
 
@@ -71,6 +97,7 @@ export interface AiModelSelection {
 
 export interface AiConversation {
   id: string;
+  localAgent?: AiLocalAgentSelection | null;
   title: string | null;
   items: unknown[];
   draft: string;
@@ -107,6 +134,7 @@ export const MAX_AI_QUESTION_ANSWER_LENGTH = 2000;
 
 export interface AiSendMessageRequest {
   runId: string;
+  localAgent?: boolean;
   conversationId: string;
   providerId: string;
   model: string;
@@ -119,6 +147,7 @@ export interface AiSendMessageRequest {
 
 /** Streamed agent events (discriminated by `kind`). Mirrors the Rust `AiEvent`. */
 export type AiEvent =
+  | { kind: "localText"; runId: string; messageId: string; text: string; finalMessage: boolean }
   | { kind: "assistant"; runId: string; text: string }
   | {
       kind: "toolCall";

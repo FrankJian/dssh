@@ -42,6 +42,7 @@
 - [AI 助手的 JumpServer 交互](assistant-jumpserver.md)
 - [智能助手模型配置](assistant-model-config.md)
 - [AI 后台交互会话](assistant-sessions.md)
+- [本地 Agent 后端](assistant-local-agents.md)
 - [内置 WebView 浏览器](browser.md)
 - [文档迁移检查（2026-11-21）](documentation-migration-2026-11-21.md)
 - [界面重设计方向：柔和几何与整体配色](interface-redesign.md)

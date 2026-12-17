@@ -249,6 +249,8 @@ pub struct AiModelSelection {
 #[serde(rename_all = "camelCase")]
 pub struct AiConversation {
     pub id: String,
+    #[serde(default)]
+    pub local_agent: Option<crate::ai::local_agent::types::LocalSelection>,
     pub title: Option<String>,
     pub items: Vec<Value>,
     pub draft: String,
@@ -259,6 +261,8 @@ pub struct AiConversation {
 #[serde(rename_all = "camelCase")]
 pub struct AiSendMessageRequest {
     pub run_id: String,
+    #[serde(default)]
+    pub local_agent: bool,
     pub conversation_id: String,
     pub provider_id: String,
     pub model: String,
@@ -314,6 +318,13 @@ impl AiAnswerQuestionRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AiEvent {
+    #[serde(rename_all = "camelCase")]
+    LocalText {
+        run_id: String,
+        message_id: String,
+        text: String,
+        final_message: bool,
+    },
     /// A chunk of assistant reasoning / narration produced before tool calls.
     #[serde(rename_all = "camelCase")]
     Assistant { run_id: String, text: String },

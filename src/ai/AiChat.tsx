@@ -1,3 +1,6 @@
+import type { AiLocalAgentEngine } from "../models/ai";
+import { useLocalAgents } from "./useLocalAgents";
+import { AiLocalAgentPicker } from "./AiLocalAgentPicker";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { MAX_AI_QUESTION_ANSWER_LENGTH, type AiQuestionAnswer, type AiServerContext } from "../models/ai";
 import { Icon } from "../ui/Icon";
@@ -45,6 +48,10 @@ export function AiChat({
   locked = false,
   currentServer = null,
 }: AiChatProps) {
+  const localAgents = useLocalAgents();
+  const [choosingAgent, setChoosingAgent] = useState<AiLocalAgentEngine | null>(null);
+  const [backendError, setBackendError] = useState("");
+  const [switchingBackend, setSwitchingBackend] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const { requestConfirmation, confirmationDialog } = useConfirmation();
   const latestChat = useRef(chat);
@@ -68,7 +75,8 @@ export function AiChat({
   const selectedLevel = selectedModel?.reasoningLevels.some((row) => row.level === selection?.reasoningLevel)
     ? selection?.reasoningLevel : null;
   const reasoningLevel = selectedLevel ?? currentModel?.reasoningEffort ?? currentModel?.reasoningLevels[0]?.level ?? null;
-  const isConfigured = config.isReady && Boolean(activeProvider?.baseUrl.trim() && currentModel);
+  const localAgent = conversation?.localAgent;
+  const isConfigured = Boolean(localAgent) || (config.isReady && Boolean(activeProvider?.baseUrl.trim() && currentModel));
   const sessionOptions = chat.conversations.map((entry, index) => {
     const title = entry.title ?? `会话 ${index + 1}`;
     const status = chat.stopping.includes(entry.id) ? "正在停止" : entry.items.some((item) => item.type === "tool" &&
@@ -91,12 +99,12 @@ export function AiChat({
     }
   }, [items, conversation?.id, isRunning]);
 
-  const canSend = Boolean(conversation && chat.eventsReady && isConfigured && isHistoryReady && !locked && !isRunning && !resetting && draft.trim());
-  const showComposer = Boolean(isConfigured || items?.length || isRunning);
+  const canSend = Boolean(conversation && chat.eventsReady && isConfigured && isHistoryReady && !locked && !isRunning && !resetting && !switchingBackend && draft.trim());
+  const showComposer = Boolean(conversation);
   const composerVisible = showComposer || Boolean(chat.error || config.error);
 
   function handleSend() {
-    if (!activeProvider || !canSend) {
+    if ((!activeProvider && !localAgent) || !canSend) {
       return;
     }
     void send({ provider: activeProvider, reasoningLevel, options, message: draft, currentServer });
@@ -193,7 +201,7 @@ export function AiChat({
             <Button disabled={chat.creating} onClick={chat.create}>新建会话</Button>
           </div>
         ) : !items?.length ? (
-          <AiEmptyState isConfigured={isConfigured} locked={locked} onOpenConfig={onOpenConfig} />
+          <AiEmptyState isConfigured={isConfigured} localAgent={Boolean(localAgent)} locked={locked} onOpenConfig={onOpenConfig} />
         ) : (
           <div className="ai-chat__messages">
             {turns.map((turn, index) => (
@@ -229,33 +237,58 @@ export function AiChat({
             rows={layout === "panel" ? 2 : 3}
             value={draft}
           />
-          <div className="ai-chat__composer-actions">
-            {modelOptions.length ? (
-              <SelectMenu
-                ariaLabel="切换厂商与模型"
-                className="ai-chat__model-select"
-                disabled={!conversation || isRunning || resetting || !config.isReady}
-                searchable
-                searchPlaceholder="搜索厂商或模型…"
-                value={activeProvider ? JSON.stringify([activeProvider.id, activeProvider.model]) : ""}
-                options={[{ label: "选择模型", value: "", disabled: true }, ...modelOptions]}
-                onChange={(value) => {
-                  const [id, model] = JSON.parse(value) as [string, string];
-                  const selected = providers.find((provider) => provider.id === id)?.models.find((entry) => entry.id === model);
-                  if (selected) chat.setSelection({ providerId: id, model, reasoningLevel: selected.reasoningEffort ?? selected.reasoningLevels[0]?.level ?? null });
-                }}
-              />
-            ) : (
-              <Button className="ai-chat__configure" onClick={onOpenConfig} title="打开模型配置">
-                <Icon name="settings" height="16" width="16" />配置模型
-              </Button>
-            )}
+          {backendError && <div className="ai-provider__error" role="alert">{backendError}</div>}
+          {!localAgent && modelOptions.length > 0 ? <div className="ai-chat__model-row">
+            <SelectMenu
+              ariaLabel="切换厂商与模型"
+              className="ai-chat__model-select"
+              disabled={!conversation || isRunning || resetting || !config.isReady}
+              searchable
+              searchPlaceholder="搜索厂商或模型…"
+              value={activeProvider ? JSON.stringify([activeProvider.id, activeProvider.model]) : ""}
+              options={[{ label: "选择模型", value: "", disabled: true }, ...modelOptions]}
+              onChange={(value) => {
+                const [id, model] = JSON.parse(value) as [string, string];
+                const selected = providers.find((provider) => provider.id === id)?.models.find((entry) => entry.id === model);
+                if (selected) chat.setSelection({ providerId: id, model, reasoningLevel: selected.reasoningEffort ?? selected.reasoningLevels[0]?.level ?? null });
+              }}
+            />
             {activeProvider && currentModel?.reasoningLevels.length ? (
               <SelectMenu ariaLabel="选择推理档位" className="ai-chat__reasoning-select" disabled={!conversation || isRunning || resetting}
                 value={reasoningLevel ?? ""}
                 options={currentModel.reasoningLevels.map((row) => ({ value: row.level, label: row.level }))}
                 onChange={(level) => chat.setSelection({ providerId: activeProvider.id, model: currentModel.id, reasoningLevel: level })} />
             ) : null}
+          </div> : null}
+          <div className="ai-chat__composer-actions">
+            <div className="ai-chat__composer-controls">
+            <SelectMenu ariaLabel="选择助手引擎" className="ai-chat__engine-select"
+              disabled={!conversation || isRunning || resetting || switchingBackend}
+              value={localAgent?.engine ?? "api"}
+              options={[{ value: "api", label: "内置" }, ...(["claude", "codex", "dsh"] as const).map((engine) => {
+                const agent = localAgents.agents.find((entry) => entry.engine === engine);
+                return { value: engine, label: agent?.label ?? ({ claude: "Claude Code", codex: "Codex", dsh: "DeepSeek Harness" }[engine]) };
+              })]}
+              onChange={(engine) => {
+                if (engine === localAgent?.engine) return;
+                if (engine !== "api" && items?.length) { setChoosingAgent(engine as AiLocalAgentEngine); return; }
+                const id = conversation?.id;
+                if (!id) return;
+                setSwitchingBackend(true); setBackendError("");
+                void chat.configureLocalAgent(engine === "api" ? null : { engine: engine as AiLocalAgentEngine, model: localAgents.agents.find((agent) => agent.engine === engine)?.config.model ?? "" })
+                  .catch((cause: unknown) => setBackendError(cause instanceof Error ? cause.message : "切换失败。"))
+                  .finally(() => setSwitchingBackend(false));
+              }} />
+            {localAgent && <Button className="ai-chat__configure" disabled={isRunning || resetting || switchingBackend}
+              title={localAgent.model || "沿用 Agent 配置"} onClick={() => setChoosingAgent(localAgent.engine)}>
+              <Icon name="settings" height="16" width="16" />Agent 设置
+            </Button>}
+            {!localAgent && !modelOptions.length ? (
+              <Button className="ai-chat__configure" onClick={onOpenConfig} title="打开模型配置">
+                <Icon name="settings" height="16" width="16" />配置模型
+              </Button>
+            ) : null}
+            </div>
             {isRunning ? (
               <Button className="ai-chat__send is-stop" onClick={cancel} disabled={stopping}>
                 <Icon name="stop" height="16" width="16" />
@@ -270,6 +303,19 @@ export function AiChat({
           </div>
         </div> : null}
       </div> : null}
+      {choosingAgent && <AiLocalAgentPicker
+        engine={choosingAgent} installation={localAgents.agents.find((agent) => agent.engine === choosingAgent)}
+        current={localAgent} hasHistory={Boolean(items?.length)} onClose={() => setChoosingAgent(null)}
+        onChoose={async (selection, transferHistory, newSession) => {
+          const id = conversation?.id;
+          if (!id) return;
+          if (items?.length && (newSession || transferHistory || !localAgent || localAgent.engine !== selection.engine || localAgent.model !== selection.model)) {
+            const confirmed = await requestConfirmation({ title: "开始新的 Agent 会话？", message: "保留当前可见聊天记录，从下一条消息开始新的 Agent 会话。", confirmLabel: "开始新会话" });
+            if (!confirmed || latestChat.current.conversation?.id !== id) return;
+          }
+          await chat.configureLocalAgent(selection, transferHistory, newSession);
+          setChoosingAgent(null);
+        }} />}
       {confirmationDialog}
     </section>
   );
@@ -317,10 +363,12 @@ function ConversationRenameDialog({ title, onCancel, onRename }: {
 
 function AiEmptyState({
   isConfigured,
+  localAgent = false,
   locked,
   onOpenConfig,
 }: {
   isConfigured: boolean;
+  localAgent?: boolean;
   locked: boolean;
   onOpenConfig: () => void;
 }) {
@@ -343,7 +391,7 @@ function AiEmptyState({
         <>
           <p className="ai-chat__empty-title">描述要完成的任务</p>
           <p className="ai-chat__empty-hint">
-            可以从连接、终端输出或主机状态开始排查。远程操作会先请你确认。
+            {localAgent ? "分析项目、修改代码或处理本地任务。" : "可以从连接、终端输出或主机状态开始排查。远程操作会先请你确认。"}
           </p>
         </>
       ) : (
@@ -692,6 +740,7 @@ const TOOL_LABELS: Record<string, string> = {
   browser_read: "读取浏览器页面",
   browser_navigate: "浏览器跳转",
   browser_interact: "操作浏览器页面",
+  local_agent_tool: "本地 Agent 操作",
   list_servers: "列出服务器",
   list_jumpserver_platforms: "列出 JumpServer 平台",
   jumpserver_login: "登录 JumpServer",
@@ -752,7 +801,7 @@ function extractUserQuestion(args: Record<string, unknown>): UserQuestion | null
     return null;
   }
   const question = args.question.trim();
-  if (!question || args.options.length < 2 || args.options.length > 6) {
+  if (!question || args.options.length > 6) {
     return null;
   }
   const options = args.options.flatMap((option) => {

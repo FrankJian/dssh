@@ -641,6 +641,17 @@ impl ProfileRepository {
                 "../../migrations/023_database_simplification.sql"
             ))?;
         }
+        transaction.execute_batch(include_str!("../../migrations/024_local_agents.sql"))?;
+        let has_initial_context: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_local_agent_sessions') WHERE name = 'initial_context')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_initial_context {
+            transaction.execute_batch(include_str!(
+                "../../migrations/025_local_agent_initial_context.sql"
+            ))?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -912,7 +923,7 @@ impl ProfileRepository {
     pub fn list_ai_conversations(&self, owner: &str) -> AppResult<Vec<AiConversation>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id, items_json, draft, selection_json, title FROM ai_conversations WHERE owner = ?1 ORDER BY rowid",
+            "SELECT c.id, c.items_json, c.draft, c.selection_json, c.title, a.selection_json FROM ai_conversations c LEFT JOIN ai_local_agent_sessions a ON a.conversation_id=c.id WHERE c.owner = ?1 ORDER BY c.rowid",
         )?;
         let rows = statement.query_map([owner], |row| {
             Ok((
@@ -921,12 +932,18 @@ impl ProfileRepository {
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, items, draft, selection, title) = row?;
+            let (id, items, draft, selection, title, local_agent) = row?;
             let decode_error = |_| AppError::new("ai_history_error", "无法读取 AI 会话记录。");
             Ok(AiConversation {
+                local_agent: local_agent
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(decode_error)?,
                 id,
                 title,
                 items: normalize_ai_chat_items(serde_json::from_str(&items).map_err(decode_error)?),
@@ -947,6 +964,7 @@ impl ProfileRepository {
             [owner], |row| row.get(0),
         )?;
         Ok(AiConversation {
+            local_agent: None,
             id,
             title: None,
             items: Vec::new(),
@@ -1004,11 +1022,19 @@ impl ProfileRepository {
     }
 
     pub fn clear_ai_conversation(&self, owner: &str, id: &str) -> AppResult<()> {
-        let changed = self.connection()?.execute(
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
             "UPDATE ai_conversations SET items_json = '[]', draft = '' WHERE id = ?1 AND owner = ?2",
             params![id, owner],
         )?;
-        require_conversation_row(changed)
+        require_conversation_row(changed)?;
+        transaction.execute(
+            "UPDATE ai_local_agent_sessions SET native_id = NULL, version = NULL, initial_context = NULL WHERE conversation_id = ?1",
+            [id],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn delete_ai_conversation(&self, owner: &str, id: &str) -> AppResult<()> {

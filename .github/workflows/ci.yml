@@ -48,6 +48,15 @@ jobs:
           workspaces: "./src-tauri -> target"
           cache-on-failure: true
 
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build local Agent runtime
+        run: pnpm build:local-agent
+
+      - name: Test local Agent protocols
+        run: pnpm test:local-agents
+
       - name: Check Rust formatting
         working-directory: src-tauri
         run: cargo fmt --check
@@ -61,9 +70,6 @@ jobs:
         # Benchmarks and synthetic database stress scenarios remain opt-in
         # ignored tests; routine CI only runs the functional regression suite.
         run: cargo test
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Test appearance and native material fallback
         run: pnpm test:appearance

@@ -20,6 +20,7 @@ pub(crate) mod diagnostics;
 mod failure;
 pub mod headers;
 mod jumpserver;
+pub mod local_agent;
 mod output_wait;
 pub mod providers;
 mod reasoning;
