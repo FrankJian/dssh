@@ -13,6 +13,7 @@ let serial = 100;
 const reverse = (method, params) => new Promise((resolve) => { const id = ++serial; waiting.set(id, resolve); send({ id, method, params }); });
 const isCodex = process.argv.includes("app-server");
 const scenario = process.env.DSSH_NATIVE_FIXTURE_CASE ?? "normal";
+if (scenario === "desktop") assert.equal(process.env.ELECTRON_RUN_AS_NODE, "1");
 let config;
 let endpoint;
 let mcp;

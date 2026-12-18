@@ -56,7 +56,7 @@ DSH 的普通 headless 输出不是可交互批准通道。须验证已安装版
 
 Rust 负责查找 PATH 和已知安装目录，并接受显式路径。探测有时间、输出和进程数上限，仅运行版本与不会初始化配置的帮助命令；配置检查与会话初始化发生在用户选择使用后。安装状态、协议状态和认证状态分开维护，无法无副作用确认认证时标为待启动检查。
 
-启动使用固定 argv 和独立 stdin/stdout/stderr，提示词不拼入 shell。Windows 识别 npm shim 的真实 JS 入口和受支持 Node，通过参数数组执行；拒绝任意命令字符串。macOS 覆盖 GUI PATH 与应用签名/打包资源定位。可执行文件在启动前重新校验；专属目录由后端准备，各级不允许文件或链接占用；Unix 新目录使用 0700，Windows 沿用用户应用数据目录的访问权限。
+启动使用固定 argv 和独立 stdin/stdout/stderr，提示词不拼入 shell。Windows 依据已知包的 package.json bin 识别 npm shim 的原生或 JS 入口，兼容 pnpm 的字面相对包路径，通过参数数组执行；拒绝任意命令字符串。补充 Windows fnm/nvm 与桌面版 DSH 的常见命令目录。DSH 官方 resources/runtime/cli/bin/dsh.cmd 按固定资源布局转换为 Electron + --expose-internals + ASAR CLI 路径，ELECTRON_RUN_AS_NODE=1 作为独立布尔启动标志穿过 helper；不执行批处理内容、不提取桌面登录凭据。未知布局不自动降级执行 shell。macOS 覆盖 GUI PATH 与应用签名/打包资源定位。可执行文件在启动前重新校验；专属目录由后端准备，各级不允许文件或链接占用；Unix 新目录使用 0700，Windows 沿用用户应用数据目录的访问权限。
 
 每个本地对话拥有独立受管进程/会话，通用管理器复用窗口和 run 归属规则。Unix 使用进程组，Windows 使用 Job Object 或等价的后代清理。协议取消有界，随后关闭输入、正常退出、强制清理。窗口关闭、清空/删除对话及异常退出回收桥接。客户端重启后只恢复原生会话记录，不自动续跑中断请求。
 

@@ -157,6 +157,9 @@ async fn drive(
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let executable = launch.as_std().get_program().to_string_lossy().into_owned();
+    let electron_node = launch.as_std().get_envs().any(|(key, value)| {
+        key == "ELECTRON_RUN_AS_NODE" && value.is_some_and(|value| value == "1")
+    });
     let mut command = tokio::process::Command::new(&node);
     command
         .arg(host_path(window)?)
@@ -203,7 +206,8 @@ async fn drive(
     }))).collect();
     let start = json!({
         "type":"start", "engine":config.engine,
-        "executable":executable, "launchArgs":launch_args, "cliPath":launch_args.first().cloned().unwrap_or_else(||cli.to_string_lossy().into_owned()),
+        "executable":executable, "launchArgs":launch_args, "electronNode":electron_node,
+        "cliPath":launch_args.first().cloned().unwrap_or_else(||cli.to_string_lossy().into_owned()),
         "cwd":session.selection.cwd, "model":config.model, "profile":config.profile,
         "sessionId":session.native_id,
         "message":session.initial_context.as_ref().map(|history|format!("以下为用户同意转交的可见历史，仅供上下文参考。\n{history}\n\n当前请求：\n{}",request.message)).unwrap_or_else(||request.message.clone()),

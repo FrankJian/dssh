@@ -1,5 +1,6 @@
 # 本地 Agent 后端验证
 
+
 日期：2026-12-15。环境：macOS arm64、Rust 1.100.1、Node.js 24.18.0。此记录区分源码/协议测试、真实 CLI 联调和安装包验收，不代替[变更任务](../../openspec/changes/add-local-agent-backends/tasks.md)的进度。
 
 ## 接入与真实 CLI 证据
@@ -56,3 +57,13 @@ API 引擎显示为“内置”，内部 api 标识保留。输入区模型/推�
 后端在应用数据目录下按 conversation/engine 分配并复用目录，前端不再提交或选择 cwd，新会话选择引擎后直接可用。旧会话启动时迁移目录引用并重置原生 ID，原目录文件及可见历史保留；新目录被删除后自动重建，遇到文件或链接占位时拒绝，不回退到用户项目。新建 Unix 目录权限为 0700。启动同步 PWD、清除外层项目目录变量，并限制默认 Git 向上查找。
 
 新增三项 Rust 回归验证目录分离、文件保留、目录复用/重建、无效 ID、占位冲突、Unix 权限/链接拒绝、旧会话迁移和恢复。完整 Rust 测试 482 项通过、27 项忽略；fmt 和严格 Clippy 通过。16 项浏览器回归验证直接选择引擎、无目录入口、失败重试、模型/会话设置、窗口与多会话隔离及深浅/窄布局，类型检查和生产构建通过。此记录仍不代表 Windows 安装包或真实 SSH/JumpServer 验收。
+
+## 2026-12-18：Windows 启动入口修复
+
+用户报告 Claude Code 的 npm 入口无法定位、DSH 找不到命令。旧实现固定查找 Claude 的 cli.js；官方 npm 2.1.341 元数据的 bin 实际为 bin/claude.exe。现读取受支持包的 package.json bin，直接执行原生入口或以 Node 执行 JS，兼容旧版布局和 pnpm 字面相对路径；损坏 shim 不再阻止继续查找其他安装。不执行 cmd/bat 内容，不把请求拼接进 shell。
+
+补充 Windows fnm 的 installation 根目录、nvm 环境目录及 DSH 常见桌面命令目录，优先使用 USERPROFILE。DSH 按[官方桌面命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/cli/dsh.cmd)的固定资源布局转换为 Electron Node 模式与 ASAR CLI 参数，将必要的模式标志传给 helper 子进程；ASAR 内部入口不使用普通文件存在检查。缺命令时显示官方 Manage dsh Command 安装入口，检测状态保留路径解析原因。此兼容不读取桌面端认证，不保证 SDK profile 自动复用桌面登录。
+
+验证：完整 Rust 测试 489 项通过、27 项既有场景忽略；新增 6 项回归覆盖新版 npm 原生 bin、旧 JS、pnpm、空格/特殊字符路径、未知批处理拒绝、越界 manifest 拒绝、Windows 版本目录和 DSH ASAR 启动参数。fmt 与严格 Clippy 通过；Node 协议 17 项通过，包含 helper 的 Electron 模式传递；helper 构建、TypeScript 检查和前端生产构建通过。使用 /tmp 独立最小 crate 引用真实 discovery/entrypoint/types 源文件，以 rustup stable 的 x86_64-pc-windows-msvc 目标完成含测试代码的 cargo check；只验证这些模块的 Windows 条件编译，不等同于完整 Windows 包编译或执行。OpenSpec 严格校验通过。
+
+此次环境为 macOS，未执行真实 Windows 的 Claude/DSH 安装包启动、模型多轮和桌面命令 SDK 初始化；平台实机验收继续由变更中的 6.3 跟踪。

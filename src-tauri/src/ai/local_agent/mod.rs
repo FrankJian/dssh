@@ -1,4 +1,5 @@
 pub mod discovery;
+mod entrypoint;
 mod process_tree;
 mod runtime;
 pub mod types;

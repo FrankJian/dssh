@@ -15,6 +15,12 @@
 - **WHEN** 用户在终端安装了引擎但 Duo SSH 的环境中无法找到它
 - **THEN** 用户可以选择其实际可执行路径，系统重新验证版本与协议并显示原因。
 
+#### Scenario: Windows npm 与桌面命令入口
+
+- **WHEN** Windows 安装的 Claude Code 使用 npm 包声明的原生入口，或 DSH 提供桌面端受管命令
+- **THEN** 系统按受支持的入口直接启动原生程序或 Node/Electron 运行时，不固定假设 cli.js 存在，不经 shell 拼接用户参数。
+- **AND** 未发现 DSH 命令时提示桌面端的命令安装入口，不将桌面端可执行文件误认为 SDK CLI。
+
 #### Scenario: 安装存在但交互协议不足
 
 - **WHEN** 本地版本不能传回必须的批准请求或多轮会话事件

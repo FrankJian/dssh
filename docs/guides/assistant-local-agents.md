@@ -19,7 +19,9 @@
 
 低于上述基线会显示版本不兼容。更新版本仍需通过启动时的协议检查；检测到程序不代表已经认证成功。应用不会自动安装或升级 CLI/Node，也不会在检测时调用模型。
 
-从 Finder/开始菜单启动时，应用会补充常见安装目录（包括 Homebrew、fnm、nvm、Volta、npm 入口）查找程序。仍找不到时使用“浏览”指定实际文件；路径可以包含空格，不能填写 shell 命令或命令参数。Windows npm `.cmd` 启动器只解析受支持包的真实 JS 入口。
+从 Finder/开始菜单启动时，应用会补充常见安装目录（包括 Homebrew、fnm、nvm、Volta、npm 入口）查找程序。仍找不到时使用“浏览”指定实际文件；路径可以包含空格，不能填写 shell 命令或命令参数。Windows npm `.cmd` 启动器会依据受支持包的 `package.json` 解析原生或 JS 入口，兼容新版 Claude Code 的 `bin/claude.exe`，也兼容旧版 `cli.js`。
+
+Windows 使用 DeepSeek Harness 桌面版时，可在 Application（应用）菜单中选择 Manage dsh Command（管理 dsh 命令）→ Install（安装）。命令注册是可选项，仅安装桌面端可能还没有 `dsh`。安装后重启 Duo SSH 并重新检测；自定义安装位置可直接指定该安装目录下的 `resources/runtime/cli/bin/dsh.cmd`。应用识别官方命令布局，以桌面端自带 Electron 运行 CLI；不要选择直接打开桌面的 `DeepSeek Harness.exe`。SDK profile 与模型配置仍由运行时检查，不保证自动沿用桌面端登录。[官方命令说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#terminal-command)。
 
 认证错误会显示修复提示和可展开的脱敏详情：Claude Code 使用其官方 `claude auth login`，Codex 使用 `codex login`；DSH 在本机 `dsh` 中检查所选 profile 的模型服务配置。完成后重试，不要把密码或令牌发给助手。
 

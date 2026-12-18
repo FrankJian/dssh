@@ -129,7 +129,7 @@ function startChild(config, args, extraEnv = {}) {
   const cliArgs = [...(config.launchArgs ?? []), ...args];
   const child = spawn(config.executable, cliArgs, {
     cwd: config.cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
-    env: { ...process.env, ...extraEnv },
+    env: { ...process.env, ...(config.electronNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}), ...extraEnv },
   });
   child.safeStderr = "";
   let stderrPrefix = "";

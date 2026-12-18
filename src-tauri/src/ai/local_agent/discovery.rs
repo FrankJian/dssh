@@ -1,11 +1,11 @@
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
+use super::entrypoint;
 use super::types::{AgentConfig, AgentInstallation, Engine};
 use crate::error::{AppError, AppResult};
 
@@ -13,7 +13,12 @@ fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<_> = std::env::var_os("PATH")
         .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    };
+    if let Some(home) = home {
         let home = PathBuf::from(home);
         for relative in [".local/bin", ".cargo/bin", ".volta/bin", ".fnm/current/bin"] {
             dirs.push(home.join(relative));
@@ -23,25 +28,67 @@ fn candidate_dirs() -> Vec<PathBuf> {
             ".fnm/node-versions",
             ".nvm/versions/node",
         ] {
-            if let Ok(entries) = std::fs::read_dir(home.join(relative)) {
-                let mut versions: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
-                versions.sort();
-                for version in versions.into_iter().rev().take(32) {
-                    dirs.push(version.join("installation/bin"));
-                    dirs.push(version.join("bin"));
-                }
-            }
+            version_dirs(&mut dirs, &home.join(relative));
         }
     }
     #[cfg(unix)]
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     #[cfg(windows)]
-    {
-        for key in ["APPDATA", "LOCALAPPDATA", "ProgramFiles"] {
-            if let Some(base) = std::env::var_os(key) {
-                for relative in ["npm", "Programs/nodejs", "nodejs", "Claude"] {
-                    dirs.push(PathBuf::from(&base).join(relative));
-                }
+    dirs.extend(windows_dirs(|key| std::env::var_os(key).map(PathBuf::from)));
+    dirs.retain(|path| path.is_absolute());
+    dirs
+}
+
+fn version_dirs(dirs: &mut Vec<PathBuf>, root: &Path) {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut versions: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        versions.sort();
+        for version in versions.into_iter().rev().take(32) {
+            // Windows Node installations have their executables directly here.
+            dirs.push(version.join("installation"));
+            dirs.push(version.join("installation/bin"));
+            dirs.push(version.join("bin"));
+            dirs.push(version);
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_dirs(env: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for key in [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+    ] {
+        if let Some(base) = env(key) {
+            for relative in [
+                "npm",
+                "Programs/nodejs",
+                "nodejs",
+                "Claude",
+                "Programs/DeepSeek Harness/resources/runtime/cli/bin",
+                "DeepSeek Harness/resources/runtime/cli/bin",
+            ] {
+                dirs.push(base.join(relative));
+            }
+            version_dirs(&mut dirs, &base.join("fnm/node-versions"));
+        }
+    }
+    for key in [
+        "NVM_HOME",
+        "NVM_SYMLINK",
+        "FNM_DIR",
+        "VOLTA_HOME",
+        "PNPM_HOME",
+    ] {
+        if let Some(base) = env(key) {
+            dirs.push(base.clone());
+            dirs.push(base.join("bin"));
+            version_dirs(&mut dirs, &base.join("node-versions"));
+            if key == "NVM_HOME" {
+                version_dirs(&mut dirs, &base);
             }
         }
     }
@@ -57,7 +104,7 @@ pub fn executable_path(name: &str, explicit: &str) -> AppResult<PathBuf> {
                 let names = vec![
                     dir.join(format!("{name}.exe")),
                     dir.join(format!("{name}.cmd")),
-                    dir.join(name),
+                    dir.join(format!("{name}.bat")),
                 ];
                 #[cfg(not(windows))]
                 let names = vec![dir.join(name)];
@@ -74,15 +121,30 @@ pub fn executable_path(name: &str, explicit: &str) -> AppResult<PathBuf> {
         }
         vec![path]
     };
-    candidates
-        .into_iter()
-        .find(|path| executable_file(path))
-        .ok_or_else(|| {
-            AppError::new(
-                "local_agent_missing",
-                format!("找不到 {name}，请安装或指定其路径。"),
-            )
-        })
+    let mut invalid = None;
+    for path in candidates {
+        if !executable_file(&path) {
+            continue;
+        }
+        #[cfg(windows)]
+        if entrypoint::is_batch(&path) && entrypoint::desktop_dsh(&path).is_none() {
+            match entrypoint::npm_entry(&path) {
+                Ok(entry) => return Ok(entry),
+                Err(error) => {
+                    invalid = Some(error);
+                    continue;
+                }
+            }
+        }
+        return Ok(path);
+    }
+    // Keep an actionable diagnosis when a stale shim shadows a missing package.
+    Err(invalid.take().unwrap_or_else(|| AppError::new(
+        "local_agent_missing",
+        if name == "dsh" {
+            "找不到 dsh 命令。桌面版请在 DeepSeek Harness 的 Application（应用）菜单中打开 Manage dsh Command（管理 dsh 命令）并安装，之后重启 Duo SSH；也可指定 dsh.cmd 路径。".into()
+        } else { format!("找不到 {name}，请安装或指定其路径。") },
+    )))
 }
 
 fn executable_file(path: &Path) -> bool {
@@ -101,39 +163,28 @@ fn executable_file(path: &Path) -> bool {
 
 /// Resolve npm entrypoints without letting cmd.exe interpret user arguments.
 pub fn command(path: &Path, node: Option<&Path>) -> AppResult<Command> {
-    if matches!(
-        path.extension().and_then(OsStr::to_str),
-        Some("cmd" | "bat")
-    ) {
-        let parent = path
-            .parent()
-            .ok_or_else(|| AppError::new("local_agent_path", "无效的安装路径。"))?;
-        let name = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
-        let script = match name {
-            "claude" => parent.join("node_modules/@anthropic-ai/claude-code/cli.js"),
-            "codex" => parent.join("node_modules/@openai/codex/bin/codex.js"),
-            "dsh" => parent.join("node_modules/@deepseek-ai/dsh/lib/bin.js"),
-            _ => {
-                return Err(AppError::new(
-                    "local_agent_path",
-                    "不支持此批处理启动器，请选择原生程序。",
-                ));
-            }
-        };
-        if !script.is_file() {
-            return Err(AppError::new(
-                "local_agent_path",
-                "无法定位 npm 安装入口，请选择实际程序路径。",
-            ));
-        }
+    if let Some((exe, script)) = entrypoint::desktop_dsh(path) {
+        let mut command = Command::new(exe);
+        command
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .arg("--expose-internals")
+            .arg(script);
+        return Ok(command);
+    }
+    let resolved = if entrypoint::is_batch(path) {
+        entrypoint::npm_entry(path)?
+    } else {
+        path.to_path_buf()
+    };
+    if entrypoint::is_script(&resolved) {
         let node = node.ok_or_else(|| {
             AppError::new("local_agent_node", "找不到 Node.js，请指定 Node.js 路径。")
         })?;
         let mut command = Command::new(node);
-        command.arg(script);
+        command.arg(resolved);
         return Ok(command);
     }
-    let mut command = Command::new(path);
+    let mut command = Command::new(resolved);
     if let Some(parent) = node.and_then(Path::parent) {
         let mut paths = vec![parent.to_path_buf()];
         paths.extend(
@@ -249,7 +300,9 @@ pub async fn validate_node(path: &Path) -> AppResult<()> {
 
 pub async fn inspect(config: AgentConfig) -> AgentInstallation {
     let node = executable_path("node", &config.node_executable).ok();
-    let executable = executable_path(config.engine.command(), &config.executable).ok();
+    let located = executable_path(config.engine.command(), &config.executable);
+    let discovery_error = located.as_ref().err().map(|error| error.message.clone());
+    let executable = located.ok();
     let version = match &executable {
         Some(path) => version(path, node.as_deref()).await.ok(),
         None => None,
@@ -261,16 +314,16 @@ pub async fn inspect(config: AgentConfig) -> AgentInstallation {
     let compatible = version
         .as_ref()
         .is_some_and(|v| validate_engine(config.engine, v).is_ok());
-    let (status, message) = if executable.is_none() {
-        ("missing", "未安装，或尚未找到程序路径")
+    let (status, message) = if let Some(message) = discovery_error {
+        ("missing", message)
     } else if version.is_none() {
-        ("incompatible", "无法验证版本，请检查程序路径")
+        ("incompatible", "无法验证版本，请检查程序路径".into())
     } else if !compatible {
-        ("incompatible", "版本不受支持，请升级本地 Agent")
+        ("incompatible", "版本不受支持，请升级本地 Agent".into())
     } else if !node_ready {
-        ("needsSetup", "需要 Node.js 18.14 或更新版本")
+        ("needsSetup", "需要 Node.js 18.14 或更新版本".into())
     } else {
-        ("detected", "已检测到，启动时检查认证与交互能力")
+        ("detected", "已检测到，启动时检查认证与交互能力".into())
     };
     AgentInstallation {
         engine: config.engine,
@@ -279,7 +332,7 @@ pub async fn inspect(config: AgentConfig) -> AgentInstallation {
         node_executable: node.map(|path| path.to_string_lossy().into_owned()),
         version,
         status: status.into(),
-        message: message.into(),
+        message,
         config,
     }
 }
@@ -287,6 +340,79 @@ pub async fn inspect(config: AgentConfig) -> AgentInstallation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_version_managers_and_desktop_dirs_do_not_need_terminal_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("Local AppData");
+        let fnm = local.join("fnm/node-versions/v24.18.0/installation");
+        let nvm = temp.path().join("nvm/v24.18.0");
+        std::fs::create_dir_all(&fnm).unwrap();
+        std::fs::create_dir_all(&nvm).unwrap();
+        let dirs = windows_dirs(|key| match key {
+            "LOCALAPPDATA" => Some(local.clone()),
+            "NVM_HOME" => Some(temp.path().join("nvm")),
+            _ => None,
+        });
+        assert!(dirs.contains(&fnm));
+        assert!(dirs.contains(&nvm));
+        assert!(dirs.contains(&local.join("Programs/DeepSeek Harness/resources/runtime/cli/bin")));
+    }
+
+    #[test]
+    fn batch_resolution_uses_native_binary_or_node_argv_and_never_cmd() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("node_modules/@anthropic-ai/claude-code");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let shim = temp.path().join("claude.cmd");
+        std::fs::write(&shim, "fixture").unwrap();
+        let exe = root.join("bin/claude.exe");
+        std::fs::write(&exe, "native fixture").unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"bin":{"claude":"bin/claude.exe"}}"#,
+        )
+        .unwrap();
+        let native = command(&shim, None).unwrap();
+        assert_eq!(native.as_std().get_program(), exe);
+        assert_eq!(native.as_std().get_args().count(), 0);
+        std::fs::remove_file(&exe).unwrap();
+        let script = root.join("cli.js");
+        std::fs::write(&script, "fixture").unwrap();
+        let node = temp.path().join("node.exe");
+        let js = command(&shim, Some(&node)).unwrap();
+        assert_eq!(js.as_std().get_program(), node);
+        assert_eq!(
+            js.as_std().get_args().collect::<Vec<_>>(),
+            vec![script.as_os_str()]
+        );
+        assert!(command(&shim, None).is_err());
+        assert!(command(&temp.path().join("unknown.cmd"), Some(&node)).is_err());
+    }
+
+    #[test]
+    fn desktop_dsh_command_sets_electron_node_mode_without_batch_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("resources/runtime/cli/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = bin.join("dsh.cmd");
+        std::fs::write(&path, "set \"ELECTRON_RUN_AS_NODE=1\"\n--expose-internals app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js").unwrap();
+        let exe = temp.path().join("DeepSeek Harness.exe");
+        std::fs::write(&exe, "fixture").unwrap();
+        std::fs::write(temp.path().join("resources/app.asar"), "fixture").unwrap();
+        let launch = command(&path, None).unwrap();
+        assert_eq!(launch.as_std().get_program(), exe);
+        assert_eq!(
+            launch.as_std().get_args().next().unwrap(),
+            "--expose-internals"
+        );
+        assert!(
+            launch
+                .as_std()
+                .get_envs()
+                .any(|(key, value)| key == "ELECTRON_RUN_AS_NODE" && value.unwrap() == "1")
+        );
+    }
+
     #[test]
     fn versions_reject_old_or_unrecognized_protocols() {
         assert!(validate_engine(Engine::Codex, "codex-cli 0.173.0").is_ok());

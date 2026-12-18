@@ -19,7 +19,7 @@ async function run(engine, scenario = "normal", cancel = false) {
     if (cancel) { write({ type: "cancel" }); return; }
     write({ type: "answer", id: event.id, result: event.kind === "nativeTool" ? { approved: scenario === "approve", callId: "owned-native-approval" } : event.kind === "question" ? { text: "custom answer" } : { result: "fixture servers", isError: false } });
   }, assert.fail);
-  write({ type: "start", engine, executable: process.execPath, cliPath: fixture, launchArgs: [fixture], cwd: process.cwd(), profile: "sdk", model: "", sessionId: engine === "codex" ? "native-thread-owned" : "native-session-owned", message: "fixture request", tools: [{ name: "list_servers", description: "fixture servers", inputSchema: { type: "object" } }, { name: "dssh_native_approval", inputSchema: { type: "object", additionalProperties: true } }] });
+  write({ type: "start", engine, executable: process.execPath, cliPath: fixture, launchArgs: [fixture], electronNode: scenario === "desktop", cwd: process.cwd(), profile: "sdk", model: "", sessionId: engine === "codex" ? "native-thread-owned" : "native-session-owned", message: "fixture request", tools: [{ name: "list_servers", description: "fixture servers", inputSchema: { type: "object" } }, { name: "dssh_native_approval", inputSchema: { type: "object", additionalProperties: true } }] });
   const [code] = await once(child, "exit");
   clearTimeout(timer);
   assert.equal(stderr, "");
@@ -75,4 +75,10 @@ test("a completed Codex turn with no reply cannot claim a successful answer", as
   assert.equal(code, 1);
   assert.match(events.at(-1).message, /未返回答复/);
   assert.ok(!events.some((e) => e.type === "done"));
+});
+
+test("DSH Desktop runtime receives Electron Node mode through the helper", async () => {
+  const { events, code } = await run("dsh", "desktop");
+  assert.equal(code, 0, JSON.stringify(events));
+  assert.equal(events.at(-1).type, "done");
 });
