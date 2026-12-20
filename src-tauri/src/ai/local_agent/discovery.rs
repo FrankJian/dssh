@@ -148,17 +148,17 @@ pub fn executable_path(name: &str, explicit: &str) -> AppResult<PathBuf> {
 }
 
 fn executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        if !path.is_file() {
+            return false;
+        }
         path.metadata()
             .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
-    true
+    path.is_file()
 }
 
 /// Resolve npm entrypoints without letting cmd.exe interpret user arguments.
@@ -340,6 +340,24 @@ pub async fn inspect(config: AgentConfig) -> AgentInstallation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_candidates_require_files_and_unix_execute_permissions() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent.exe");
+        assert!(!executable_file(&path));
+        assert!(!executable_file(temp.path()));
+        std::fs::write(&path, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!executable_file(&path));
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(executable_file(&path));
+    }
+
     #[test]
     fn windows_version_managers_and_desktop_dirs_do_not_need_terminal_path() {
         let temp = tempfile::tempdir().unwrap();
