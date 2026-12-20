@@ -399,9 +399,13 @@ mod tests {
         let node = temp.path().join("node.exe");
         let js = command(&shim, Some(&node)).unwrap();
         assert_eq!(js.as_std().get_program(), node);
+        // Windows accepts both separators; compare paths rather than raw argv bytes.
         assert_eq!(
-            js.as_std().get_args().collect::<Vec<_>>(),
-            vec![script.as_os_str()]
+            js.as_std()
+                .get_args()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>(),
+            vec![script]
         );
         assert!(command(&shim, None).is_err());
         assert!(command(&temp.path().join("unknown.cmd"), Some(&node)).is_err());

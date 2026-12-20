@@ -19,6 +19,8 @@
 - [ ] 2.5 接入专属工作目录和启动配置快照，用目录重建、权限拒绝、运行期间目录变化和无模型 API 配置的本地对话验证。
 - [x] 2.6 为早期本地会话表补充 initial_context 的编号迁移，验证旧配置、原生会话和聊天记录保留，以及重复启动幂等。
 - [x] 2.7 修复 Windows 新版 Claude npm 原生入口、版本管理器目录及 DSH 桌面命令解析，回归旧版 JS、原生入口、空格路径、缺失及拒绝批处理执行；真实 Windows 包另行验收。
+- [x] 2.8 修复 Windows 可执行文件检测的 `clippy::needless_bool` CI 错误，保留 Unix 执行权限检查并补充文件/目录/缺失路径回归；本机格式、严格 Clippy 和 Rust 测试通过（502 passed、28 ignored），Rust 1.100.1 Windows 目标的独立函数检查复现旧错误并验证修复通过；提交 `145e2f6` 的 main CI 已通过 Windows Clippy、macOS quality 和双平台打包，Windows Rust 测试的路径断言失败由 2.9 修复。
+- [x] 2.9 将 npm JS 入口 argv 测试从原始字符串比较改为路径比较，兼容 Windows 混合分隔符并保留单参数及禁止批处理执行断言；本机格式、严格 Clippy 和完整 Rust 测试通过（502 passed、28 ignored），Windows 完整 CI 待修复推送后复验。
 
 ## 3. 原生适配器与连续对话
 
