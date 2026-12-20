@@ -22,6 +22,8 @@
 
 ## 验收记录
 
+- [Windows 环境验证（2026-12-20）](windows-audit-2026-12-20.md)
+
 - [共享浮层与界面尺寸检查](ui-overlays.md)
 
 - [API 测试与 Bruno 功能对照](api-testing.md)

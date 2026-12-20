@@ -1758,9 +1758,11 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       if (sessionId) {
         panes.focusPane(sessionId);
         setActiveSessionId(sessionId);
+        if (tab.active) focusTerminalSession(sessionId);
       }
     } else {
       setActiveSessionId(tab.id);
+      if (tab.active) focusTerminalSession(tab.id);
     }
   }
 

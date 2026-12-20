@@ -32,6 +32,7 @@
     "test:tools": "node --experimental-strip-types --test src/tools/*.test.mjs src/app/navigationPreferences.test.mjs",
     "test:editor": "node --experimental-strip-types --test src/editor/*.test.mjs",
     "test:editor-browser": "playwright test --config playwright.editor.config.ts",
+    "test:tools-layout-browser": "playwright test --config playwright.tools-layout.config.ts",
     "test:database-runtime": "node scripts/test-database-runtime.mjs",
     "test:database-performance": "node --test scripts/database-performance.test.mjs",
     "database:fixture": "node scripts/database-performance.mjs fixture",

@@ -38,7 +38,7 @@ test("right click preserves multiselection and blank-space creation targets the 
   }
   await expect(menu(page).getByRole("menuitem", { name: "重命名", exact: true })).toBeHidden();
   await menu(page).getByRole("menuitem", { name: "复制相对路径", exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("a2.ts\na10.ts");
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n")).toBe("a2.ts\na10.ts");
   const tree = page.getByRole("tree", { name: "文件树", exact: true }); const bounds = await tree.boundingBox();
   await tree.click({ button: "right", position: { x: 20, y: bounds.height - 12 } });
   await expect(menu(page).getByRole("menuitem", { name: "删除…", exact: true })).toBeHidden();

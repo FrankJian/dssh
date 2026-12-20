@@ -275,9 +275,9 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
     catch(error){setError(error instanceof Error?error.message:"无法确定分析范围，请明确选择 SQL。");return;}
     const planned=planStatement(source,mode,profile?.config.engine??"");
     if(!planned.ok){setError(planned.message);return;}
-    submittingRef.current=true;setSubmitting(true);setError("");setPlanMode(mode);
+    submittingRef.current=true;setSubmitting(true);setError("");
     try{
-      await submit(planned.sql);
+      await submit(planned.sql,mode);
     }catch(error){if(mounted.current){setPlanMode(null);setError(error instanceof Error?error.message:"无法准备本次计划分析。");}}
     finally{submittingRef.current=false;if(mounted.current)setSubmitting(false);}
   }
@@ -356,10 +356,10 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
     setStructureTarget({schema:edge.to.schema,table:edge.to.table});
     setPaneView("structure");
   }
-  async function submit(sql:string) {
+  async function submit(sql:string,mode:"plan"|"analyze"|null=null) {
     const current = ++epoch.current;
     let identity: DatabaseQuerySubscription | null = null;
-    setRunning(true); setError("");
+    setRunning(true); setError(""); setPlanMode(mode);
     const begin=(query:DatabaseQuerySubscription)=>{identity=query;gridPending.current.clear();dirtyCallback.current(session.id,dirty.current);store.begin(query,sql);setSetId("");setResultView("results");};
     const onEvent = (event: DatabaseQueryEvent) => {
       if (!mounted.current || epoch.current !== current || event.query.sessionId !== session.id || event.query.sessionGeneration !== session.generation) return;
@@ -381,7 +381,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
           }
           namespaceChange.current=null;
         }
-        if (event.body.kind === "finished") { setRunning(false); setCancelling(false); setPlanMode(null); if (event.body.failure) setError(event.body.failure.message); }
+        if (event.body.kind === "finished") { setRunning(false); setCancelling(false); if (event.body.failure) setError(event.body.failure.message); }
       } catch (error) {
         setError(error instanceof Error ? error.message : "结果接收失败。");
         if (identity) void api.cancelDatabaseQuery(control(identity)).catch(() => {});

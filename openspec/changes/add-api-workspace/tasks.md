@@ -72,3 +72,8 @@
 - [x] 16.1 移除左侧底部打开/导入/更多集合操作区域及失去入口的处理代码和样式；验证集合树、总览入口及文件保存流程。
 
 - [x] 16.2 修正总览/环境标签栏加号的垂直居中与图标内边距，检查宽窄布局和新建交互。
+
+## 17. CI HTTP 测试服务器跨平台修复
+- [x] 17.1 排查 main CI #161 的 macOS 代理回归失败，显式将 accept 返回的连接设为阻塞模式，保留监听器非阻塞轮询及读取超时，并补充分段请求回归；不改变产品 HTTP 行为。
+- [x] 17.2 Windows 本地验证：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；HTTP transport 回归 6/6 通过；`cargo test` 为 487 passed / 21 ignored / 0 failed；`openspec validate add-api-workspace --type change --strict --no-interactive` 通过。
+- [ ] 17.3 推送修复后确认 macOS CI 的代理与分段请求回归通过；当前未推送，本机 Windows 结果不能代替 macOS 验证。原失败运行：https://github.com/FrankJian/dssh/actions/runs/50588642069 。

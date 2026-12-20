@@ -18,9 +18,9 @@ export default defineConfig(async ({ mode }) => ({
   // Dependencies reached from toolbox workers are discovered only on first run
   // unless they are pre-bundled. Avoid reloading the workbench mid-conversion.
   optimizeDeps: {
-    ...(mode === "editor-qa" ? { entries: ["tests/editor/*.html"] } : {}),
+    ...(["editor-qa", "database-qa"].includes(mode) ? { entries: ["tests/editor/*.html", "tests/database/*.html", "tests/sidebar/*.html"] } : {}),
     include: ["saxes", "smol-toml", "toml-eslint-parser", "sql-formatter", "bcryptjs", "node-forge", "zxcvbn",
-      ...(mode === "editor-qa" ? ["monaco-editor", "@monaco-editor/react",
+      ...(["editor-qa", "database-qa"].includes(mode) ? ["monaco-editor", "@monaco-editor/react",
         "monaco-editor/editor/standalone/browser/standaloneServices.js",
         "monaco-editor/platform/hover/browser/hover.js"] : [])],
   },
@@ -32,7 +32,7 @@ export default defineConfig(async ({ mode }) => ({
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     // Prepare the QA entry graphs before the first two browser workers race to load them.
-    ...(mode === "editor-qa" ? { warmup: { clientFiles: ["./tests/editor/fixture.tsx", "./tests/editor/workbench.tsx"] } } : {}),
+    ...(["editor-qa", "database-qa"].includes(mode) ? { warmup: { clientFiles: ["./tests/editor/fixture.tsx", "./tests/editor/workbench.tsx", "./tests/database/fixture.tsx"] } } : {}),
     port: 1420,
     strictPort: true,
     host: host || false,

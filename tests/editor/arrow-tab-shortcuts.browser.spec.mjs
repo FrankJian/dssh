@@ -10,6 +10,18 @@ async function ready(page) {
 
 for (const mac of [true, false]) test.describe(mac ? 'Mac Control tabs' : 'Windows Control tabs', () => {
   test.use({ userAgent: mac ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+  test('reselecting a mounted terminal restores input focus without recreating it', async ({ page }) => {
+    await ready(page);
+    const terminal = page.locator('.terminal-view textarea');
+    await expect(terminal).toBeAttached();
+    await terminal.evaluate(node => { window.retainedTerminalInput = node; });
+    await page.getByRole('button', { name:'设置', exact:true }).focus();
+    await tabs(page).first().click();
+    await expect(terminal).toBeFocused();
+    expect(await terminal.evaluate(node => node === window.retainedTerminalInput)).toBe(true);
+    expect(await activeId(page)).toBe('ssh-ready');
+    expect(await page.evaluate(() => window.shortcutFixture.writes)).toEqual([]);
+  });
   test('switches in the real workbench and focuses destination terminal', async ({ page }) => {
     await ready(page);
     const ids = await tabs(page).evaluateAll(items => items.map(item => item.dataset.tabId));

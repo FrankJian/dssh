@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {expectOpaqueGridSurfaces} from './gridAppearance.mjs';
 import {tmpdir} from 'node:os';import {join} from 'node:path';
 async function open(page,extra=''){
  await page.goto(`/tests/database/index.html?savedPassword=1&editableResult=1&${extra}`);
@@ -16,6 +17,7 @@ for(const theme of ['light','dark'])test(`${theme}: pending row, cell editor and
  await page.getByRole('button',{name:'添加行',exact:true}).click();
  const fresh=page.locator('.database-grid-pending-insert');await expect(fresh).toBeVisible();
  await expect(fresh).toContainText('<null>');
+ await expectOpaqueGridSurfaces(fresh.getByRole('gridcell'));
  await fresh.getByRole('gridcell').nth(1).dblclick();
  const input=page.getByRole('textbox',{name:'编辑 name',exact:true});await expect(input).toBeFocused();
  await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -29,6 +31,7 @@ for(const theme of ['light','dark'])test(`${theme}: pending row, cell editor and
  const menu=page.getByRole('menu',{name:'结果表格操作',exact:true});await expect(menu).toBeVisible();
  await expect(menu.getByRole('menuitem',{name:'编辑值',exact:true})).toBeVisible();await menu.getByRole('menuitem',{name:'删除行',exact:true}).click();
  await expect(page.locator('.database-grid-pending-delete')).toContainText('alice');
+ await expectOpaqueGridSurfaces(page.locator('.database-grid-pending-delete').getByRole('gridcell'));
  await page.screenshot({path:join(tmpdir(),`dssh-grid-edit-${theme}.png`),animations:'disabled'});
  await page.getByRole('button',{name:'还原所有更改',exact:true}).click();await expect(fresh).toHaveCount(0);await expect(page.locator('.database-grid-pending-delete')).toHaveCount(0);
  expect(await calls(page,'database_execute_grid_edit')).toHaveLength(0);
@@ -36,6 +39,7 @@ for(const theme of ['light','dark'])test(`${theme}: pending row, cell editor and
 test('submit keeps exact bound changes and refreshes only after success',async({page})=>{
  await open(page);await page.getByRole('gridcell',{name:'alice',exact:true}).dblclick();
  const editor=page.getByRole('textbox',{name:'编辑 name',exact:true});await editor.fill('changed');await editor.press('Enter');
+ await expectOpaqueGridSurfaces(page.locator('.database-grid-pending-update').getByRole('gridcell'));
  await page.getByRole('button',{name:'提交更改',exact:true}).click();const preview=page.getByRole('dialog',{name:'预览待提交更改'});
  await expect(preview.getByRole('textbox',{name:'待提交 SQL'})).toHaveValue(/UPDATE/);await preview.getByRole('button',{name:'提交 1 行更改',exact:true}).click();
  await expect.poll(async()=>await calls(page,'database_execute_grid_edit')).toHaveLength(1);
@@ -64,6 +68,8 @@ for(const theme of ['light','dark'])test(`${theme}: narrow custom palette preser
  const header=page.getByRole('columnheader').first();
  const style=await header.evaluate(el=>({background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderRightWidth}));expect(style.border).toBe('1px');expect(style.background).not.toBe('rgba(0, 0, 0, 0)');
  expect(await cell.evaluate(el=>getComputedStyle(el).borderBottomWidth)).toBe('1px');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await expectOpaqueGridSurfaces(header);
+ await expectOpaqueGridSurfaces(page.locator('.database-grid-pending-insert').getByRole('gridcell'));
  await page.screenshot({path:join(tmpdir(),`dssh-grid-narrow-custom-${theme}.png`),animations:'disabled'});
 });
 test('known committed edits cannot be replayed when the follow-up session status fails',async({page})=>{

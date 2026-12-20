@@ -321,7 +321,7 @@ test("native find/replace handles literal matches, invalid regex and undo withou
   await page.evaluate(async () => { await window.workbenchFixture.monaco.editor.getModels().find((m) => m.uri.scheme === "dssh-editor").undo(); });
   await find.focus();
   const primary = await page.evaluate(() => navigator.userAgent.includes("Mac") ? "Meta" : "Control");
-  await page.keyboard.press(`${primary}+Alt+r`);
+  await page.keyboard.press(primary === "Meta" ? "Meta+Alt+r" : "Alt+r");
   await expect(widget.getByRole("checkbox", { name: /Regular Expression/ })).toHaveAttribute("aria-checked", "true");
   await find.fill("[");
   const original = await page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().find((m) => m.uri.scheme === "dssh-editor").getValue());
@@ -541,7 +541,7 @@ test("native regex replacement stays inside the selected range and undo preserve
   await expect(scope).toHaveAttribute('aria-checked', 'true');
   const find = widget.locator('textarea').first(); await find.focus();
   const primary = await page.evaluate(() => navigator.userAgent.includes('Mac') ? 'Meta' : 'Control');
-  await page.keyboard.press(`${primary}+Alt+r`);
+  await page.keyboard.press(primary === "Meta" ? "Meta+Alt+r" : "Alt+r");
   await expect(widget.getByRole('checkbox', { name: /Regular Expression/ })).toHaveAttribute('aria-checked', 'true');
   await find.fill('value(\\d+)'); await widget.locator('textarea').nth(1).fill('item$1');
   await expect(widget.locator('.matchesCount')).toContainText('of 2');

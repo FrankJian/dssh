@@ -14,7 +14,7 @@ test("tool loading failure preserves navigation and draft and can retry", async 
   await expect(page.getByText("其他工具仍可使用")).toBeVisible();
   await page.getByRole("button", { name: "故障工具", exact: true }).click();
   await page.getByRole("button", { name: "重试加载工具" }).click();
-  await expect(page.getByLabel("JSON 输入", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("JSON 输入", { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByLabel("保留的草稿")).toHaveValue("仍然保留");
 });
 

@@ -1,9 +1,10 @@
 import {test,expect} from '@playwright/test';
+import {expectEditorHost} from './readiness.mjs';
 import {join} from 'node:path';import {tmpdir} from 'node:os';
 const url='/tests/database/index.html?paletteControls=1&savedPassword=1&editableResult=1';
 const token=(page,name)=>page.evaluate(name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim(),name);
 async function choose(page,label){await page.getByRole('button',{name:'应用配色方案',exact:true}).click();await page.getByRole('option',{name:label,exact:true}).click();}
-async function connect(page){await page.getByRole('button',{name:'连接',exact:true}).first().click();await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();await page.evaluate(()=>window.databaseFixture.setSql('SELECT * FROM public.orders;'));await page.getByRole('button',{name:'运行选区 / 脚本',exact:true}).click();await expect(page.getByRole('gridcell',{name:'alice',exact:true})).toBeVisible();}
+async function connect(page){await page.getByRole('button',{name:'连接',exact:true}).first().click();await expectEditorHost(page.locator('.database-sql-editor .monaco-editor'));await page.evaluate(()=>window.databaseFixture.setSql('SELECT * FROM public.orders;'));await page.getByRole('button',{name:'运行选区 / 脚本',exact:true}).click();await expect(page.getByRole('gridcell',{name:'alice',exact:true})).toBeVisible();}
 
 test('named presets persist, preserve custom colors and do not rebuild or run the Console',async({page})=>{
  await page.goto(url);await page.getByRole('radio',{name:'浅色',exact:true}).click();

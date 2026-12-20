@@ -498,6 +498,9 @@ mod transport_tests {
                         Err(error) => panic!("{error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode on
+                // macOS. Only accept is polled; request/response I/O is blocking.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
@@ -529,6 +532,30 @@ mod transport_tests {
             }
         });
         (url, captured, worker)
+    }
+    #[test]
+    fn mock_server_waits_for_fragmented_request() {
+        let (url, captured, worker) = server(1, |_| {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+        });
+        let mut socket =
+            std::net::TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let headers = b"POST /fragmented HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n";
+        // Leave accept and both reads waiting for bytes, as a real client may do.
+        std::thread::sleep(Duration::from_millis(50));
+        socket.write_all(headers).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        socket.write_all(b"body").unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        worker.join().unwrap();
+        assert!(response.ends_with("\r\n\r\nok"));
+        let mut expected = headers.to_vec();
+        expected.extend_from_slice(b"body");
+        assert_eq!(*captured.lock().unwrap(), vec![expected]);
     }
     fn request(url: String, options: TransportOptions) -> ApiRequest {
         ApiRequest {

@@ -73,7 +73,7 @@ export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKe
   const [menu,setMenu]=useState<EditorMenuAnchor|null>(null);
   const [searchOpen,setSearchOpen]=useState(false);
   const [search,setSearch]=useState('');
-  const gutter=36;
+  const gutter=Math.max(36,String(Math.max(1,totalRows)).length*7+16);
   const gridId=useId();
   const scroller = useRef<HTMLDivElement>(null);
   const position=useRef({top:0,left:0,base:rowBase});const visible=useRef(active);const restoring=useRef(false);const restoreFrame=useRef<number|null>(null);
@@ -111,7 +111,7 @@ export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKe
   const editingRow=edits.editor?rowIndex(edits.editor.row):-1;
   const rows = useVirtualizer({ enabled:active, initialOffset:()=>Math.max(0,position.current.top+(position.current.base-rowBase)*30), count: totalRows - rowBase, getScrollElement: () => scroller.current, estimateSize: () => 30, overscan: 6,rangeExtractor:range=>[...new Set([...defaultRangeExtractor(range),...(editingRow>=0&&editingRow<totalRows-rowBase?[editingRow]:[])])].sort((a,b)=>a-b) });
   const columns = useVirtualizer({ enabled:active, initialOffset:()=>position.current.left, horizontal: true, count: widths.length, getScrollElement: () => scroller.current, estimateSize: index => widths[index], overscan: 2, paddingStart:gutter, scrollPaddingStart:gutter+widths.slice(0,pinned).reduce((sum,width)=>sum+width,0), rangeExtractor: range=>[...new Set([...Array.from({length:pinned},(_,i)=>i),...(edits.editor?[edits.editor.column]:[]),...defaultRangeExtractor(range)])].sort((a,b)=>a-b) });
-  useEffect(()=>columns.measure(),[widths,columns]);
+  useEffect(()=>columns.measure(),[widths,columns,gutter]);
   const priorInserted=useRef(0);
   useEffect(()=>{
     if(active&&edits.inserted.length>priorInserted.current){const id=edits.inserted[edits.inserted.length-1];setSelection({anchor:[id,0],focus:[id,0]});rows.scrollToIndex(totalRows-rowBase-1,{align:'auto'});scroller.current?.focus({preventScroll:true});}
@@ -139,7 +139,7 @@ export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKe
     return stopRestore;
   },[active,setId]);
   useEffect(()=>stopRestore,[]);
-  const offsets=useMemo(()=>{let total=0;return widths.map(width=>{const start=total+gutter;total+=width;return start;});},[widths]);
+  const offsets=useMemo(()=>{let total=0;return widths.map(width=>{const start=total+gutter;total+=width;return start;});},[widths,gutter]);
   const visualSelection:GridSelection|null=selection?{anchor:[rowIndex(selection.anchor[0])+rowBase,selection.anchor[1]],focus:[rowIndex(selection.focus[0])+rowBase,selection.focus[1]]}:null;
   const bounds=visualSelection?selectionBounds(visualSelection):null;
   function selectionValues(){

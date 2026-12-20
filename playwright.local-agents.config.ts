@@ -12,5 +12,5 @@ export default defineConfig({
     launchOptions: existsSync(chrome) ? { executablePath: chrome } : {},
     screenshot: "only-on-failure",
   },
-  webServer: { command: "pnpm exec vite --host 127.0.0.1 --port 1541 --strictPort --bypass-lock", url: "http://127.0.0.1:1541/tests/local-agents/index.html", reuseExistingServer: !process.env.CI },
+  webServer: { command: "pnpm exec vite --mode local-agents-qa --host 127.0.0.1 --port 1541 --strictPort", url: "http://127.0.0.1:1541/tests/local-agents/index.html", reuseExistingServer: false },
 });
