@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { Icon } from "./Icon";
+import {useAnchoredLayer} from "./useAnchoredLayer";
 
 export interface SelectMenuOption {
   value: string;
@@ -81,6 +82,9 @@ export function SelectMenu({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const popupRef=useRef<HTMLDivElement|null>(null);
+  const layer=useAnchoredLayer({open:open&&canOpen,anchor:triggerRef,popup:popupRef,onClose:()=>setOpen(false)});
+  const contains=(target:Node|null)=>!!target&&(!!rootRef.current?.contains(target)||!!popupRef.current?.contains(target));
   const previousValueRef = useRef(value);
   const listId = useId();
   const selected = options.find((option) => option.value === value) ?? options[0];
@@ -128,24 +132,27 @@ export function SelectMenu({
     }
 
     const closeOnOutsidePointer = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
+      if (!contains(event.target as Node)) {
         setOpen(false);
       }
     };
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (rootRef.current?.contains(document.activeElement)) {
-          triggerRef.current?.focus({ preventScroll: true });
-        }
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+        // macOS WebKit can leave focus on the dialog when a button is clicked.
+        // Claim Escape before the dialog's native cancel action closes its owner.
+        event.preventDefault();
+        event.stopPropagation();
+        triggerRef.current?.focus({ preventScroll: true });
         setOpen(false);
+        setSearchQuery("");
       }
     };
 
     document.addEventListener("mousedown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("keydown", closeOnEscape, true);
     return () => {
       document.removeEventListener("mousedown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("keydown", closeOnEscape, true);
     };
   }, [open]);
 
@@ -201,7 +208,7 @@ export function SelectMenu({
         selectOption(option);
       }
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>(".select-menu__option:enabled") ?? []);
+      const buttons = Array.from(popupRef.current?.querySelectorAll<HTMLButtonElement>(".select-menu__option:enabled") ?? []);
       if (!buttons.length) return;
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
@@ -209,7 +216,8 @@ export function SelectMenu({
       const index = current < 0
         ? (direction === 1 ? 0 : buttons.length - 1)
         : (current + direction + buttons.length) % buttons.length;
-      buttons[index].focus();
+      buttons[index].focus({preventScroll:true});
+      buttons[index].scrollIntoView({block:"nearest"});
     }
   }
 
@@ -219,7 +227,7 @@ export function SelectMenu({
       ref={rootRef}
       onKeyDown={handleMenuKeyDown}
       onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        if (event.relatedTarget && !contains(event.relatedTarget as Node)) setOpen(false);
       }}
     >
       <button
@@ -238,8 +246,8 @@ export function SelectMenu({
         <span>{selected?.label ?? "暂无选项"}</span>
         <Icon name="chevron-down" height="14" width="14" />
       </button>
-      {open && canOpen ? (
-        <div className="select-menu__popover is-glass-overlay">
+      {open && canOpen ? layer.render(
+        <div className="select-menu__popover is-glass-overlay" ref={popupRef} popover={layer.popover} data-anchored-layer="true">
           {searchable ? (
             <input
               aria-label={`${ariaLabel}搜索`}

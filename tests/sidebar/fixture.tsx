@@ -40,6 +40,7 @@ mockWindows("main");
 const materialFixture = { reduced: false, unsupported: false, fail: false, expanded: false, calls: [] as unknown[] };
 Object.assign(window, { materialFixture });
 mockIPC((command, args) => {
+  if (command === "ai_local_agents") return [];
   if (query.has("shortcutQA")) {
     if (command === "write_ssh_session") { shortcutFixture.writes.push(args?.request); return; }
     if (command === "sftp_home" || command === "sftp_local_home") return "/fixture";

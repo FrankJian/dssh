@@ -1,0 +1,12 @@
+import {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {SelectMenu} from '../../src/ui/SelectMenu';
+import {ComboBox} from '../../src/ui/ComboBox';
+import {Dialog} from '../../src/ui/Dialog';
+import {Button} from '../../src/ui/Button';
+import {useAppPalette} from '../../src/theme/useAppPalette';
+import '../../src/theme/global.css';
+const options=Array.from({length:30},(_,i)=>({value:String(i),label:i===28?'很长的选项名称 / long option label '.repeat(6):`选项 ${i}`,disabled:i===1}));
+function Controls({suffix}:{suffix:string}){const [value,setValue]=useState('0');const [model,setModel]=useState('');return <div style={{display:'grid',gap:12,minWidth:0}}><div style={{height:42,overflow:'hidden',border:'1px solid var(--border-subtle)',borderRadius:8}}><SelectMenu ariaLabel={`裁切选择${suffix}`} value={value} options={options} onChange={setValue}/></div><SelectMenu ariaLabel={`搜索选择${suffix}`} searchable value={value} options={options} onChange={setValue}/><ComboBox ariaLabel={`模型选择${suffix}`} value={model} onChange={setModel} options={options.map(o=>({value:o.value,label:o.label}))}/></div>;}
+function App(){const [modal,setModal]=useState(false);const [nested,setNested]=useState(false);const [edge,setEdge]=useState(false);const {setPaletteColor}=useAppPalette();return <div style={{padding:20,color:'var(--text-base)',background:'var(--bg-app)',minHeight:'100vh'}}><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><Button onClick={()=>setModal(true)}>打开测试弹窗</Button><Button onClick={()=>setEdge(!edge)}>切换底部位置</Button><Button onClick={()=>document.documentElement.dataset.theme='light'}>浅色</Button><Button onClick={()=>document.documentElement.dataset.theme='dark'}>深色</Button><Button onClick={()=>setPaletteColor('#536eb5')}>自定义配色</Button></div><div style={edge?{position:'fixed',right:8,bottom:8,width:220}:{width:220,marginTop:24}}><Controls suffix="外部"/></div>{modal&&<Dialog title="全局浮层检查" className="ui-audit-dialog" onClose={()=>setModal(false)} footer={<><Button onClick={()=>setNested(true)}>打开嵌套确认</Button><Button onClick={()=>setModal(false)}>完成</Button></>}><Controls suffix="弹窗"/>{nested&&<Dialog title="嵌套确认" onClose={()=>setNested(false)} footer={<Button onClick={()=>setNested(false)}>取消确认</Button>}><Controls suffix="嵌套"/></Dialog>}</Dialog>}<style>{'.ui-audit-dialog {--dialog-width:560px;height:min(500px,calc(100dvh - 24px));}.ui-audit-dialog .app-dialog__body{flex:1;}'}</style></div>;}
+createRoot(document.getElementById('root')!).render(<App/>);

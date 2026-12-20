@@ -163,6 +163,7 @@ const AiConfigModal = lazyFeature("AI 配置", async () => ({ default: (await im
 const HostToolsPanel = lazyFeature("主机工具", async () => ({ default: (await import("../hosttools/HostToolsPanel")).HostToolsPanel }));
 const S3Workspace = lazyFeature("对象存储", async () => ({ default: (await import("../s3/S3Workspace")).S3Workspace }));
 const ArtifactoryWorkspace = lazyFeature("Artifactory", async () => ({ default: (await import("../artifactory/ArtifactoryWorkspace")).ArtifactoryWorkspace }));
+const ApiWorkspace = lazyFeature("API 测试", () => import("../api/ApiWorkspace"));
 const DatabaseWorkspace = lazyFeature("数据库", async () => ({ default: (await import("../database/DatabaseWorkspace")).DatabaseWorkspace }));
 const JumpServerWorkspace = lazyFeature("JumpServer", async () => ({ default: (await import("../jumpserver/JumpServerWorkspace")).JumpServerWorkspace }));
 const ProfileEditor = lazyFeature("连接配置", async () => ({ default: (await import("../ssh/ProfileEditor")).ProfileEditor }));
@@ -253,6 +254,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 
   const [activeActivity, setActiveActivity] = useState<ActivityId>("sessions");
   const [toolId, setToolId] = useState<ToolId>("json-format");
+  const [apiVisited, setApiVisited] = useState(false);
   const [toolsVisited, setToolsVisited] = useState(false);
   const [databaseVisited, setDatabaseVisited] = useState(false);
   const [databaseHandoffId,setDatabaseHandoffId]=useState<string|null>(()=>initialWorkspace?.workbench?.databaseHandoffId??null);
@@ -868,6 +870,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const isArtifactory = activeActivity === "artifactory";
   const isDatabase = activeActivity === "database";
   const isConnections = activeActivity === "connections";
+  const isApi = activeActivity === "api";
   const isTools = activeActivity === "tools";
   const isSftpActive = activeSftpId != null && sftpTabs.some((tab) => tab.id === activeSftpId);
   const activeSftpTab = sftpTabs.find((tab) => tab.id === activeSftpId) ?? null;
@@ -877,7 +880,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   // alive while the user temporarily switches to a terminal or another tab.
   const sftpTabSurfaces = sftpTabs
     .map((tab) => {
-      const isActive = isSftpActive && tab.id === activeSftpId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
+      const isActive = isSftpActive && tab.id === activeSftpId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isApi && !appLock.status?.locked;
       const terminal = tab.asset ? undefined : findSftpTerminal(sessions, tab.profileId, activeSessionId);
       const profile = profiles.find((item) => item.id === tab.profileId);
       const directAsset = profile && jumpServerSftpTarget(profile.username);
@@ -1540,6 +1543,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   }
 
   function handleSelectActivity(next: ActivityId) {
+    if(next === "api") { setApiVisited(true); setSidebarCollapsed(false); }
     if (next === "database") {setDatabaseVisited(true);setSidebarCollapsed(false);}
     if (next === "sessions" || next === "sftp") focusTerminal();
     if (next === "tools") {
@@ -1633,7 +1637,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       } else if (isCommandPaletteShortcut(event)) {
         event.preventDefault();
         setIsPaletteOpen((open) => !open);
-      } else if (!isTools && isTerminalFullscreenShortcut(event)) {
+      } else if (!isTools && !isApi && isTerminalFullscreenShortcut(event)) {
         event.preventDefault();
         toggleTerminalFullscreen();
       } else if (isFocusModeExitShortcut(event) && terminalFullscreenPaneId) {
@@ -1689,7 +1693,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     ...databaseTabs.map(tab=>({...tab,active:isDatabase&&tab.active})),
   ];
 
-  const attentionTerminalVisible = !isConnections && !isS3 && !isTools && !isArtifactory && !isDatabase && !isEditorActive && !isBrowserActive && !isSftpActive && !activeRemoteFilePath;
+  const attentionTerminalVisible = !isConnections && !isS3 && !isTools && !isApi && !isArtifactory && !isDatabase && !isEditorActive && !isBrowserActive && !isSftpActive && !activeRemoteFilePath;
   const attentionVisibleIds = attentionTerminalVisible
     ? terminalFullscreenPaneId ? [terminalFullscreenPaneId]
       : activePaneLayout ? paneSessionIds(activePaneLayout) : activeSessionId ? [activeSessionId] : []
@@ -1734,6 +1738,14 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 
   function handleSelectTab(tab: WorkspaceTabItem) {
     if(tab.kind==="database"){setFileTreeSessionId(null);setActiveActivity("database");databaseWorkspace.current?.select(tab.id);return;}
+    setActiveActivity("sessions");
+    if (tab.kind === "editor" || tab.kind === "browser" || tab.kind === "sftp") {
+      setFileTreeSessionId(null);
+      if (tab.kind === "editor") focusEditorTab(tab.id);
+      else if (tab.kind === "browser") focusBrowserTab(tab.id);
+      else handleFocusSftpTab(tab.id);
+      return;
+    }
     if (tab.id !== fileTreeSessionId) {
       setFileTreeSessionId(null);
     }
@@ -1758,7 +1770,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     if (!sessions.some((session) => session.id === sessionId)) return;
     const tab = workspaceTabs.find((item) => item.id === tabId);
     if (!tab) return;
-    const terminalVisible = !isConnections && !isS3 && !isTools && !isArtifactory && !isDatabase && !activeRemoteFilePath;
+    const terminalVisible = !isConnections && !isS3 && !isTools && !isApi && !isArtifactory && !isDatabase && !activeRemoteFilePath;
     if (terminalVisible && tab.active) return;
     commandCompletionNoticesRef.current?.show({ tabId, sessionId, title: tab.title });
   }
@@ -1856,7 +1868,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     }
   }
 
-  const terminalShortcutsAvailable = Boolean(!isEditorActive && activeSession && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isSftpActive && !isBrowserActive && !activeRemoteFilePath);
+  const terminalShortcutsAvailable = Boolean(!isEditorActive && activeSession && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isApi && !isSftpActive && !isBrowserActive && !activeRemoteFilePath);
   const currentWorkspaceTab = workspaceTabs.find((tab) => tab.active);
   function switchWorkspaceTab(step: number) {
     const id = cycleItem(workspaceTabs.map((tab) => tab.id), currentWorkspaceTab?.id ?? null, step);
@@ -1895,9 +1907,9 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     nextPane: terminalShortcutsAvailable && activePaneLayout ? () => switchPane(1) : undefined,
     previousPane: terminalShortcutsAvailable && activePaneLayout ? () => switchPane(-1) : undefined,
     closePane: terminalShortcutsAvailable && activeSession ? () => handleClosePane(activeSession.id) : undefined,
-    nextTab: !isTools && workspaceTabs.length > 1 ? () => switchWorkspaceTab(1) : undefined,
-    previousTab: !isTools && workspaceTabs.length > 1 ? () => switchWorkspaceTab(-1) : undefined,
-    closeTab: currentWorkspaceTab && (isDatabase ? currentWorkspaceTab.kind==="database" : !isEditorActive && !isConnections && !isS3 && !isArtifactory && !isTools && !activeRemoteFilePath) ? () => handleCloseTab(currentWorkspaceTab) : undefined,
+    nextTab: !isTools && !isApi && workspaceTabs.length > 1 ? () => switchWorkspaceTab(1) : undefined,
+    previousTab: !isTools && !isApi && workspaceTabs.length > 1 ? () => switchWorkspaceTab(-1) : undefined,
+    closeTab: currentWorkspaceTab && (isDatabase ? currentWorkspaceTab.kind==="database" : !isEditorActive && !isConnections && !isS3 && !isArtifactory && !isTools && !isApi && !activeRemoteFilePath) ? () => handleCloseTab(currentWorkspaceTab) : undefined,
   }, appLock.status?.locked);
 
   function closeHandles() {
@@ -2187,7 +2199,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   );
 
   let mainSurface: ReactNode;
-  if (isTools) {
+  if (isTools || isApi) {
     mainSurface = null;
   } else if (isConnections) {
     mainSurface = jumpServerOpen ? (
@@ -2412,6 +2424,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       { id: "act:new-ssh", label: "新建 SSH 连接", hint: "连接", icon: "ssh", keywords: "profile server", run: openCreateProfile },
       { id: "act:jumpserver", label: "新建 JumpServer 连接", hint: "连接", icon: "stackedHexagon", keywords: "jumpserver 堡垒机 资产", run: () => setJumpServerEditor({ profile: null }) },
       { id: "act:connections", label: "打开连接管理", hint: "导航", icon: "connections", keywords: "connections profiles", run: () => setActiveActivity("connections") },
+      { id: "act:api", label: "打开 API 测试", hint: "导航", icon: "code", keywords: "api http 接口 请求 测试", run: () => handleSelectActivity("api") },
       { id: "act:database", label: "打开数据库", hint: "导航", icon: "database", keywords: "database sql postgres mysql sqlite 数据库", run: () => handleSelectActivity("database") },
       { id: "act:sessions", label: "打开活动会话", hint: "导航", icon: "sessions", keywords: "sessions terminal", run: () => handleSelectActivity("sessions") },
       { id: "act:s3", label: "打开 S3 对象浏览器", hint: "导航", icon: "bucket", keywords: "object storage", run: () => { setActiveActivity("s3"); } },
@@ -2483,7 +2496,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         run: () => void appLock.lock(),
       });
     }
-    if (activeSession && !isTools) {
+    if (activeSession && !isTools && !isApi) {
       items.push({
         id: "act:focus-active-terminal",
         label: "聚焦当前终端",
@@ -2736,7 +2749,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
                 <img alt="" className="titlebar__app-icon" data-tauri-drag-region src="/icon.png" />
               </div>
             )}
-            {isS3 || isConnections || isArtifactory || isTools ? null : (
+            {isS3 || isConnections || isArtifactory || isTools || isApi ? null : (
               <div className="titlebar__workspace">
                 <WorkspaceTabStrip
                   tabs={workspaceTabs}
@@ -2760,7 +2773,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             )}
             <div className="titlebar__drag" data-tauri-drag-region />
             {isTauri() && isEditorActive && activeActivity === "sessions" ? <div className="titlebar__editor-center" ref={setEditorTitlebarHost} /> : null}
-            {!isS3 && !isConnections && !isArtifactory && !isDatabase && !isTools ? (
+            {!isS3 && !isConnections && !isArtifactory && !isDatabase && !isTools && !isApi ? (
               <>
                 <button
                   className="tab-action titlebar__new-terminal"
@@ -2849,10 +2862,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             />
           )
         }
-        main={<>{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace sidebarVisible={!sidebarCollapsed} ref={captureDatabaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} layoutScope={windowLabel} /> : null}{toolsVisited ? (
+        main={<>{apiVisited ? <div hidden={!isApi || !!appLock.status?.locked} style={{height:"100%",width:"100%",minWidth:0,overflow:"auto"}}><ApiWorkspace sidebarVisible={!sidebarCollapsed} active={isApi && !appLock.status?.locked} /></div> : null}{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace sidebarVisible={!sidebarCollapsed} ref={captureDatabaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} layoutScope={windowLabel} /> : null}{toolsVisited ? (
           <ToolsWorkspace sidebarVisible={!sidebarCollapsed} active={isTools && !appLock.status?.locked} selected={toolId} onSelect={setToolId} />
         ) : null}{editorTabs.map((tab) => {
-          const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
+          const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isApi && !appLock.status?.locked;
           return <div className="editor-workspace-tab" key={tab.id} hidden={!visible}>
             <EditorWorkbench nativeChrome={isTauri()} titlebarContainer={editorTitlebarHost} sidebarVisible={!sidebarCollapsed} onSidebarVisibleChange={(shown) => setSidebarCollapsed(!shown)} key={tab.workspace.id} onDetach={() => { const item = workspaceTabs.find((item) => item.id === tab.id); if (item) void handleDetachTab(item); }} handoffPending={editorHandoffPending && !!tab.restore} onReady={(ready) => { if (initialState.editorHandoffId) void acknowledgeEditorHandoff(tab.id, ready); }} restore={tab.restore} onStateChange={(state) => rememberEditorState(tab.id, tab.workspace.id, state)} onPreferencesChange={(patch) => { if (patch.tabSize !== undefined) editorSettings.setTabSize(patch.tabSize); if (patch.wordWrap !== undefined) editorSettings.setWordWrap(patch.wordWrap === "on"); if (patch.renderWhitespace !== undefined) editorSettings.setRenderWhitespace(patch.renderWhitespace); }} onCommandPalette={() => setIsPaletteOpen(true)} workspace={tab.workspace} title={tab.title} options={editorSettings.options} locked={appLock.status?.locked ?? true} active={visible}
               ref={(handle) => { if (handle) editorHandles.current.set(tab.id, handle); else editorHandles.current.delete(tab.id); }}
@@ -2860,7 +2873,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
               onOpenFolder={(path) => { if (path) void openTextEditor(tab.workspace.source, path, true, undefined, false, undefined, tab.id); else if (tab.workspace.source.kind === "local") void chooseTextEditor(true, tab.id); }} />
           </div>;
         })}{sftpTabSurfaces}{browserTabs.map((tab) => {
-          const visible = isBrowserActive && tab.id === activeBrowserId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !appLock.status?.locked;
+          const visible = isBrowserActive && tab.id === activeBrowserId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isApi && !appLock.status?.locked;
           return <div className="browser-tab" hidden={!visible} key={tab.id}><BrowserWorkspace tab={tab} visible={visible} /></div>;
         })}</>}
       />

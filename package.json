@@ -39,7 +39,9 @@
     "test:agent-attention": "node --experimental-strip-types --test src/terminal/agentAttention.test.mjs src/settings/agentAttentionStore.test.mjs",
     "build:local-agent": "vite build --config scripts/local-agent/vite.config.mjs",
     "test:local-agents": "node --test scripts/local-agent/*.test.mjs",
-    "test:local-agents-browser": "playwright test --config playwright.local-agents.config.ts"
+    "test:local-agents-browser": "playwright test --config playwright.local-agents.config.ts",
+    "test:api": "node --experimental-strip-types --test src/api/*.test.mjs",
+    "test:api-browser": "playwright test --config playwright.api.config.ts"
   },
   "dependencies": {
     "@monaco-editor/react": "4.7.0",
@@ -60,6 +62,7 @@
     "@tiptap/markdown": "^3.35.0",
     "@tiptap/pm": "^3.35.0",
     "@tiptap/starter-kit": "^3.35.0",
+    "@usebruno/lang": "^0.42.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/addon-web-links": "^0.12.0",
@@ -82,6 +85,7 @@
     "monaco-editor": "^0.58.0",
     "node-forge": "^1.4.4",
     "qrcode": "^1.5.4",
+    "quickjs-emscripten": "^0.32.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

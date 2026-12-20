@@ -11,6 +11,7 @@
 - [在助手中使用本地 Agent](assistant-local-agents.md)
 - [内置 WebView 浏览器](browser.md)
 - [数据库连接与 SQL](database.md)
+- [API 测试与 Collection](api-testing.md)
 - [文本编辑器](editor.md)
 - [应用快捷键](keyboard-shortcuts.md)
 - [RDP 双向剪贴板调研与实施方案](rdp-clipboard.md)

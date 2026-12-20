@@ -12776,3 +12776,19 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .ai-chat__engine-select .select-menu__options { max-height: min(192px, 40vh); }
 .workspace-dock .ai-chat__engine-select .select-menu__popover { max-width: min(320px, calc(100cqw - 32px)); }
 .workspace-dock .ai-chat__engine-select .select-menu__options { max-height: max(56px, min(192px, calc(100cqh - 88px))); }
+
+/* Top-layer popups retain component palettes while escaping clipped toolbars and modal bodies. */
+.select-menu__popover[data-anchored-layer] { padding:0; }
+.select-menu__popover[data-anchored-layer] .select-menu__options { max-height:none; overflow:visible; }
+.select-menu__popover[data-anchored-layer] .select-menu__search { position:sticky; top:4px; z-index:1; background:var(--bg-elevated); }
+
+/* Modal content may scroll, but cannot expand the dialog's inline size. */
+.profile-editor.app-dialog { box-sizing:border-box; max-width:calc(100vw - 24px); }
+.app-dialog__body { min-width:0; }
+.app-dialog__body > * { min-width:0; max-width:100%; }
+.profile-editor__topbar { flex-shrink:0; min-width:0; }
+.profile-editor__topbar > h2 { min-width:0; overflow-wrap:anywhere; }
+.profile-editor__topbar > .icon-button { flex-shrink:0; }
+[data-anchored-layer] { animation:anchored-layer-appear var(--motion-fast) ease; }
+@keyframes anchored-layer-appear { from { opacity:0; } to { opacity:1; } }
+@media(prefers-reduced-motion:reduce) { [data-anchored-layer] { animation:none; } }

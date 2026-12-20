@@ -2,13 +2,15 @@ import { useEffect, useState } from "react";
 import type { NavigationIconId } from "./ActivityBar";
 import { DEFAULT_NAVIGATION_ICONS, parseNavigationIcons } from "./navigationPreferences";
 
-export const NAVIGATION_ICONS_KEY = "dssh.navigation.icons.v3";
+export const NAVIGATION_ICONS_KEY = "dssh.navigation.icons.v4";
 
 function loadNavigationIcons(): NavigationIconId[] {
   try {
     const saved = localStorage.getItem(NAVIGATION_ICONS_KEY);
     if (saved !== null) return parseNavigationIcons(saved);
-    return parseNavigationIcons(localStorage.getItem("dssh.navigation.icons.v2") ?? localStorage.getItem("dssh.navigation.icons"), true);
+    const previous = localStorage.getItem("dssh.navigation.icons.v3");
+    if(previous !== null) return [...new Set([...parseNavigationIcons(previous), "api" as const])];
+    return [...new Set([...parseNavigationIcons(localStorage.getItem("dssh.navigation.icons.v2") ?? localStorage.getItem("dssh.navigation.icons"), true), "api" as const])];
   } catch { return [...DEFAULT_NAVIGATION_ICONS]; }
 }
 

@@ -4,7 +4,7 @@ import { IconButton } from "../ui/IconButton";
 import { SIDEBAR_LABELS, type SidebarContext } from "./sidebarDetails";
 
 /** Left-sidebar selectors. */
-export type ActivityId = "sessions" | "connections" | "tools" | "sftp" | "s3" | "artifactory" | "database";
+export type ActivityId = "sessions" | "connections" | "tools" | "sftp" | "s3" | "artifactory" | "database" | "api";
 /** Right-panel selectors. */
 export type RightPanelId = "assistant" | "hosttools";
 /** Configurable icons shown in the left activity rail. */
@@ -30,6 +30,7 @@ const ACTIVITIES: { id: ActivityId; label: string; icon: IconName }[] = [
   { id: "sessions", label: "会话", icon: "sessions" },
   { id: "connections", label: "连接管理", icon: "connections" },
   { id: "database", label: "数据库", icon: "database" },
+  { id: "api", label: "API 测试", icon: "api" },
   { id: "tools", label: "工具箱", icon: "toolbox" },
   { id: "sftp", label: "SFTP", icon: "folder" },
   { id: "s3", label: "S3 对象浏览器", icon: "bucket" },

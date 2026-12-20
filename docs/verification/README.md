@@ -22,6 +22,10 @@
 
 ## 验收记录
 
+- [共享浮层与界面尺寸检查](ui-overlays.md)
+
+- [API 测试与 Bruno 功能对照](api-testing.md)
+
 - [数据库工作区验证记录](database-workspace.md)
 
 - [液态玻璃与原生窗口材质](window-material.md)

@@ -555,9 +555,16 @@ test("native regex replacement stays inside the selected range and undo preserve
 
 test("file menus create, rename, copy and move without overwriting existing targets", async ({ page }) => {
   await ready(page);
-  async function operation(name, input) {
+  async function operation(name, input, success = true) {
     await page.getByRole('button', { name: '文件', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click();
-    await page.getByRole('dialog').getByRole('textbox').fill(input); await page.getByRole('button', { name: '确定', exact: true }).click();
+    if (['新建目录', '新建文件', '重命名'].includes(name)) {
+      const field = page.getByRole('textbox', { name: name === '新建目录' ? '新文件夹名' : name === '新建文件' ? '新文件名' : /^重命名文件(夹)?$/ });
+      await field.fill(input); await field.press('Enter');
+      if (success) await expect(field).toHaveCount(0);
+      else await expect(field).toHaveValue(input);
+    } else {
+      await page.getByRole('dialog').getByRole('textbox').fill(input); await page.getByRole('button', { name: '确定', exact: true }).click();
+    }
     await expect(page.getByRole('dialog')).toHaveCount(0); await expect(page.getByRole('button', { name: '文件', exact: true })).toBeEnabled();
   }
   await operation('新建目录', 'folder'); await tree(page, 'folder').click();
@@ -575,8 +582,8 @@ test("file menus create, rename, copy and move without overwriting existing targ
   expect(await page.evaluate(() => window.workbenchFixture.files.has('/root/folder/renamed.txt'))).toBe(true);
   await menuAction(page, "文件", "保存"); await operation('移动到目录…', '/root');
   await expect(page.locator('[data-path="/root/renamed.txt"]')).toBeVisible(); await expect(page.locator('[data-path="/root/folder/renamed.txt"]')).toHaveCount(0);
-  await page.locator('[data-path="/root/copy.txt"]').click(); await operation('重命名', 'renamed.txt');
-  await expect(page.getByRole('status').filter({ hasText: '目标已存在同名项目' })).toBeVisible();
+  await page.locator('[data-path="/root/copy.txt"]').click(); await operation('重命名', 'renamed.txt', false);
+  await expect(page.getByRole('alert').filter({ hasText: '目标已存在' })).toBeVisible();
   expect(await page.evaluate(() => window.workbenchFixture.files.has('/root/copy.txt') && window.workbenchFixture.files.has('/root/renamed.txt'))).toBe(true);
 });
 

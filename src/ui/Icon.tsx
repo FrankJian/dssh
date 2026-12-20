@@ -14,9 +14,11 @@ export type IconName =
   | "bucket"
   | "chevron-down"
   | "chevron-right"
+  | "chevrons-right"
   | "collapse-all"
   | "close"
   | "code"
+  | "api"
   | "command"
   | "connections"
   | "centos"
@@ -446,6 +448,7 @@ export function Icon({ name, ...props }: IconProps) {
         </>
       ) : null}
       {name === "chevron-right" ? <path d="m9 6 6 6-6 6" /> : null}
+      {name === "chevrons-right" ? <path d="m6 6 6 6-6 6m6-12 6 6-6 6" /> : null}
       {name === "chevron-down" ? <path d="m6 9 6 6 6-6" /> : null}
       {name === "expand-all" ? (
         <>
@@ -626,6 +629,13 @@ export function Icon({ name, ...props }: IconProps) {
         <>
           <path d="m7 7 10 10" />
           <path d="M17 7v10H7" />
+        </>
+      ) : null}
+      {name === "api" ? (
+        <>
+          <rect x="3" y="3" width="6" height="6" rx="1.5" />
+          <rect x="15" y="15" width="6" height="6" rx="1.5" />
+          <path d="M9 6h6a3 3 0 0 1 3 3v6M15 18H9a3 3 0 0 1-3-3V9" />
         </>
       ) : null}
       {name === "code" ? (

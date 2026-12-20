@@ -1,9 +1,9 @@
 import type { ActivityId, NavigationIconId } from "./ActivityBar";
 
-const ACTIVITIES: readonly string[] = ["sessions", "connections", "tools", "sftp", "s3", "artifactory", "database"];
+const ACTIVITIES: readonly string[] = ["sessions", "connections", "tools", "sftp", "s3", "artifactory", "database", "api"];
 const OTHER_ICONS: readonly string[] = ["editor", "browser", "assistant", "newLocalTerminal"];
 
-export const DEFAULT_NAVIGATION_ICONS: NavigationIconId[] = ["sessions", "connections", "database", "tools", "editor", "assistant"];
+export const DEFAULT_NAVIGATION_ICONS: NavigationIconId[] = ["sessions", "connections", "database", "api", "tools", "editor", "assistant"];
 
 export function isActivityId(value: string): value is ActivityId {
   return ACTIVITIES.includes(value);
@@ -11,7 +11,7 @@ export function isActivityId(value: string): value is ActivityId {
 
 /** Workspace content remains reachable even when its activity-rail icon is hidden. */
 export function navigationActivityFallback(active: ActivityId, icons: readonly NavigationIconId[]): ActivityId | null {
-  if (active === "sessions" || active === "tools" || active === "database" || icons.includes(active)) return null;
+  if (active === "sessions" || active === "api" || active === "tools" || active === "database" || icons.includes(active)) return null;
   return icons.find((id): id is ActivityId => isActivityId(id) && id !== "tools") ?? null;
 }
 

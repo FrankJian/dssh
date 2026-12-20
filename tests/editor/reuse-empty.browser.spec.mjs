@@ -36,7 +36,10 @@ test('even untouched untitled files, loaded files and images protect their workb
     await expect(page.getByRole('tab')).toHaveCount(2); expect(await id(page)).toBe(first);
     expect(await page.evaluate(() => window.emptyEditorFixture.closed)).toEqual([]);
     await page.getByRole('tab').first().click();
-    if (kind === 'image') await expect(page.getByRole('button', { name: '关闭图片预览' })).toBeVisible();
+    if (kind === 'image') {
+      await expect(page.getByRole('img', { name: '/sample.png', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '关闭 sample.png', exact: true })).toBeVisible();
+    }
     else await expect(page.locator('.monaco-editor').filter({ visible: true })).toBeVisible();
   }
 });

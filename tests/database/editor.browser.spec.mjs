@@ -25,7 +25,7 @@ test('current statement uses exact quoted body and selection/script remains expl
  expect(await page.evaluate(()=>window.databaseFixture.calls.filter(c=>c.command==='database_execute_query').length)).toBe(2);
 });
 test('local formatting preserves comments, undo and malformed drafts without external requests',async({page})=>{
- await open(page);const external=[];page.on('request',r=>{if(!r.url().startsWith('http://127.0.0.1:1539')&&!r.url().startsWith('data:'))external.push(r.url());});
+ await open(page);const external=[];const origin=new URL(page.url()).origin;page.on('request',r=>{if(new URL(r.url()).origin!==origin&&!r.url().startsWith('data:'))external.push(r.url());});
  const original="-- keep ; comment\nselect a,b from synthetic where id=1; /* keep trailing */";
  await setSql(page,original);await page.evaluate(()=>window.databaseFixture.setCursor(2,1));await page.keyboard.press('F1');const commands=page.locator('.quick-input-widget .quick-input-filter input');await commands.fill('>格式化');await page.keyboard.press('Enter');
  await expect.poll(()=>modelValue(page)).not.toBe(original);

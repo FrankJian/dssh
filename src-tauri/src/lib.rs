@@ -1,4 +1,6 @@
 pub mod ai;
+pub mod api_client;
+pub mod api_storage;
 pub mod app;
 mod application_exit;
 pub mod browser;
@@ -54,6 +56,8 @@ pub fn run() {
             app.manage(state);
             terminal::attention::install(app.handle())?;
             app.manage(network_scan::ScanManager::default());
+            app.manage(api_client::ApiManager::default());
+            app.manage(api_storage::ApiStorage::default());
             app.manage(application_exit::ApplicationExit::default());
             #[cfg(target_os = "macos")]
             native_application_exit::install(app.handle())?;
@@ -67,6 +71,14 @@ pub fn run() {
                 .dispatch(app, event.id().as_ref());
         })
         .invoke_handler(browser::guard(tauri::generate_handler![
+            api_client::api_send_request,
+            api_client::api_cancel_request,
+            api_client::api_clear_cookies,
+            api_storage::api_open_collection_file,
+            api_storage::api_reload_collection_file,
+            api_storage::api_save_collection_file,
+            api_storage::api_import_collection_folder,
+            api_storage::api_export_collection_folder,
             terminal::attention::agent_attention_permission,
             terminal::attention::agent_attention_open_settings,
             terminal::attention::agent_attention_attach,
@@ -359,6 +371,8 @@ pub fn run() {
                 ..
             } => {
                 app.state::<network_scan::ScanManager>().close_owner(&label);
+                app.state::<api_client::ApiManager>().close_owner(&label);
+                app.state::<api_storage::ApiStorage>().close_owner(&label);
                 app.state::<native_editor_menu::NativeEditorMenus>()
                     .remove(&label);
                 app.state::<app::AppState>()

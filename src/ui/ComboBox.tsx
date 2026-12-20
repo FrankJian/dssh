@@ -1,5 +1,5 @@
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {useAnchoredLayer} from "./useAnchoredLayer";
 import { Icon } from "./Icon";
 
 export interface ComboBoxOption {
@@ -24,10 +24,10 @@ export function ComboBox({ value, onChange, onSelect, disabled = false, singleLa
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [position, setPosition] = useState<React.CSSProperties | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLUListElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const layer=useAnchoredLayer({open:open&&options.length>0&&!disabled,anchor:containerRef,popup:menuRef,onClose:()=>setOpen(false),maxHeight:200});
   const generatedId = useId();
   const listId = `${id ?? generatedId}-list`;
   const hasOptions = options.length > 0;
@@ -38,31 +38,6 @@ export function ComboBox({ value, onChange, onSelect, disabled = false, singleLa
       `${option.value} ${option.label ?? ""}`.toLocaleLowerCase().includes(search),
     ) : options;
   }, [options, query]);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    function updatePosition(event?: Event) {
-      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const below = window.innerHeight - rect.bottom;
-      const above = rect.top;
-      const upwards = below < 204 && above > below;
-      setPosition({
-        left: rect.left,
-        width: rect.width,
-        maxHeight: Math.max(64, Math.min(192, (upwards ? above : below) - 12)),
-        ...(upwards ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
-      });
-    }
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -158,8 +133,8 @@ export function ComboBox({ value, onChange, onSelect, disabled = false, singleLa
           </button>
         ) : null}
       </div>
-      {open && hasOptions && position ? createPortal(
-        <ul aria-label={ariaLabel} className="combobox__menu" id={listId} ref={menuRef} role="listbox" style={position}>
+      {open && hasOptions ? layer.render(
+        <ul aria-label={ariaLabel} className="combobox__menu" id={listId} ref={menuRef} role="listbox" popover={layer.popover} data-anchored-layer="true">
           {filteredOptions.map((option, index) => (
             <li key={option.value} role="presentation">
               <button
@@ -182,7 +157,7 @@ export function ComboBox({ value, onChange, onSelect, disabled = false, singleLa
             </li>
           ))}
           {!filteredOptions.length ? <li className="combobox__empty" role="presentation">{emptyMessage}</li> : null}
-        </ul>, document.body,
+        </ul>
       ) : null}
     </div>
   );

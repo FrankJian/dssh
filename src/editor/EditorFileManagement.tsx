@@ -77,6 +77,8 @@ export function EditorFileManagement({ workspace, selected, registry, actions, e
       const result = results?.[0];
       if (!result || result.status !== "success") return { ok: false, message: result?.message ?? "新建项目未完成。" };
       if (alive.current) {
+        // Opening the created document must run after the host's mutation guard clears.
+        setBusy(false); onBusy(false);
         setFeedback(`${result.destination ?? result.path}：完成`);
         onChanged();
         onCreated?.(result.destination ?? result.path, kind === "createDirectory");

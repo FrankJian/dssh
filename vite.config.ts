@@ -1,6 +1,10 @@
 import { defineConfig } from "vite";
 import { env } from "node:process";
+import { createRequire } from "node:module";
 import react from "@vitejs/plugin-react";
+
+const require = createRequire(import.meta.url);
+const brunoOhm = require.resolve("ohm-js/dist/ohm.js", { paths: [require.resolve("@usebruno/lang")] });
 
 const host = env.TAURI_DEV_HOST;
 
@@ -9,6 +13,8 @@ export default defineConfig(async ({ mode }) => ({
   // Parallel QA servers must not replace the running desktop app's dependencies.
   cacheDir: mode.endsWith("-qa") ? `node_modules/.vite-${mode}` : "node_modules/.vite",
   plugins: [react()],
+  // Bruno uses the CommonJS Ohm API; its ESM default export is incompatible with require().
+  resolve: { alias: [{ find: /^ohm-js$/, replacement: brunoOhm }] },
   // Dependencies reached from toolbox workers are discovered only on first run
   // unless they are pre-bundled. Avoid reloading the workbench mid-conversion.
   optimizeDeps: {

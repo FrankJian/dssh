@@ -32,7 +32,7 @@ export function Dialog({ title, className = "", descriptionId, onClose, busy = f
   }, []);
   return createPortal(
     <dialog ref={ref} className={`profile-editor app-dialog is-glass-overlay ${className}`.trim()} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}
       onKeyDown={(event) => {
         if (event.key === "Escape") event.stopPropagation();
       }}>

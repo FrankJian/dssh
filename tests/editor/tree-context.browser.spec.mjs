@@ -3,9 +3,9 @@ import { editorArtifact } from "./artifacts.mjs";
 const row = (page, path) => page.locator(`.editor-tree-row[data-path="${path}"]`);
 const menu = page => page.getByRole("menu", { name: "文件树操作", exact: true });
 async function ready(page) { await page.goto("/tests/editor/workbench.html?chrome"); await expect(row(page, "/root/a2.ts")).toBeVisible(); }
-async function name(page, value) { await page.getByRole("dialog").getByRole("textbox").fill(value); await page.getByRole("button", { name: "确定", exact: true }).click(); await expect(page.getByRole("dialog")).toHaveCount(0); }
+async function name(page, value, success = true) { const field=page.getByRole("textbox", {name:/^新文件(夹)?名$/}); await field.fill(value); await field.press("Enter"); if(success) await expect(field).toHaveCount(0); }
 
-test("directory context creates and reveals files, and file context creates siblings without replacing drafts", async ({ page }) => {
+test("directory context creates and reveals files, and the toolbar respects the selected folder without replacing drafts", async ({ page }) => {
   await ready(page);
   await row(page, "/root/nested").click({ button: "right" });
   await menu(page).getByRole("menuitem", { name: "新建文件", exact: true }).click(); await name(page, "created.md");
@@ -13,10 +13,14 @@ test("directory context creates and reveals files, and file context creates sibl
   await expect(page.getByRole("tab", { name: /created.md/ })).toHaveAttribute("aria-selected", "true");
   await page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().find(m => m.uri.scheme === "dssh-editor").setValue("keep this draft"));
   await row(page, "/root/nested/created.md").click({ button: "right" });
-  await menu(page).getByRole("menuitem", { name: "新建文件", exact: true }).click(); await name(page, "sibling.txt");
+  await expect(menu(page).getByRole("menuitem", { name: "新建文件", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await row(page, "/root/nested").click();
+  await page.getByRole("button", { name: "新建文件", exact: true }).click(); await name(page, "sibling.txt");
   await expect(row(page, "/root/nested/sibling.txt")).toBeVisible();
   expect(await page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().some(m => m.getValue() === "keep this draft"))).toBe(true);
-  await page.getByRole("button", { name: "在当前目录新建文件夹", exact: true }).click(); await name(page, "new-folder");
+  await row(page, "/root/nested").click();
+  await page.getByRole("button", { name: "新建文件夹", exact: true }).click(); await name(page, "new-folder");
   await expect(row(page, "/root/nested/new-folder")).toBeVisible();
   expect(await page.evaluate(() => window.workbenchFixture.files.has("/root/created.md"))).toBe(false);
 });
@@ -52,7 +56,7 @@ test("keyboard context restores focus, closes on handoff and preserves dirty fil
   const file = row(page, "/root/a2.ts"); await file.focus(); await page.keyboard.press("Shift+F10");
   await expect(menu(page)).toBeVisible(); await page.keyboard.press("Escape"); await expect(file).toBeFocused();
   await file.click({ button: "right" }); await page.evaluate(() => window.workbenchFixture.handoff(true));
-  await expect(menu(page)).toHaveCount(0); await expect(page.getByRole("button", { name: "在当前目录新建文件", exact: true })).toBeDisabled();
+  await expect(menu(page)).toHaveCount(0); await expect(page.getByRole("button", { name: "新建文件", exact: true })).toBeDisabled();
   await page.evaluate(() => window.workbenchFixture.handoff(false));
   await file.dblclick(); await expect(page.locator(".monaco-editor")).toBeVisible();
   await page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().find(m => m.uri.scheme === "dssh-editor").setValue("dirty context source"));
@@ -65,11 +69,12 @@ test("keyboard context restores focus, closes on handoff and preserves dirty fil
 
 test("context creation failures leave existing files intact and modern chrome respects palettes and reduced motion", async ({ page }) => {
   await ready(page);
-  await page.getByRole("button", { name: "在当前目录新建文件", exact: true }).click(); await name(page, "a2.ts");
-  await expect(page.getByRole("status")).toContainText("目标已存在");
+  await page.getByRole("button", { name: "新建文件", exact: true }).click(); await name(page, "a2.ts", false);
+  await expect(page.locator(".editor-tree-create__error")).toContainText("目标已存在");
   expect(await page.evaluate(() => window.workbenchFixture.files.get("/root/a2.ts").content)).toContain("// a2.ts");
-  const feedback = await page.getByRole("status").boundingBox(); expect(feedback.x).toBeGreaterThanOrEqual(0); expect(feedback.x + feedback.width).toBeLessThanOrEqual(1280);
-  await page.locator(".editor-file-management__feedback summary").click();
+  const feedback = await page.locator(".editor-tree-create__error").boundingBox(); expect(feedback.x).toBeGreaterThanOrEqual(0); expect(feedback.x + feedback.width).toBeLessThanOrEqual(1280);
+  await expect(page.getByRole("textbox", {name:"新文件名",exact:true})).toHaveValue("a2.ts");
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "搜索工作区文件", exact: true }).click(); await expect(page.getByRole("dialog")).toBeVisible(); await page.keyboard.press("Escape");
   for (const theme of ["light", "dark"]) {
     await page.setViewportSize({ width: theme === "light" ? 1280 : 720, height: 800 });

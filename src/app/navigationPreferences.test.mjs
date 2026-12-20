@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_NAVIGATION_ICONS, parseNavigationIcons, navigationActivityFallback } from './navigationPreferences.ts';
 
 test('SFTP stays hidden by default and is not inserted into saved preferences', () => {
-  assert.deepEqual(DEFAULT_NAVIGATION_ICONS, ['sessions', 'connections', 'database', 'tools', 'editor', 'assistant']);
+  assert.deepEqual(DEFAULT_NAVIGATION_ICONS, ['sessions', 'connections', 'database', 'api', 'tools', 'editor', 'assistant']);
   for (const raw of [null, 'broken', '[]', '["unknown"]']) {
     assert.deepEqual(parseNavigationIcons(raw), DEFAULT_NAVIGATION_ICONS);
   }
@@ -48,3 +48,5 @@ test('legacy navigation adds tools once and retains existing choices', () => {
   assert.deepEqual(parseNavigationIcons('["sftp","tools"]', true), ['sftp', 'tools']);
   assert.deepEqual(parseNavigationIcons('["sessions","connections","sftp"]'), ['sessions', 'connections', 'sftp']);
 });
+
+test("API is a first-class activity and remains reachable from the palette",()=>{assert.ok(DEFAULT_NAVIGATION_ICONS.includes("api"));assert.deepEqual(parseNavigationIcons('["api","tools","api"]'),["api","tools"]);assert.equal(navigationActivityFallback("api",["sessions"]),null);});
