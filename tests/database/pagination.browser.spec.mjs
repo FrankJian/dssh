@@ -1,0 +1,57 @@
+import {test,expect} from '@playwright/test';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+
+for(const theme of ['light','dark'])test(`table pages load on demand and reset after filtering (${theme})`,async({page})=>{
+ await page.goto(`/tests/database/index.html?savedPassword=1&browseLarge=1&browseCountSlow=1&theme=${theme}`);
+ const tree=page.getByRole('complementary',{name:'数据库资源管理器'});
+ await tree.getByRole('button',{name:'查询控制台',exact:true}).click();
+ await page.getByRole('dialog',{name:'查询控制台'}).getByRole('button',{name:'新建 Console',exact:true}).click();
+ await tree.getByRole('button',{name:'展开 Synthetic 0',exact:true}).click();
+ await tree.getByRole('button',{name:'public',exact:true}).click();
+ await tree.getByRole('button',{name:'orders',exact:true}).click();
+ const table=page.getByRole('region',{name:'public.orders 表标签'});
+ const requests=()=>page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_browse'&&!call.args.request.count).map(call=>call.args.request));
+ await expect(table.getByRole('grid')).toBeVisible();
+ await expect(table.getByLabel('分页状态')).toContainText('第 1 页');
+ expect((await requests()).map(request=>[request.limit,request.count,request.after,request.offset])).toEqual([[500,false,null,0]]);
+ await expect(table.getByRole('button',{name:'加载上一页',exact:true})).toBeDisabled();
+ await table.getByRole('button',{name:'加载下一页',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
+ await expect(table.getByLabel('分页状态')).toContainText('共 3 页 · 共 1500 行');
+ await expect(table.getByRole('rowheader',{name:'501',exact:true})).toBeVisible();
+ await expect(table.getByRole('button',{name:'显式计数',exact:true})).toHaveCount(0);
+ expect((await requests()).at(-1).after).toEqual(['500']);
+ await table.getByRole('button',{name:'加载上一页',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 1 页');
+ expect((await requests()).at(-1).after).toBeNull();
+ await table.getByRole('button',{name:'加载下一页',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
+ await table.getByRole('button',{name:'筛选 name',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'筛选 · name'});
+ await dialog.getByLabel('列筛选值',{exact:true}).fill('row');
+ await dialog.getByRole('button',{name:'应用',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 1 页');
+ const last=(await requests()).at(-1);
+ expect(last.after).toBeNull();expect(last.offset).toBe(0);expect(last.count).toBe(false);
+ await page.setViewportSize({width:720,height:800});
+ await expect(table.getByRole('button',{name:'加载下一页',exact:true})).toBeInViewport();
+ await page.screenshot({path:join(tmpdir(),`dssh-table-pagination-${theme}.png`),animations:'disabled'});
+});
+
+test('background count failure keeps the loaded page and pagination usable',async({page})=>{
+ await page.goto('/tests/database/index.html?savedPassword=1&browseLarge=1&browseCountFail=1');
+ const tree=page.getByRole('complementary',{name:'数据库资源管理器'});
+ await tree.getByRole('button',{name:'查询控制台',exact:true}).click();
+ await page.getByRole('dialog',{name:'查询控制台'}).getByRole('button',{name:'新建 Console',exact:true}).click();
+ await tree.getByRole('button',{name:'展开 Synthetic 0',exact:true}).click();
+ await tree.getByRole('button',{name:'public',exact:true}).click();
+ await tree.getByRole('button',{name:'orders',exact:true}).click();
+ const table=page.getByRole('region',{name:'public.orders 表标签'});
+ await expect(table.getByLabel('分页状态')).toContainText('统计暂不可用');
+ await expect(table.getByRole('grid')).toBeVisible();
+ await expect(table.getByRole('button',{name:'加载下一页',exact:true})).toBeEnabled();
+ await table.getByRole('button',{name:'加载下一页',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
+ await expect(table.getByRole('alert')).toHaveCount(0);
+});

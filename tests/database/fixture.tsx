@@ -44,7 +44,7 @@ const exports=new Map<string,{path:string;overwrite:boolean;data:string;committe
 const exportFiles=new Map<string,string>();
 const calls:{command:string,args:unknown}[]=[];
 Object.assign(window,{databaseFixture:{calls,exports,exportFiles,finishGridEdit(){finishGrid?.();finishGrid=null;},releaseLibraryBody(){releaseLibraryBody?.();},setLibraryFailure(value:boolean){libraryFailure=value;},setCapabilityFailure(value:boolean){capabilityFailure=value;},emitOld(){lateMessages[0]?.();},invalidateSessions(){for(const session of sessions){session.status="invalidated";session.transactionState="unknown";}},async setSql(sql:string){const monaco=await loadMonaco();monaco.editor.getModels().find(model=>model.uri.authority==="dssh-database")?.setValue(sql);},async setCursor(line:number,column:number){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.setPosition({lineNumber:line,column});editor?.focus();},async triggerSuggest(){const monaco=await loadMonaco();const editor=monaco.editor.getEditors().find(item=>item.getModel()?.uri.authority==="dssh-database");editor?.trigger("test","editor.action.triggerSuggest",{});},}});
-mockIPC((command,args:Record<string,unknown>)=>{
+mockIPC(async(command,args:Record<string,unknown>)=>{
   calls.push({command,args});
   switch(command) {
     case 'database_get_sql_history_enabled':return historyEnabled;
@@ -190,13 +190,15 @@ mockIPC((command,args:Record<string,unknown>)=>{
     }
     case "database_browse": {
       const request=args.request as {table:string;limit:number;offset:number;count:boolean;columns:string[];filters:{column:string;op:string;value:string|null}[];sorts:{column:string;direction:string}[];after:(string|null)[]|null};
+      if(request.count&&query.has('browseCountSlow'))await new Promise(resolve=>setTimeout(resolve,1200));
+      if(request.count&&query.has('browseCountFail'))throw {code:'database_browse_timeout',message:'合成计数超时。'};
       if(query.has('browseError'))throw {code:'database_browse_result',message:'合成表浏览失败。'};
       if(query.has('browseSlow')){return new Promise((_,reject)=>{setTimeout(()=>reject({code:'database_browse_cancelled',message:'表浏览计数已取消。'}),4000);});}
       // Real browse requests use either a keyset cursor or a bounded OFFSET.
       const first=!request.after&&request.offset===0;
       if(query.has('browseLarge')){
         const start=request.after?Number(request.after[0]):request.offset;
-        return {statements:[{sql:'SELECT generated_fixture_page LIMIT 501',parameters:request.filters.flatMap(filter=>filter.value===null?[]:[filter.value])}],mode:'keyset',offset:0,columns:request.columns,rows:Array.from({length:500},(_,i)=>request.columns.map((_,column)=>({text:column===0?String(start+i+1):`row-${start+i+1}`,truncated:false}))),hasMore:true,next:[String(start+500)],count:null,live:true,note:'实时分页，不是一致快照。'};
+        return {statements:[{sql:'SELECT generated_fixture_page LIMIT 501',parameters:request.filters.flatMap(filter=>filter.value===null?[]:[filter.value])}],mode:'keyset',offset:0,columns:request.columns,rows:Array.from({length:request.limit},(_,i)=>request.columns.map((_,column)=>({text:column===0?String(start+i+1):`row-${start+i+1}`,truncated:false}))),hasMore:true,next:[String(start+request.limit)],count:request.count?'1500':null,live:true,note:'实时分页，不是一致快照。'};
       }
       const all=first
        ?[[{text:'1',truncated:false},{text:"x');DROP TABLE orders;--",truncated:false}],[{text:'2',truncated:false},{text:null,truncated:false}]]

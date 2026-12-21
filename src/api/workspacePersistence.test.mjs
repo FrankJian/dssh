@@ -15,3 +15,19 @@ test('stable scope identities remap saved request locations and preserve empty c
  const renamed=projectSavedWorkspace(saved,live);assert.equal(renamed.requests[0].collection,'Renamed');assert.equal(renamed.requests[0].folder,'accounts/profile');assert.equal(renamed.requests[0].url,saved.requests[0].url);
  live.requests=[];live.collections[0].folders=[];const empty=projectSavedWorkspace(renamed,live);assert.equal(readDocument(serializeDocument(empty)).requests.length,0);assert.equal(empty.collections.length,1);
 });
+
+test('explicit import or subtree commits exclude unrelated drafts and discarded requests',()=>{
+ const saved=fixture(),live=structuredClone(saved);
+ live.requests[0].url='https://unsaved.test/original';
+ live.collections[0].preScript='unconfirmed-scope';
+ const imported={...blank(),collection:live.collections[0].name,name:'imported'};
+ const draft={...blank(),collection:live.collections[0].name,name:'temporary'};
+ live.requests.push(imported,draft);
+ const committed=projectSavedWorkspace(saved,live,{requests:[imported]});
+ assert.equal(committed.requests.length,3);
+ assert.equal(committed.requests[0].url,saved.requests[0].url);
+ assert.equal(committed.collections[0].preScript,saved.collections[0].preScript);
+ assert.equal(committed.requests.some(request=>request.id===draft.id),false);
+ live.requests=live.requests.filter(request=>request.id!==draft.id);
+ assert.equal(projectSavedWorkspace(committed,live,{request:draft}).requests.some(request=>request.id===draft.id),false);
+});

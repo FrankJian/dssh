@@ -10,8 +10,23 @@ export function generateCode(r:WireRequest,target:string){
  const url=new URL(r.url);return `${r.method} ${url.pathname}${url.search} HTTP/1.1\nHost: ${url.host}\n${r.headers.map(([k,v])=>`${k}: ${v}`).join('\n')}\n\n${r.body}`;
 }
 export function queryJson(text:string,path:string){
- let value=JSON.parse(text);if(!path.trim()||path.trim()==='$')return JSON.stringify(value,null,2);
- const parts=path.replace(/^\$\.?/,'').replace(/\[(\d+)\]/g,'.$1').split('.');
- for(const part of parts){if(value==null||!Object.prototype.hasOwnProperty.call(value,part))throw new Error(`路径不存在：${path}`);value=value[part];}
+ let value:unknown;
+ try{value=JSON.parse(text);}catch{throw new Error('响应正文不是有效 JSON，无法查询路径。');}
+ const query=path.trim();
+ if(!query||query==='$')return JSON.stringify(value,null,2);
+ let remaining=query.replace(/^\$(?=\.|\[|$)/,'');
+ if(!remaining.startsWith('.')&&!remaining.startsWith('['))remaining='.'+remaining;
+ const parts:string[]=[];
+ while(remaining){
+  const match=/^(?:\.\s*([^.[\]\s]+)|\[\s*(?:(\d+)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))\s*\])/.exec(remaining);
+  if(!match)throw new Error(`路径格式无效：${query}`);
+  const quoted=match[3];
+  parts.push(match[1]??match[2]??(quoted.startsWith('"')?JSON.parse(quoted):quoted.slice(1,-1).replace(/\\(['\\])/g,'$1')));
+  remaining=remaining.slice(match[0].length).trimStart();
+ }
+ for(const part of parts){
+  if(value===null||typeof value!=='object'||!Object.prototype.hasOwnProperty.call(value,part))throw new Error(`路径不存在：${query}`);
+  value=(value as Record<string,unknown>)[part];
+ }
  return JSON.stringify(value,null,2);
 }

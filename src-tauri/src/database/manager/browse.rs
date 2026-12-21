@@ -16,6 +16,23 @@ use crate::{
 
 static BROWSE_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+fn native_non_null_sort(
+    request: &mut DatabaseBrowseRequest,
+    info: &crate::database::browse_index::ColumnInfo,
+) {
+    for sort in &mut request.sorts {
+        if info
+            .get(&sort.column)
+            .is_some_and(|(_, not_null)| *not_null)
+        {
+            sort.nulls = match sort.direction {
+                DatabaseBrowseDirection::Asc => DatabaseBrowseNulls::First,
+                DatabaseBrowseDirection::Desc => DatabaseBrowseNulls::Last,
+            };
+        }
+    }
+}
+
 /// Drops a registered count token only if it still belongs to this task. This
 /// prevents a late completion from clearing a newer browse on the same session.
 struct BrowseRegistration {
@@ -112,7 +129,7 @@ impl DatabaseManager {
     async fn read_browse(
         &self,
         owner: &str,
-        request: DatabaseBrowseRequest,
+        mut request: DatabaseBrowseRequest,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> AppResult<DatabaseBrowsePage> {
         let (_info, mut config, password, lifetime, engine) = {
@@ -139,6 +156,22 @@ impl DatabaseManager {
                 "表浏览任务已达并发上限，请稍后刷新。",
             )
         })?;
+        if matches!(
+            engine,
+            KnownDatabaseEngine::Mysql | KnownDatabaseEngine::Mariadb
+        ) {
+            let columns = self
+                .browse_catalog(
+                    owner,
+                    &request.target,
+                    DatabaseCatalogSection::Columns,
+                    &request,
+                )
+                .await?;
+            if let Some(info) = column_info(engine, columns.as_ref()) {
+                native_non_null_sort(&mut request, &info);
+            }
+        }
         let unique = self.browse_unique_key(owner, engine, &request).await?;
         let plan = BrowsePlan::build_with_unique(engine, &request, unique.as_ref())?;
         // Always an independent, physical read-only connection: browsing never
@@ -535,6 +568,35 @@ mod tests {
         execution_tests::{execute, target},
         sqlite_tests::{open, setup},
     };
+
+    #[tokio::test]
+    async fn mysql_non_null_order_avoids_expression_sort_but_preserves_nullable_order() {
+        let (_directory, _repository, profile, manager) = setup();
+        let session = open(&manager, &profile, "window-a").await;
+        let mut request = request(&session);
+        request.sorts.push(DatabaseBrowseSort {
+            column: "value".into(),
+            direction: DatabaseBrowseDirection::Asc,
+            nulls: DatabaseBrowseNulls::Last,
+        });
+        let info = [
+            ("id".into(), ("int".into(), true)),
+            ("value".into(), ("text".into(), false)),
+        ]
+        .into_iter()
+        .collect();
+        native_non_null_sort(&mut request, &info);
+        for engine in [KnownDatabaseEngine::Mysql, KnownDatabaseEngine::Mariadb] {
+            let plan = BrowsePlan::build_with_unique(engine, &request, None).unwrap();
+            assert!(
+                plan.sql
+                    .contains("ORDER BY `id` ASC, (`value` IS NULL) ASC")
+            );
+            assert!(!plan.sql.contains("(`id` IS NULL)"));
+            assert!(plan.count_sql.is_none());
+            assert!(plan.sql.contains("LIMIT 3"));
+        }
+    }
 
     fn request(session: &DatabaseSession) -> DatabaseBrowseRequest {
         DatabaseBrowseRequest {

@@ -263,9 +263,109 @@ pub async fn api_save_collection_file(
     .map_err(|_| failure("api_storage", "保存集合任务失败。"))?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResponse {
+    name: String,
+    contents: String,
+    encoding: ResponseEncoding,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ResponseEncoding {
+    Utf8,
+    Base64,
+}
+const MAX_RESPONSE_EXPORT: usize = 32 * 1024 * 1024;
+fn response_bytes(request: &SaveResponse) -> AppResult<Vec<u8>> {
+    use base64::Engine;
+    if request.contents.len() > MAX_RESPONSE_EXPORT {
+        return Err(failure("api_response_size", "响应文件超过 32 MiB。"));
+    }
+    match request.encoding {
+        ResponseEncoding::Utf8 => Ok(request.contents.as_bytes().to_vec()),
+        ResponseEncoding::Base64 => base64::engine::general_purpose::STANDARD
+            .decode(&request.contents)
+            .map_err(|_| {
+                failure(
+                    "api_response_encoding",
+                    "响应二进制数据无效，请重新发送请求。",
+                )
+            }),
+    }
+}
+#[tauri::command]
+pub async fn api_save_response_file(
+    window: WebviewWindow,
+    request: SaveResponse,
+) -> AppResult<bool> {
+    unlocked(&window)?;
+    let bytes = response_bytes(&request)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Only the native picker grants a destination; never accept a caller-supplied path.
+        let name = request
+            .name
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("response.txt");
+        let Some(file) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("下载响应")
+            .set_file_name(name)
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        unlocked(&window)?;
+        let path = file
+            .into_path()
+            .map_err(|_| failure("api_file_path", "请选择本地保存位置。"))?;
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
+                .map_err(|_| failure("api_response_write", "无法保存响应，请检查目录访问权限。"))?;
+        temporary
+            .write_all(&bytes)
+            .and_then(|_| temporary.as_file().sync_all())
+            .map_err(|_| {
+                failure(
+                    "api_response_write",
+                    "响应写入失败，请检查磁盘空间和访问权限。",
+                )
+            })?;
+        temporary
+            .persist(&path)
+            .map_err(|_| failure("api_response_write", "无法替换响应文件，请检查访问权限。"))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| failure("api_response_write", "保存响应失败，请重试。"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_export_preserves_utf8_and_binary_and_rejects_invalid_data() {
+        let mut request = SaveResponse {
+            name: "response.json".into(),
+            contents: "{\"正文\":true}".into(),
+            encoding: ResponseEncoding::Utf8,
+        };
+        assert_eq!(
+            response_bytes(&request).unwrap(),
+            request.contents.as_bytes()
+        );
+        request.encoding = ResponseEncoding::Base64;
+        request.contents = "AP8B".into();
+        assert_eq!(response_bytes(&request).unwrap(), [0, 255, 1]);
+        request.contents = "invalid!".into();
+        assert!(response_bytes(&request).is_err());
+        request.contents = "x".repeat(MAX_RESPONSE_EXPORT + 1);
+        assert!(response_bytes(&request).is_err());
+    }
     #[test]
     fn atomic_save_rejects_external_changes_and_keeps_both_versions() {
         let dir = tempfile::tempdir().unwrap();

@@ -77,6 +77,7 @@ pub fn run() {
             api_storage::api_open_collection_file,
             api_storage::api_reload_collection_file,
             api_storage::api_save_collection_file,
+            api_storage::api_save_response_file,
             api_storage::api_import_collection_folder,
             api_storage::api_export_collection_folder,
             terminal::attention::agent_attention_permission,

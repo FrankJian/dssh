@@ -38,6 +38,11 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  const [request,setRequest]=useState<DatabaseBrowseRequest|null>(null);
  const [cursor,setCursor]=useState<(string|null)[]|null>(null);
  const [offset,setOffset]=useState(0);
+ const [pageIndex,setPageIndex]=useState(0);
+ const [totalCount,setTotalCount]=useState<string|null>(null);
+ const [countRevision,setCountRevision]=useState(0);
+ const [backgroundCount,setBackgroundCount]=useState<'loading'|'failed'|null>(null);
+ const [pageStarts,setPageStarts]=useState<{cursor:(string|null)[]|null;offset:number}[]>([{cursor:null,offset:0}]);
  const [busy,setBusy]=useState<'page'|'count'|null>(null);
  const [counting,setCounting]=useState(false);
  const [error,setError]=useState('');
@@ -57,7 +62,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   setSorts(current=>current.filter(sort=>checked||sort.column!==name));
   setFilters(current=>current.filter(filter=>checked||filter.column!==name));
  }
- function load(which:'page'|'count',nextCursor:(string|null)[]|null,nextOffset:number,draftFilters=filters,draftSorts=sorts){
+ function load(which:'page'|'count',nextCursor:(string|null)[]|null,nextOffset:number,draftFilters=filters,draftSorts=sorts,destination=0,preserveTotal=false){
   const built=browseRequestFromDrafts(structure,{columns:selected,filters:draftFilters,sorts:draftSorts});
   if(!built.ok){setError(built.message);return;}
   const body:DatabaseBrowseRequest={target,schema,table,columns:built.columns,filters:built.filters,sorts:built.sorts,after:nextCursor,offset:nextCursor?0:nextOffset,limit:500,count:which==='count'};
@@ -70,6 +75,10 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
    const bytes=result.rows.reduce((sum,row)=>sum+row.reduce((sum,cell)=>sum+48+(cell.text?.length??0)*2,24),0)+JSON.stringify(result.statements??[]).length*2+result.columns.join('').length*2;
    if(!reserveDatabasePage(cacheKey.current,bytes,()=>{if(mounted.current){setPage(null);evictedCallback.current?.();setStatus('浏览缓存已淘汰，请刷新重新读取。');}})){setError('本页超过 16 MiB 缓存预算，请减少浏览列。');return;}
    executedCallback.current?.(result);setPage(result);setRequest(body);setCursor(result.next);setCursorAt(result.mode==='keyset'?nextOffset:result.offset??nextOffset);setOffset((result.mode==='keyset'?nextOffset:result.offset??nextOffset)+result.rows.length);
+   setPageIndex(destination);
+   if(which==='count')setTotalCount(result.count);
+   else if(destination===0&&!preserveTotal){setTotalCount(null);setCountRevision(value=>value+1);}
+   setPageStarts(previous=>destination===0?[{cursor:null,offset:0}]:[...previous.slice(0,destination),{cursor:nextCursor,offset:nextOffset}]);
    // OFFSET pages have no keyset cursor but can still advance while another
    // row was observed; only `hasMore` decides whether "next" is truthful.
    setStatus(`${result.mode==='keyset'?'键集':'偏移'}分页 · ${result.rows.length} 行${result.count!==null?` · 共 ${result.count} 行`:''}${result.hasMore?' · 还有下一页':''}`);
@@ -90,6 +99,22 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
 
  const currentDraft=browseRequestFromDrafts(structure,{columns:selected,filters,sorts});
  const stale=!!request&&(!currentDraft.ok||JSON.stringify([currentDraft.columns,currentDraft.filters,currentDraft.sorts])!==JSON.stringify([request.columns,request.filters,request.sorts]));
+ const countScope=request?JSON.stringify([request.target,request.schema,request.table,request.filters]):null;
+ const countRequest=useRef(request);countRequest.current=request;
+ useEffect(()=>{
+  const source=countRequest.current;
+  if(!compact||!active||!countScope||!source)return;
+  let current=true;
+  let id:string|null=null;
+  setBackgroundCount('loading');
+  const timer=setTimeout(()=>{
+   id=crypto.randomUUID();
+   void api.browseDatabaseTable({...source,after:null,offset:0,limit:1,count:true},id).then(result=>{
+    if(current){setTotalCount(result.count);setBackgroundCount(result.count===null?'failed':null);}
+   }).catch(()=>{if(current)setBackgroundCount('failed');});
+  },350);
+  return()=>{current=false;clearTimeout(timer);if(id)void api.cancelDatabaseBrowse(source.target.sessionId,id).catch(()=>{});};
+ },[compact,active,countScope,countRevision]);
  const effectiveSorts=currentDraft.ok?currentDraft.sorts:request?.sorts??sorts;
  function sortBy(column:string,additive=false){
   const current=sorts.length?sorts:(currentDraft.ok?currentDraft.sorts:[]);
@@ -159,8 +184,10 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   <div className="database-browse-actions">
    {related?<span className="database-notice" role="status">关联行视图：值通过参数绑定，不改变当前事务。</span>:null}
    {compact?null:<Button aria-label={related?'读取关联行':'浏览前 500 行'} title={related?'读取关联行':'刷新前 500 行'} disabled={!selected.length||busy!==null} onClick={()=>load('page',null,0)}>{related?'读取关联行':'刷新前 500 行'}</Button>}
-   {<Button aria-label="加载下一页" title="加载下一页" disabled={!selected.length||!page?.hasMore||busy!==null||stale} onClick={()=>{if(!page)return;load('page',page.mode==='keyset'?cursor:null,offset);}}>加载下一页</Button>}
-   {compact?null:(counting?<Button onClick={()=>void cancelCount()}>取消计数</Button>:<Button aria-label="显式计数" title="显式计数" disabled={!selected.length||busy!==null} onClick={()=>load('count',null,0)}>显式计数</Button>)}
+   <IconButton label="加载上一页" disabled={pageIndex===0||busy!==null||stale} onClick={()=>{const start=pageStarts[pageIndex-1];if(start)load('page',start.cursor,start.offset,filters,sorts,pageIndex-1,true);}}><Icon name="chevron-right" style={{transform:'rotate(180deg)'}}/></IconButton>
+   <span aria-label="分页状态">第 {pageIndex+1} 页{totalCount!==null?` / 共 ${((BigInt(totalCount)+499n)/500n)||1n} 页 · 共 ${totalCount} 行`:page&&!page.hasMore?` / 共 ${pageIndex+1} 页`:backgroundCount==='failed'?' / 统计暂不可用':compact?' / 统计中…':' / 总页数待统计'}</span>
+   {<IconButton label="加载下一页" disabled={!selected.length||!page?.hasMore||busy!==null||stale} onClick={()=>{if(!page)return;load('page',page.mode==='keyset'?cursor:null,offset,filters,sorts,pageIndex+1);}}><Icon name="chevron-right"/></IconButton>}
+   {compact?null:counting?<Button onClick={()=>void cancelCount()}>取消计数</Button>:<Button aria-label="显式计数" title="统计总行数和页数" disabled={!selected.length||busy!==null} onClick={()=>load('count',null,0)}>统计页数</Button>}
    {status?<span className="database-browse-actions__status" role="status">{cursorAt!==null&&page?.mode==='offset'&&page.rows.length?`${cursorAt+1}–${cursorAt+page.rows.length} · `:''}{status}</span>:null}
   </div>
   {page?<div className="database-browse-preview" aria-label="表浏览预览"><p className="database-muted">{page.note}</p>

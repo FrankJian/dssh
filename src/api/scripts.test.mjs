@@ -82,3 +82,17 @@ test('Duo script APIs share legacy state, manage environment and support async H
  assert.equal(result.variables.token,'sample-token');assert.equal(result.environment.base,'https://example.test');assert.ok(result.checks.every(c=>c.passed));assert.deepEqual(result.request.headers,[['X-Chained','ready']]);
  const skipped=await runScript('duo.runner.skipRequest()',req,{},{});assert.equal(skipped.skipped,true);
 });
+
+test('JSON paths trim whitespace, support bracket keys and preserve falsy values',()=>{
+ const body=JSON.stringify({data:{items:[{id:0,enabled:false,value:null,'a.b':'正文'}]}});
+ assert.deepEqual(JSON.parse(queryJson(body,' $.data ')),JSON.parse(body).data);
+ assert.equal(queryJson(body,`$["data"].items[0]['a.b']`),'"正文"');
+ assert.equal(queryJson(body,'$.data.items[0].id'),'0');
+ assert.equal(queryJson(body,'$.data.items[0].enabled'),'false');
+ assert.equal(queryJson(body,'$.data.items[0].value'),'null');
+ assert.equal(queryJson('[1,2]','$[0]'),'1');
+ assert.throws(()=>queryJson('<html>error</html>','$.data'),/响应正文不是有效 JSON/);
+ assert.throws(()=>queryJson(body,'$.missing'),/路径不存在/);
+ assert.throws(()=>queryJson(body,'$.data['),/路径格式无效/);
+ assert.throws(()=>queryJson(body,'$.data.items[0].__proto__'),/路径不存在/);
+});

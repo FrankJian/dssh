@@ -1,4 +1,4 @@
-import { useLayoutEffect, useId, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useId, useRef, type ReactNode, type CSSProperties, type HTMLAttributes, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
@@ -12,10 +12,14 @@ interface DialogProps {
   initialFocusSelector?: string;
   children: ReactNode;
   footer?: ReactNode;
+  style?: CSSProperties;
+  dialogRef?: RefObject<HTMLDialogElement | null>;
+  headerProps?: HTMLAttributes<HTMLElement>;
+  chrome?: ReactNode;
 }
 
 /** Native modal isolation also works while every action is temporarily disabled. */
-export function Dialog({ title, className = "", descriptionId, onClose, busy = false, initialFocusSelector, children, footer }: DialogProps) {
+export function Dialog({ title, className = "", descriptionId, onClose, busy = false, initialFocusSelector, children, footer, style, dialogRef, headerProps, chrome }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const previousFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -31,12 +35,13 @@ export function Dialog({ title, className = "", descriptionId, onClose, busy = f
     };
   }, []);
   return createPortal(
-    <dialog ref={ref} className={`profile-editor app-dialog is-glass-overlay ${className}`.trim()} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+    <dialog ref={node=>{ref.current=node;if(dialogRef)dialogRef.current=node;}} style={style} className={`profile-editor app-dialog is-glass-overlay ${className}`.trim()} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
       onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}
       onKeyDown={(event) => {
         if (event.key === "Escape") event.stopPropagation();
       }}>
-      <header className="profile-editor__topbar">
+      {chrome}
+      <header {...headerProps} className={`profile-editor__topbar ${headerProps?.className??''}`.trim()}>
         <h2 id={titleId}>{title}</h2>
         <IconButton label="关闭" disabled={busy} onClick={onClose}><Icon name="close" /></IconButton>
       </header>

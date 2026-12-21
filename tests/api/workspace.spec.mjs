@@ -1,4 +1,17 @@
 import {test,expect} from '@playwright/test';
+async function requestAction(page,action){
+ await page.locator('.api-request-item[aria-current="page"]').click({button:'right'});
+ await page.getByRole('menuitem',{name:action,exact:true}).click();
+}
+async function renameCurrentRequest(page,name){
+ if(await page.locator('.api-request-item[aria-current="page"]').count())await requestAction(page,'重命名');else await page.getByRole('tab',{selected:true}).dblclick();
+ const dialog=page.getByRole('dialog',{name:'重命名',exact:true});
+ await dialog.getByRole('textbox',{name:'节点名称',exact:true}).fill(name);
+ await dialog.getByRole('button',{name:'确定',exact:true}).click();
+}
+async function expectCurrentRequest(page,name){
+ await expect(page.getByRole('tab',{name,exact:true})).toHaveAttribute('aria-selected','true');
+}
 async function enterWorkspace(page){
  await page.goto('/tests/api/index.html');await page.locator('.api-workspace').waitFor();
  if(!await page.getByRole('textbox',{name:'请求地址',exact:true}).isVisible()){if(await page.locator('.api-request-item').count())await page.locator('.api-request-item').first().click();else{await page.locator('.api-library').getByRole('button',{name:'新建请求',exact:true}).click();await saveWorkspace(page);}}
@@ -22,13 +35,13 @@ test('edit, validate, save, restore and responsive themes',async({page})=>{
  await page.getByRole('button',{name:'发送请求',exact:true}).click();
  await expect(page.getByRole('alert')).toContainText('环境变量未定义');
  await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.com');
- await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('Health check');
+ await renameCurrentRequest(page,'Health check');
  await page.getByRole('radio',{name:'请求头',exact:true}).check();
- await page.getByRole('textbox',{name:'请求头名称 1',exact:true}).fill('Accept');
- await page.getByRole('textbox',{name:'请求头值 1',exact:true}).fill('application/json');
+ await page.getByRole('combobox',{name:'请求头名称 1',exact:true}).fill('Accept');
+ await page.getByRole('combobox',{name:'请求头值 1',exact:true}).fill('application/json');
  await saveWorkspace(page);
  await reloadWorkspace(page);
- await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('Health check');
+ await expectCurrentRequest(page,'Health check');
  await page.waitForTimeout(200);
  await page.screenshot({path:'/tmp/dssh-api-dark.png',fullPage:true});
  await page.evaluate(()=>document.documentElement.dataset.theme='light');
@@ -39,7 +52,7 @@ test('edit, validate, save, restore and responsive themes',async({page})=>{
  await page.setViewportSize({width:600,height:850});await page.waitForTimeout(200);
  await page.screenshot({path:'/tmp/dssh-api-narrow.png',fullPage:true});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
- await page.getByRole('button',{name:'删除',exact:true}).click();
+ await requestAction(page,'删除请求');
  await expect(page.getByRole('dialog')).toBeVisible();
  await page.getByRole('button',{name:'取消',exact:true}).click();
 });
@@ -53,7 +66,7 @@ test('native response rendering and assertions through mocked IPC',async({page})
  await page.getByRole('textbox',{name:'正文包含',exact:true}).fill('ok');
  await page.getByRole('button',{name:'发送请求',exact:true}).click();
  await expect(page.locator('.api-metrics')).toContainText('201');
- await expect(page.locator('.api-response pre')).toContainText('"ok": true');
+ await expect(page.locator('.api-json-body')).toContainText('"ok": true');
  await page.getByRole('radio',{name:'测试结果',exact:true}).check();
  await expect(page.locator('.api-checks')).toContainText('通过');
 });
@@ -74,8 +87,8 @@ test('collection scripts, code generation and JSON query work in browser',async(
  await page.getByRole('textbox',{name:'scriptTests',exact:true}).fill("test('json value', () => expect(res.body.data.id).to.equal(7));");
  await page.getByRole('button',{name:'发送请求',exact:true}).click();
  await expect(page.locator('.api-metrics')).toContainText('200');
- await page.getByRole('textbox',{name:'JSON 路径',exact:true}).fill('$.data.id');
- await expect(page.locator('.api-response pre')).toHaveText('7');
+ await page.getByRole('button',{name:'搜索 JSON 路径',exact:true}).click();await page.getByRole('textbox',{name:'JSON 路径',exact:true}).fill('$.data.id');
+ await expect(page.locator('.api-json-body code')).toHaveText('7');
  await page.getByRole('radio',{name:'测试结果',exact:true}).check();
  await expect(page.locator('.api-checks')).toContainText('json value');
  await page.getByRole('radio',{name:'代码',exact:true}).check();
@@ -91,7 +104,7 @@ test('collection scripts, code generation and JSON query work in browser',async(
 test('Bruno .bru import survives browser parser bundling',async({page})=>{
  await enterWorkspace(page);
  await page.locator('input[type=file]').first().setInputFiles({name:'sample.bru',mimeType:'text/plain',buffer:Buffer.from('meta {\n name: Sample request\n type: http\n seq: 1\n}\nget {\n url: https://example.com\n body: none\n auth: none\n}\nscript:pre-request {\n req.setHeader("X-Test", "yes");\n}')});
- await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('Sample request');
+ await expectCurrentRequest(page,'Sample request');
  await page.getByRole('radio',{name:'Pre Script',exact:true}).check();
  await expect(page.getByRole('textbox',{name:'preScript',exact:true})).toHaveValue(/setHeader/);
 });
@@ -102,18 +115,18 @@ test('disk collection detects external edits and preserves drafts on conflicts',
  await page.addInitScript(({text})=>{let source=text;let version='v1';window.changeApiFile=()=>{const doc=JSON.parse(source);doc.requests[0].name='External version';source=JSON.stringify(doc);version='v2';};window.__TAURI_INTERNALS__={invoke:async(command,args)=>{if(command==='api_open_collection_file'||command==='api_reload_collection_file')return {id:'file-handle',name:'workspace.json',text:source,version};if(command==='api_save_collection_file'){if(args.request.expectedVersion!==version)throw {code:'api_file_conflict',message:'集合文件已被外部修改，请先重新载入。'};source=args.request.text;return {id:'file-handle',name:'workspace.json',text:source,version:'v3'};}return null;}};},{text});
  await enterWorkspace(page);
  await openCollectionFromOverview(page);
- await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('Disk request');
- await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('Unsaved draft');
+ await expectCurrentRequest(page,'Disk request');
+ await renameCurrentRequest(page,'Unsaved draft');
  await page.evaluate(()=>window.changeApiFile());
  await expect(page.locator('.api-disk-status')).toContainText('外部已修改',{timeout:7000});
  await page.getByRole('button',{name:'保存请求',exact:true}).click();
- await expect(page.getByRole('alert')).toContainText('外部修改');await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('Unsaved draft');
+ await expect(page.getByRole('alert')).toContainText('外部修改');await expectCurrentRequest(page,'Unsaved draft');
  await page.getByRole('button',{name:'重新载入',exact:true}).click();await page.getByRole('button',{name:'确认',exact:true}).click();
- await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('External version');
+ await expectCurrentRequest(page,'External version');
 });
 
 test('network configuration and multipart attachments reach native IPC',async({page})=>{
- await page.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:async(command,args)=>{if(command==='api_send_request'){if(args.request.options.timeoutMs!==1500||args.request.options.multipart[0].dataBase64!=='AAH/')throw new Error('Transport options missing');return {status:200,headers:[['content-type','application/octet-stream']],body:'',bodyBase64:'AP8B',isBinary:true,elapsedMs:1,size:3};}return null;}};});
+ await page.addInitScript(()=>{window.isTauri=true;window.__TAURI_INTERNALS__={invoke:async(command,args)=>{if(command==='api_save_response_file'){window.savedBinary=args.request;return true;}if(command==='api_send_request'){if(args.request.options.timeoutMs!==1500||args.request.options.multipart[0].dataBase64!=='AAH/')throw new Error('Transport options missing');return {status:200,headers:[['content-type','application/octet-stream']],body:'',bodyBase64:'AP8B',isBinary:true,elapsedMs:1,size:3};}return null;}};});
  await enterWorkspace(page);
  await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.com');
  await page.getByRole('radio',{name:'网络',exact:true}).check();await page.getByRole('spinbutton',{name:'请求超时',exact:true}).fill('1500');
@@ -121,8 +134,9 @@ test('network configuration and multipart attachments reach native IPC',async({p
  await page.getByRole('button',{name:'添加表单字段',exact:true}).click();await page.getByRole('textbox',{name:'表单名称 1',exact:true}).fill('file');
  await page.getByLabel('表单附件 1',{exact:true}).setInputFiles({name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.from([0,1,255])});
  await page.getByRole('button',{name:'发送请求',exact:true}).click();await expect(page.getByRole('button',{name:'下载原始响应',exact:true})).toBeVisible();
- const downloadPromise=page.waitForEvent('download');await page.getByRole('button',{name:'下载原始响应',exact:true}).click();const download=await downloadPromise;
- const stream=await download.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);expect(Buffer.concat(chunks)).toEqual(Buffer.from([0,255,1]));
+ await page.getByRole('button',{name:'下载原始响应',exact:true}).click();
+ const naming=page.getByRole('dialog',{name:'下载文件',exact:true});await expect(naming.getByRole('textbox',{name:'下载文件名',exact:true})).toHaveValue('response.bin');await naming.getByRole('button',{name:'下载',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>window.savedBinary)).toEqual({name:'response.bin',contents:'AP8B',encoding:'base64'});
 });
 
 test('Postman import is intentionally unsupported',async({page})=>{
@@ -199,7 +213,7 @@ test('nested tree context targets, keyboard, clone, rename, creation and cascadi
  await treeMenu(page,'资料','重命名');await page.getByRole('textbox',{name:'节点名称',exact:true}).fill('档案');await page.getByRole('button',{name:'确定',exact:true}).click();await expect(page.getByRole('button',{name:'档案',exact:true})).toBeVisible();
  await treeMenu(page,'用户','克隆');await expect(page.getByRole('button',{name:'用户 副本',exact:true})).toBeVisible();
  await treeMenu(page,'用户 副本','新建文件夹');await page.getByRole('textbox',{name:'节点名称',exact:true}).fill('测试');await page.getByRole('button',{name:'确定',exact:true}).click();
- await treeMenu(page,'测试','新建请求');await page.getByRole('textbox',{name:'节点名称',exact:true}).fill('新请求');await page.getByRole('button',{name:'确定',exact:true}).click();await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('新请求');
+ await treeMenu(page,'测试','新建请求');await page.getByRole('textbox',{name:'节点名称',exact:true}).fill('新请求');await page.getByRole('button',{name:'确定',exact:true}).click();await expectCurrentRequest(page,'新请求');
  await treeMenu(page,'用户 副本','删除文件夹');await page.getByRole('button',{name:'取消',exact:true}).click();await expect(page.getByRole('button',{name:'用户 副本',exact:true})).toBeVisible();
  await treeMenu(page,'用户 副本','删除文件夹');await page.getByRole('button',{name:'确认',exact:true}).click();await expect(page.getByRole('button',{name:'用户 副本',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'档案',exact:true})).toBeVisible();
  await saveWorkspace(page);
@@ -207,7 +221,7 @@ test('nested tree context targets, keyboard, clone, rename, creation and cascadi
 });
 
 test('folder runner and generated exports operate on context target rather than selected request',async({page})=>{
- await seedTree(page);await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('支付检查');
+ await seedTree(page);await expectCurrentRequest(page,'支付检查');
  await treeMenu(page,'头像','忽略');await treeMenu(page,'用户','运行');await expect(page.locator('.api-history>div')).toHaveCount(1);await treeMenu(page,'头像','取消忽略');await page.evaluate(()=>window.apiRequested=[]);await treeMenu(page,'用户','运行');await expect(page.locator('.api-history>div')).toHaveCount(2);expect(await page.evaluate(()=>window.apiRequested)).toEqual(['https://dev.example.test/profile','https://example.test/avatar']);
  await treeMenu(page,'订单服务','导出 OpenAPI');await expect(page.locator('.api-generated')).toContainText('openapi');await expect(page.locator('.api-generated')).not.toContainText('/payment');
  await treeMenu(page,'用户','生成文档');await expect(page.locator('.api-generated')).toContainText('用户详情');await expect(page.locator('.api-generated')).not.toContainText('支付检查');
@@ -255,17 +269,17 @@ test('right-click deletion removes the targeted request and leaves the last-requ
  await page.getByRole('dialog').getByRole('button',{name:/^(确认|删除)$/}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await expect(page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true})).toBeFocused();
  await page.screenshot({path:'/tmp/dssh-api-empty-dark.png',fullPage:true});await page.evaluate(()=>document.documentElement.dataset.theme='light');await page.screenshot({path:'/tmp/dssh-api-empty-light.png',fullPage:true});await page.setViewportSize({width:600,height:850});await page.screenshot({path:'/tmp/dssh-api-empty-narrow.png',fullPage:true});
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(0);
- await page.getByRole('button',{name:'新建请求',exact:true}).last().click();await expect(page.locator('.api-request-item')).toHaveCount(1);
+ await page.getByRole('button',{name:'新建请求',exact:true}).last().click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
 });
 
-test('right-click deletion targets an inactive request and toolbar deletion shares the empty state',async({page})=>{
- await seedTree(page);await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('支付检查');
- const target=page.locator('.api-request-item').filter({hasText:'用户详情'});await target.click({button:'right'});await page.getByRole('menuitem',{name:'删除请求',exact:true}).click();await expect(page.getByRole('dialog')).toContainText('用户详情');await page.getByRole('dialog').getByRole('button',{name:'删除',exact:true}).click();await expect(target).toHaveCount(0);await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('支付检查');
+test('right-click deletion targets inactive and current requests and preserves the empty state',async({page})=>{
+ await seedTree(page);await expectCurrentRequest(page,'支付检查');
+ const target=page.locator('.api-request-item').filter({hasText:'用户详情'});await target.click({button:'right'});await page.getByRole('menuitem',{name:'删除请求',exact:true}).click();await expect(page.getByRole('dialog')).toContainText('用户详情');await page.getByRole('dialog').getByRole('button',{name:'删除',exact:true}).click();await expect(target).toHaveCount(0);await expectCurrentRequest(page,'支付检查');
  await saveWorkspace(page);const stored=await page.evaluate(()=>JSON.parse(localStorage.getItem('dssh.api.workspace.v2')));expect(stored.requests).toHaveLength(3);expect(stored.requests.some(r=>r.name==='支付检查')).toBe(true);
  await page.evaluate(()=>localStorage.removeItem('dssh.api.workspace.v2'));await enterWorkspace(page);
  // The seed recreates multiple requests; use a fresh v3 document containing one request.
  await page.evaluate(()=>{const doc=JSON.parse(localStorage.getItem('dssh.api.workspace.v2'));doc.version=3;doc.requests=doc.requests.slice(0,1);localStorage.setItem('dssh.api.workspace.v2',JSON.stringify(doc));});await reloadWorkspace(page);
- await page.getByRole('button',{name:'删除',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'删除',exact:true}).click();await expect(page.getByRole('region',{name:'空请求集合',exact:true})).toBeVisible();await expect(page.locator('.api-request-item')).toHaveCount(0);
+ await requestAction(page,'删除请求');await page.getByRole('dialog').getByRole('button',{name:'删除',exact:true}).click();await expect(page.getByRole('region',{name:'空请求集合',exact:true})).toBeVisible();await expect(page.locator('.api-request-item')).toHaveCount(0);
  await page.keyboard.press('Control+Enter');expect(await page.evaluate(()=>window.apiRequested)).toEqual([]);
 });
 
@@ -277,7 +291,7 @@ test('deleting the last populated folder or collection never creates replacement
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(0);await expect(page.getByRole('button',{name:'订单服务',exact:true})).toBeVisible();
  await treeMenu(page,'订单服务','移除集合');await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();await expect(page.getByRole('treeitem')).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(0);
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.getByRole('treeitem')).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(0);
- await page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(1);
+ await page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
 });
 
 test('own script placeholder executes and extracts a response variable for the next request',async({page})=>{
@@ -298,14 +312,16 @@ test('parameter table checkboxes, descriptions and continuous blank rows preserv
 
 test('address bar generates code, switches language and saves without sending requests',async({page})=>{
  await page.addInitScript(()=>{window.sentFromToolbar=0;window.__TAURI_INTERNALS__={invoke:async command=>{if(command==='api_send_request')window.sentFromToolbar++;return null;}};});
- await enterWorkspace(page);await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/items');await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('工具栏请求');
+ await enterWorkspace(page);await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/items');await renameCurrentRequest(page,'工具栏请求');
  await page.getByRole('radio',{name:'Pre Script',exact:true}).check();await page.getByRole('textbox',{name:'preScript',exact:true}).fill("throw new Error('must not execute during generation');");
- const code=page.getByRole('button',{name:'生成请求代码',exact:true});const save=page.getByRole('button',{name:'保存请求',exact:true});expect((await code.boundingBox()).x).toBeLessThan((await save.boundingBox()).x);
+ const code=page.getByRole('button',{name:'生成请求代码',exact:true});const save=page.getByRole('button',{name:'保存请求',exact:true});const copy=page.locator('.api-address').getByRole('button',{name:'复制请求',exact:true});expect((await code.boundingBox()).x).toBeLessThan((await copy.boundingBox()).x);expect((await copy.boundingBox()).x).toBeLessThan((await save.boundingBox()).x);
  await code.click();const dialog=page.getByRole('dialog',{name:'生成请求代码',exact:true});await expect(dialog.getByLabel('请求代码',{exact:true})).toContainText('curl');await dialog.getByRole('button',{name:'代码语言',exact:true}).click();await page.getByRole('option',{name:'Python · requests',exact:true}).click();await expect(dialog.getByLabel('请求代码',{exact:true})).toContainText('import requests');
  await page.screenshot({path:'/tmp/dssh-api-code-dialog-dark.png',fullPage:true});await page.evaluate(()=>document.documentElement.dataset.theme='light');await page.screenshot({path:'/tmp/dssh-api-code-dialog-light.png',fullPage:true});await page.setViewportSize({width:600,height:850});await page.screenshot({path:'/tmp/dssh-api-code-dialog-narrow.png',fullPage:true});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
- const downloading=page.waitForEvent('download');await dialog.getByRole('button',{name:'下载',exact:true}).click();expect((await downloading).suggestedFilename()).toBe('request.py');await page.keyboard.press('Escape');await expect(code).toBeFocused();
- expect(await page.evaluate(()=>window.sentFromToolbar)).toBe(0);await save.click();await reloadWorkspace(page);await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('工具栏请求');expect(await page.evaluate(()=>window.sentFromToolbar)).toBe(0);
+ await dialog.getByRole('button',{name:'下载',exact:true}).click();const naming=page.getByRole('dialog',{name:'下载文件',exact:true});await expect(naming.getByRole('textbox',{name:'下载文件名',exact:true})).toHaveValue('request.py');
+ const downloading=page.waitForEvent('download');await naming.getByRole('button',{name:'下载',exact:true}).click();expect((await downloading).suggestedFilename()).toBe('request.py');await expect(dialog.getByRole('button',{name:'下载',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(code).toBeFocused();
+ expect(await page.evaluate(()=>window.sentFromToolbar)).toBe(0);await save.click();await reloadWorkspace(page);await expectCurrentRequest(page,'工具栏请求');expect(await page.evaluate(()=>window.sentFromToolbar)).toBe(0);
  await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('{{missing}}');await code.click();await expect(page.getByRole('dialog').getByRole('alert')).toContainText('环境变量未定义');await page.keyboard.press('Escape');
+ await copy.click();await expectCurrentRequest(page,'工具栏请求 副本');await expect(page.getByRole('textbox',{name:'请求地址',exact:true})).toHaveValue('{{missing}}');await page.getByRole('radio',{name:'Pre Script',exact:true}).check();await expect(page.getByRole('textbox',{name:'preScript',exact:true})).toHaveValue(/must not execute/);expect(await page.evaluate(()=>window.sentFromToolbar)).toBe(0);
 });
 
 async function createCollectionFromToolbar(page,name){await page.locator('.api-library').getByRole('button',{name:'新建集合',exact:true}).click();await expect(page.getByRole('dialog',{name:'新建集合',exact:true})).toBeVisible();await page.getByRole('textbox',{name:'节点名称',exact:true}).fill(name);await page.getByRole('button',{name:'确定',exact:true}).click();await expect(page.locator('.api-workspace')).toHaveAttribute('aria-busy','false');}
@@ -314,11 +330,11 @@ async function createFolderFromToolbar(page,name){await page.locator('.api-libra
 test('overview, icon creation, animated search and request tabs follow the workbench state',async({page})=>{
  await page.goto('/tests/api/index.html');await expect(page.getByRole('button',{name:'总览',exact:true})).toHaveAttribute('aria-pressed','true');await expect(page.getByRole('button',{name:'环境',exact:true})).toBeVisible();await expect(page.getByRole('tab')).toHaveCount(0);await expect(page.getByRole('button',{name:'运行 Collection',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:/保存集合/})).toHaveCount(0);
  await createCollectionFromToolbar(page,'账户服务');await createFolderFromToolbar(page,'用户');await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('dssh.api.workspace.v2')).collections[0].folders[0].name)).toBe('用户');await treeMenu(page,'账户服务','生成文档');await expect(page.getByRole('dialog',{name:'生成的文件',exact:true})).toContainText('账户服务');await page.keyboard.press('Escape');await expect(page.getByRole('tab')).toHaveCount(0);
- await page.locator('.api-library').getByRole('button',{name:'新建请求',exact:true}).click();await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('登录');await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/login');await expect(page.getByRole('tab')).toHaveCount(1);await expect(page.getByRole('button',{name:'总览',exact:true})).toHaveCount(0);expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('dssh.api.workspace.v2')).requests.length)).toBe(0);
+ await page.locator('.api-library').getByRole('button',{name:'新建请求',exact:true}).click();await renameCurrentRequest(page,'登录');await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/login');await expect(page.getByRole('tab')).toHaveCount(1);await expect(page.getByRole('button',{name:'总览',exact:true})).toHaveCount(0);expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('dssh.api.workspace.v2')).requests.length)).toBe(0);await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);
  const search=page.locator('.api-search-reveal');const closed=await search.boundingBox();await page.locator('.api-library').getByRole('button',{name:'搜索请求',exact:true}).hover();await page.waitForTimeout(200);expect((await search.boundingBox()).width).toBeGreaterThan(closed.width+80);await page.getByRole('textbox',{name:'搜索请求',exact:true}).fill('登录');await expect(page.locator('.api-request-item')).toHaveCount(1);await page.getByRole('textbox',{name:'搜索请求',exact:true}).fill('');await page.getByRole('textbox',{name:'请求地址',exact:true}).click();await page.mouse.move(700,400);await page.waitForTimeout(200);expect((await search.boundingBox()).width).toBeLessThan(40);
  await page.getByRole('button',{name:'关闭请求 登录',exact:true}).click();await expect(page.getByRole('button',{name:'总览',exact:true})).toBeVisible();await page.locator('.api-request-item').filter({hasText:'登录'}).click();await expect(page.getByRole('textbox',{name:'请求地址',exact:true})).toHaveValue('https://example.test/login');
- await page.getByRole('button',{name:'新建请求标签',exact:true}).click();await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('查询用户');await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/users');await expect(page.getByRole('tab')).toHaveCount(2);await page.getByRole('tab').first().focus();await page.keyboard.press('End');await expect(page.getByRole('tab').last()).toBeFocused();
- await page.getByRole('button',{name:'关闭请求 查询用户',exact:true}).click();await page.getByRole('button',{name:'关闭请求 登录',exact:true}).click();await expect(page.getByRole('button',{name:'环境',exact:true})).toBeVisible();await page.getByRole('button',{name:'环境',exact:true}).click();await expect(page.getByRole('region',{name:'环境管理',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'新建请求标签',exact:true}).click();await renameCurrentRequest(page,'查询用户');await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/users');await expect(page.getByRole('tab')).toHaveCount(2);await page.getByRole('tab').first().focus();await page.keyboard.press('End');await expect(page.getByRole('tab').last()).toBeFocused();
+ await expect(page.locator('.api-request-item')).toHaveCount(1);await page.getByRole('button',{name:'关闭请求 查询用户',exact:true}).click();await expect(page.getByRole('tab',{name:'查询用户',exact:true})).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(1);await page.getByRole('button',{name:'关闭请求 登录',exact:true}).click();await expect(page.getByRole('button',{name:'环境',exact:true})).toBeVisible();await page.getByRole('button',{name:'环境',exact:true}).click();await expect(page.getByRole('region',{name:'环境管理',exact:true})).toBeVisible();
  await page.emulateMedia({reducedMotion:'reduce'});expect(await search.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe('0s');
 });
 
@@ -350,7 +366,7 @@ test('saved requests with identical names restore as separate tabs after reload'
 test('open request tabs display only request names and update immediately on rename',async({page})=>{
  await seedTree(page);await page.locator('.api-request-item').filter({hasText:'用户详情'}).click();
  await expect(page.getByRole('tab')).toHaveCount(2);await expect(page.getByRole('tab',{name:'支付检查',exact:true})).toBeVisible();await expect(page.getByRole('tab',{name:'用户详情',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('tablist',{name:'请求标签',exact:true})).not.toContainText('GET');
- await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('获取当前用户');await expect(page.getByRole('tab',{name:'用户详情',exact:true})).toHaveCount(0);await expect(page.getByRole('tab',{name:'获取当前用户',exact:true})).toBeVisible();await page.getByRole('tab',{name:'支付检查',exact:true}).click();await expect(page.getByRole('textbox',{name:'请求名称',exact:true})).toHaveValue('支付检查');
+ await renameCurrentRequest(page,'获取当前用户');await expect(page.getByRole('tab',{name:'用户详情',exact:true})).toHaveCount(0);await expect(page.getByRole('tab',{name:'获取当前用户',exact:true})).toBeVisible();await page.getByRole('tab',{name:'支付检查',exact:true}).click();await expectCurrentRequest(page,'支付检查');
  await page.getByRole('button',{name:'关闭请求 支付检查',exact:true}).click();await expect(page.getByRole('tab')).toHaveCount(1);await expect(page.getByRole('tab',{name:'获取当前用户',exact:true})).toHaveAttribute('aria-selected','true');await page.screenshot({path:'/tmp/dssh-api-request-names.png',fullPage:true});
 });
 
@@ -368,7 +384,7 @@ test('code preview alone scrolls while toolbar and footer remain visible across 
 });
 
 test('all API dropdowns escape the address toolbar and stay inside the viewport',async({page})=>{
- await enterWorkspace(page);for(const width of [1280,600]){await page.setViewportSize({width,height:720});for(const name of ['请求方法','所属集合','所属文件夹','当前环境']){const trigger=page.getByRole('button',{name,exact:true});await trigger.click();const list=page.getByRole('listbox',{name,exact:true});await expect(list).toBeVisible();const popup=list.locator('..');const rect=await popup.boundingBox();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(width+1);expect(rect.y+rect.height).toBeLessThanOrEqual(720);const first=list.getByRole('option').first();await first.scrollIntoViewIfNeeded();expect(await first.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBeTruthy();await page.keyboard.press('Escape');await expect(trigger).toBeFocused();}}
+ await enterWorkspace(page);for(const width of [1280,600]){await page.setViewportSize({width,height:720});for(const name of ['请求方法','当前环境']){const trigger=page.getByRole('button',{name,exact:true});await trigger.click();const list=page.getByRole('listbox',{name,exact:true});await expect(list).toBeVisible();const popup=list.locator('..');const rect=await popup.boundingBox();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(width+1);expect(rect.y+rect.height).toBeLessThanOrEqual(720);const first=list.getByRole('option').first();await first.scrollIntoViewIfNeeded();expect(await first.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBeTruthy();await page.keyboard.press('Escape');await expect(trigger).toBeFocused();}}
  await page.getByRole('button',{name:'请求方法',exact:true}).click();await page.getByRole('option',{name:'POST',exact:true}).click();await expect(page.getByRole('button',{name:'请求方法',exact:true})).toContainText('POST');
 });
 
@@ -420,7 +436,7 @@ test('narrow and short API windows expose every request dropdown and code dialog
  for(const size of [{width:380,height:760},{width:600,height:420}]){
   await page.setViewportSize(size);
   const url=page.getByRole('textbox',{name:'请求地址',exact:true});await expect.poll(async()=>(await url.boundingBox()).width).toBeGreaterThan(150);
-  for(const name of ['请求方法','所属集合','所属文件夹','当前环境'])await inspectDropdown(page,page,name);
+  for(const name of ['请求方法','当前环境'])await inspectDropdown(page,page,name);
   for(const [tab,name]of [['请求体','请求体格式'],['认证','认证方式'],['代码','代码语言']]){await page.getByRole('radiogroup',{name:'请求编辑',exact:true}).getByRole('radio',{name:tab,exact:true}).check();await inspectDropdown(page,page,name);}
   await page.getByRole('radiogroup',{name:'响应视图',exact:true}).getByRole('radio',{name:'运行结果',exact:true}).check();await inspectDropdown(page,page,'运行报告格式');
   await page.getByRole('button',{name:'生成请求代码',exact:true}).click();const dialog=page.getByRole('dialog',{name:'生成请求代码',exact:true});await inspectDropdown(page,dialog,'代码语言');
@@ -439,6 +455,43 @@ test('compact creation, information, generated-file and long-name confirmation d
  await seedTree(page);await page.setViewportSize({width:380,height:420});
  await treeMenu(page,'订单服务','新建文件夹');let dialog=page.getByRole('dialog',{name:'新建文件夹',exact:true});await assertCompactDialog(page,dialog);await dialog.getByRole('textbox',{name:'节点名称',exact:true}).fill('窄窗口目录');await dialog.getByRole('button',{name:'取消',exact:true}).click();
  await treeMenu(page,'资料','信息');dialog=page.getByRole('dialog',{name:'节点信息',exact:true});await assertCompactDialog(page,dialog);await dialog.getByRole('button',{name:'完成',exact:true}).click();
- await createCollectionFromToolbar(page,'空集合');const close=page.locator('.api-request-tab > .icon-button');while(await close.count())await close.first().click();await treeMenu(page,'空集合','生成文档');dialog=page.getByRole('dialog',{name:'生成的文件',exact:true});await assertCompactDialog(page,dialog);await dialog.locator('.app-dialog__footer').getByRole('button',{name:'关闭',exact:true}).click();
- await page.locator('.api-request-item').filter({hasText:'支付检查'}).click();await page.getByRole('textbox',{name:'请求名称',exact:true}).fill('VeryLongApiRequestName'.repeat(5));await page.getByRole('button',{name:'删除',exact:true}).click();dialog=page.getByRole('dialog',{name:'删除请求',exact:true});await assertCompactDialog(page,dialog);await page.screenshot({path:'/tmp/dssh-api-confirmation-380-420.png',animations:'disabled'});await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await createCollectionFromToolbar(page,'空集合');const close=page.locator('.api-request-tab > .icon-button');while(await close.count())await close.first().click();const emptyCollection=page.getByRole('button',{name:'空集合',exact:true});await emptyCollection.focus();await emptyCollection.press('Shift+F10');const docsAction=page.getByRole('menuitem',{name:'生成文档',exact:true});await docsAction.focus();await expect(docsAction).toBeFocused();await docsAction.press('Enter');dialog=page.getByRole('dialog',{name:'生成的文件',exact:true});await assertCompactDialog(page,dialog);await dialog.locator('.app-dialog__footer').getByRole('button',{name:'关闭',exact:true}).click();
+ await page.locator('.api-request-item').filter({hasText:'支付检查'}).click();await renameCurrentRequest(page,'VeryLongApiRequestName'.repeat(5));await requestAction(page,'删除请求');dialog=page.getByRole('dialog',{name:'删除请求',exact:true});await assertCompactDialog(page,dialog);await page.screenshot({path:'/tmp/dssh-api-confirmation-380-420.png',animations:'disabled'});await dialog.getByRole('button',{name:'取消',exact:true}).click();
+});
+
+test('header suggestions filter, select, accept custom values and persist',async({page})=>{
+ await enterWorkspace(page);
+ await page.getByRole('radio',{name:'请求头',exact:true}).check();
+ const name=page.getByRole('combobox',{name:'请求头名称 1',exact:true});
+ await name.fill('content-t');
+ await expect(page.getByRole('option')).toHaveCount(1);
+ await name.press('ArrowDown');await name.press('Enter');
+ await expect(name).toHaveValue('Content-Type');
+ const value=page.getByRole('combobox',{name:'请求头值 1',exact:true});
+ await value.fill('json');await page.getByRole('option',{name:'application/json',exact:true}).click();
+ await expect(value).toHaveValue('application/json');
+ await name.fill('X-Custom-Header');await name.press('Escape');await value.fill('{{customValue}}');
+ await expect(page.getByRole('listbox')).toHaveCount(0);
+ await saveWorkspace(page);await reloadWorkspace(page);await page.getByRole('radio',{name:'请求头',exact:true}).check();
+ await expect(name).toHaveValue('X-Custom-Header');await expect(value).toHaveValue('{{customValue}}');
+ await expect(page.getByRole('button',{name:'取消请求',exact:true})).toHaveCount(0);
+});
+
+test('common header suggestions stay within narrow settings dialogs',async({page})=>{
+ await seedTree(page);await page.setViewportSize({width:600,height:760});
+ await treeMenu(page,'订单服务','设置');
+ const dialog=page.getByRole('dialog');
+ const name=dialog.getByRole('combobox',{name:'公共请求头名称 1',exact:true});
+ await name.fill('accept');await page.getByRole('option',{name:'Accept 接受的响应格式',exact:true}).click();
+ const value=dialog.getByRole('combobox',{name:'公共请求头值 1',exact:true});await value.click();
+ await expect(page.getByRole('option',{name:'application/json',exact:true})).toBeVisible();
+ for(const theme of ['dark','light']){
+  await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+  await expect.poll(()=>page.getByRole('listbox').evaluate(el=>getComputedStyle(el).opacity)).toBe('1');const menu=await page.getByRole('listbox').boundingBox();expect(menu.x).toBeGreaterThanOrEqual(0);expect(menu.x+menu.width).toBeLessThanOrEqual(600);expect(menu.y+menu.height).toBeLessThanOrEqual(760);
+  await page.screenshot({path:`/tmp/dssh-api-headers-${theme}.png`,animations:'disabled'});
+ }
+ await value.press('Escape');await expect(page.getByRole('listbox')).toHaveCount(0);await expect(dialog).toBeVisible();
+ await value.fill('xml');await value.press('ArrowDown');await value.press('Enter');await expect(value).toHaveValue('application/xml');
+ await dialog.getByRole('button',{name:'完成',exact:true}).click();
+ await treeMenu(page,'订单服务','设置');await expect(page.getByRole('combobox',{name:'公共请求头值 1',exact:true})).toHaveValue('application/xml');
 });
