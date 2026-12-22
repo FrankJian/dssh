@@ -294,7 +294,7 @@ function SidebarFixture(){
  const sidebar=useSidebarDetails('database',false,false);
  return <AppLayout titleBar={null} sidebar={null} sidebarVisible={false}
    sidebarWidth={0} onSidebarWidthChange={()=>{}} rightPanelWidth={0} onRightPanelWidthChange={()=>{}}
-   activityBar={<ActivityBar activeActivity="database" visibleNavigationIcons={['database']}
+   activityBar={<ActivityBar activeActivity="database" visibleNavigationIcons={['sessions','connections','database','tools']}
      onSelectActivity={()=>{}} sidebarCollapsed={sidebar.collapsed} onToggleSidebar={sidebar.toggle}
      sidebarContext="database" rightPanel={null} onToggleRightPanel={()=>{}}
      onNewLocalTerminal={()=>{}} onOpenSettings={()=>{}} onOpenBrowser={()=>{}} onOpenEditor={()=>{}}/>}

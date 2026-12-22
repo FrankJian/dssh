@@ -12658,8 +12658,13 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
   background: color-mix(in srgb, var(--bg-titlebar) var(--glass-chrome-opacity), transparent);
   border-bottom-color: var(--divider);
 }
+/* Keep the rail on an opaque surface. A backdrop-filter here makes WebKit
+   resample adjacent workspace layers when native button tooltips repaint. */
 .activity-bar.is-glass-chrome {
-  background: color-mix(in srgb, var(--bg-activity) var(--glass-chrome-opacity), transparent);
+  background: var(--bg-activity);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  isolation: isolate;
   box-shadow: inset -1px 0 0 var(--divider);
 }
 .activity-bar .icon-button {
