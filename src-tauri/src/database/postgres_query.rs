@@ -171,6 +171,9 @@ pub fn run_bound<'a>(
                 rows_affected: count.to_string(),
             })?;
         }
+        // Extended queries derive columns from Row, not the simple-query
+        // description queue. Drain its side channel only after stream EOF.
+        connection.metadata().clear()?;
         Ok(QuerySummary {
             rows_read: rows,
             truncation,

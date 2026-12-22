@@ -354,7 +354,7 @@ export function FilePane(p: FilePaneProps) {
           >
             <Icon name="filePlus" />
           </IconButton>
-          <IconButton disabled={locked} label="刷新 (F5)" onClick={p.onRefresh}>
+          <IconButton disabled={locked} label="刷新 (F5)" busy={p.isLoading} onClick={p.onRefresh}>
             <Icon name="refresh" />
           </IconButton>
           <IconButton

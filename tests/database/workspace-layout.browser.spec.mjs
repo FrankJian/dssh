@@ -5,13 +5,13 @@ const splitter=page=>page.getByRole('separator',{name:'调整数据库输出高�
 async function models(page){return page.evaluate(async()=>{const {loadMonaco}=await import('/src/sftp/monacoLoader.ts');return (await loadMonaco()).editor.getModels().filter(model=>model.uri.authority==='dssh-database').map(model=>({uri:model.uri.toString(),sql:model.getValue()}));});}
 test('output splitter reverses height, persists geometry, and cancels pointer drags',async({page})=>{
  await connect(page);await page.evaluate(()=>window.databaseFixture.setSql('SELECT synthetic_layout_private;'));const handle=page.getByRole('separator',{name:'调整数据库输出高度',exact:true});
- await handle.focus();await page.keyboard.press('Home');await expect(handle).toHaveAttribute('aria-valuenow','100');await page.keyboard.press('ArrowUp');await expect(handle).toHaveAttribute('aria-valuenow','116');
- let bar=await handle.boundingBox();await page.mouse.move(bar.x+20,bar.y+bar.height/2);await page.mouse.down();await page.mouse.move(bar.x+20,bar.y-80,{steps:10});await page.mouse.up();const value=Number(await handle.getAttribute('aria-valuenow'));expect(value).toBeGreaterThan(190);
+ await handle.focus();await page.keyboard.press('Home');await expect(handle).toHaveAttribute('aria-valuenow','0');await page.keyboard.press('ArrowUp');await expect(handle).toHaveAttribute('aria-valuenow','16');
+ let bar=await handle.boundingBox();await page.mouse.move(bar.x+20,bar.y+bar.height/2);await page.mouse.down();await page.mouse.move(bar.x+20,bar.y-80,{steps:10});await page.mouse.up();const value=Number(await handle.getAttribute('aria-valuenow'));expect(value).toBeGreaterThan(90);
  const stored=await page.evaluate(()=>localStorage.getItem('dssh.database.workbenchGeometry.v1.main'));expect(JSON.parse(stored).tableTop).toBe(value);expect(stored).not.toContain('synthetic_layout_private');
  bar=await handle.boundingBox();await page.mouse.move(bar.x+20,bar.y+bar.height/2);await page.mouse.down();await page.mouse.move(bar.x+20,bar.y+40,{steps:6});await page.keyboard.press('Escape');await page.mouse.up();await expect(handle).toHaveAttribute('aria-valuenow',String(value));expect((await models(page))[0].sql).toBe('SELECT synthetic_layout_private;');
 });
 test('output geometry restores without restoring SQL or sessions and stays window-local',async({page})=>{
- await connect(page);const handle=page.getByRole('separator',{name:'调整数据库输出高度',exact:true});await handle.focus();await page.keyboard.press('Home');await page.reload();expect(await calls(page,'database_open_session')).toHaveLength(0);await page.getByRole('button',{name:'连接',exact:true}).first().click();await expect(handle).toHaveAttribute('aria-valuenow','100');expect((await models(page))[0].sql).toBe('');
+ await connect(page);const handle=page.getByRole('separator',{name:'调整数据库输出高度',exact:true});await handle.focus();await page.keyboard.press('Home');await page.reload();expect(await calls(page,'database_open_session')).toHaveLength(0);await page.getByRole('button',{name:'连接',exact:true}).first().click();await expect(handle).toHaveAttribute('aria-valuenow','0');expect((await models(page))[0].sql).toBe('');
  await connect(page,'&scope=other-window');await expect(handle).toHaveAttribute('aria-valuenow','240');
 });
 for(const theme of ['light','dark'])test(`${theme}: unified SQL tab preserves model, results and assistant across surface and dock changes`,async({page})=>{
@@ -44,4 +44,101 @@ test('SQL tabs reorder among other kinds and bulk close keeps cancelled drafts',
 });
 test('SQL edited while a close confirmation is open must be confirmed again',async({page})=>{
  await connect(page,'&unified=1');await page.evaluate(()=>window.databaseFixture.setSql('SELECT before_close;'));const tab=page.getByRole('tablist',{name:'工作区标签',exact:true}).getByRole('tab',{name:/Synthetic 0/});await tab.hover();await tab.getByRole('button',{name:/关闭/}).click();const dialog=page.getByRole('dialog',{name:'关闭 SQL 会话'});await expect(dialog).toBeVisible();await page.evaluate(()=>window.databaseFixture.setSql('SELECT changed_after_prompt;'));await dialog.getByRole('button',{name:'关闭会话',exact:true}).click();await expect(page.locator('.database-workbench-main > .database-error[role=alert]')).toContainText('SQL 已变化');expect(await calls(page,'database_close_session')).toHaveLength(0);expect((await models(page))[0].sql).toBe('SELECT changed_after_prompt;');
+});
+
+test('dragging output to the bottom hides it without discarding results or the SQL draft',async({page})=>{
+ await connect(page,'&theme=light&editableResult=1');
+ await page.evaluate(()=>window.databaseFixture.setSql('SELECT * FROM orders;'));
+ await page.getByRole('button',{name:'运行选区 / 脚本',exact:true}).click();
+ const output=page.locator('.database-workspace-output');
+ const cell=output.getByRole('gridcell',{name:'alice',exact:true});
+ await expect(cell).toBeVisible();
+ const handle=splitter(page);
+ const bottom=(await output.boundingBox()).y+(await output.boundingBox()).height;
+ const drag=async y=>{
+   const bar=await handle.boundingBox();
+   await page.mouse.move(bar.x+bar.width/2,bar.y+bar.height/2);
+   await page.mouse.down();
+   await page.mouse.move(bar.x+bar.width/2,y,{steps:8});
+   await page.mouse.up();
+ };
+ await drag(bottom-1);
+ await expect(handle).toHaveAttribute('aria-valuenow','0');
+ await expect(output).toBeHidden();
+ await expect(handle).toBeVisible();
+ const bar=await handle.boundingBox();
+ expect(Math.abs(bar.y+bar.height-bottom)).toBeLessThan(2);
+ await drag(bottom-220);
+ await expect(cell).toBeVisible();
+ await handle.press('Home');
+ await expect(output).toBeHidden();
+ await handle.dblclick();
+ await expect(handle).toHaveAttribute('aria-valuenow','240');
+ await expect(cell).toBeVisible();
+ expect((await models(page))[0].sql).toBe('SELECT * FROM orders;');
+ expect(await calls(page,'database_execute_query')).toHaveLength(1);
+});
+
+async function openOrders(page){
+ const tree=page.getByRole('complementary',{name:'数据库资源管理器'});
+ await tree.getByRole('button',{name:'展开 Synthetic 0',exact:true}).click();
+ await tree.getByRole('button',{name:'public',exact:true}).click();
+ await tree.getByRole('button',{name:'orders',exact:true}).click();
+ const table=page.getByRole('region',{name:'public.orders 表标签'});
+ await expect(table.getByRole('grid')).toBeVisible();
+ return {tree,table,ops:page.getByRole('tablist',{name:'数据库操作标签'})};
+}
+test('closing Console keeps tables and pagination until last table releases the session',async({page})=>{
+ await connect(page,'&browseLarge=1');
+ const {tree,table,ops}=await openOrders(page);
+ await table.getByRole('button',{name:'加载下一页',exact:true}).click();
+ await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
+ await tree.getByRole('button',{name:'order_view',exact:true}).click();
+ await ops.getByRole('tab',{name:/Console/}).click();
+ await ops.getByRole('button',{name:'关闭 Console Synthetic 0',exact:true}).click();
+ await expect(ops.getByRole('tab',{name:/Console/})).toHaveCount(0);
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
+ await ops.getByRole('button',{name:'关闭表 orders',exact:true}).click();
+ await expect(ops.getByRole('tab',{name:'order_view'})).toHaveAttribute('aria-selected','true');
+ expect(await calls(page,'database_close_session')).toHaveLength(0);
+ await ops.getByRole('button',{name:'关闭表 order_view',exact:true}).click();
+ await expect(ops.getByRole('tab')).toHaveCount(0);
+ expect(await calls(page,'database_close_session')).toHaveLength(1);
+});
+test('closing Console via unified tab protects drafts and allows generating SQL from retained table',async({page})=>{
+ await connect(page,'&unified=1');
+ await page.evaluate(()=>window.databaseFixture.setSql('SELECT old_draft;'));
+ const {table}=await openOrders(page);
+ const source=page.getByRole('tablist',{name:'工作区标签',exact:true}).getByRole('tab',{name:/Synthetic 0/});
+ for(const name of ['取消','关闭 Console']){
+  await source.hover();
+  await source.getByRole('button',{name:/关闭/}).click();
+  await page.getByRole('dialog',{name:'关闭 Console'}).getByRole('button',{name,exact:true}).click();
+  if(name==='取消')expect((await models(page))[0].sql).toContain('old_draft');
+ }
+ await expect(source).toHaveCount(0);
+ await table.getByRole('button',{name:'生成 SELECT',exact:true}).click();
+ await expect(source).toBeVisible();
+ await expect.poll(async()=>(await models(page))[0]?.sql.trim()).toBe('SELECT "id", "name" FROM "public"."orders";');
+ expect(await calls(page,'database_open_session')).toHaveLength(1);
+});
+test('closing Console cannot leave an open transaction behind a table',async({page})=>{
+ await connect(page,'&transaction=1');
+ const {ops}=await openOrders(page);
+ await ops.getByRole('button',{name:'关闭 Console Synthetic 0',exact:true}).click();
+ await expect(page.getByText(/当前事务尚未结束，请先提交或回滚/)).toBeVisible();
+ await expect(ops.getByRole('tab',{name:/Console/})).toBeVisible();
+ expect(await calls(page,'database_close_session')).toHaveLength(0);
+});
+test('closing Console leaves a table-only session covered by window cleanup',async({page})=>{
+ await connect(page,'&unified=1');
+ await openOrders(page);
+ const source=page.getByRole('tablist',{name:'工作区标签',exact:true}).getByRole('tab',{name:/Synthetic 0/});
+ await source.hover();
+ await source.getByRole('button',{name:/关闭/}).click();
+ await expect(source).toHaveCount(0);
+ expect(await page.evaluate(()=>window.databaseWindowFixture.prepare())).toBe(true);
+ await page.evaluate(()=>window.databaseWindowFixture.commit());
+ expect(await calls(page,'database_close_session')).toHaveLength(1);
 });

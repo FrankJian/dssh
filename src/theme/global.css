@@ -4978,6 +4978,7 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   gap: var(--space-3);
   box-sizing: border-box;
   width: 100%;
+  min-width: max-content;
   height: var(--terminal-completion-row-height);
   overflow: visible;
   padding: 0 10px;
@@ -5016,6 +5017,38 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 
 .terminal-completion__item[aria-selected="true"] .terminal-completion__key {
   visibility: visible;
+}
+
+/* xterm measures individual cells. Keep mixed CJK/Latin runs and helper
+   measurements free of prose shaping and automatic inter-script spacing. */
+.terminal-view .xterm,
+.terminal-color-preview__surface .xterm {
+  text-rendering: auto;
+  text-autospace: no-autospace;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+}
+
+/* Keep the system candidate anchor and the visible preedit aligned. */
+.terminal-view .xterm .xterm-helpers:has(.composition-view.active) {
+  width: 100%;
+  pointer-events: none;
+}
+
+.terminal-view .xterm .composition-view.active,
+.terminal-view .xterm .xterm-helpers:has(.composition-view.active) .xterm-helper-textarea {
+  max-width: 100%;
+  translate: min(0px, calc(var(--terminal-ime-room, 100%) - 100%)) 0;
+}
+
+.terminal-view .xterm .composition-view.active {
+  width: max-content;
+  overflow: hidden;
+  color: var(--terminal-fg, var(--text-strong));
+  background: var(--terminal-bg);
+  box-shadow: inset 0 -1px currentColor;
 }
 
 .terminal-view .xterm {
@@ -12792,3 +12825,18 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 [data-anchored-layer] { animation:anchored-layer-appear var(--motion-fast) ease; }
 @keyframes anchored-layer-appear { from { opacity:0; } to { opacity:1; } }
 @media(prefers-reduced-motion:reduce) { [data-anchored-layer] { animation:none; } }
+
+/* Activation is neutral; pending indicators follow the operation's real state. */
+.button[data-press-feedback], .icon-button[data-press-feedback] {
+  background-image:linear-gradient(var(--accent-soft),var(--accent-soft));
+  box-shadow:inset 0 0 0 1px var(--accent-border);
+}
+.button[aria-busy=true], .icon-button[aria-busy=true] { cursor:progress; color:var(--accent-strong); opacity:.8; background-image:linear-gradient(var(--accent-soft),var(--accent-soft)); }
+.button[aria-busy=true] > svg, .icon-button[aria-busy=true] > svg { animation:action-working 900ms linear infinite; }
+@keyframes action-working { to { rotate:360deg; } }
+@media (prefers-reduced-motion:reduce) {
+  .button[aria-busy=true] > svg, .icon-button[aria-busy=true] > svg { animation:none; opacity:.65; }
+}
+
+.toast { box-sizing:border-box; max-width:min(380px,calc(100vw - 32px)); }
+.toast__message { min-width:0; overflow-wrap:anywhere; }

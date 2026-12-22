@@ -9,6 +9,7 @@ mod grid;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+mod read_pool;
 #[cfg(test)]
 use super::postgres::PostgresConnection;
 #[cfg(test)]
@@ -35,10 +36,13 @@ use std::{
 use zeroize::Zeroizing;
 
 #[derive(Default)]
-struct CatalogOwner(tokio_util::sync::CancellationToken);
+struct CatalogOwner {
+    lifetime: tokio_util::sync::CancellationToken,
+    readers: read_pool::Readers,
+}
 impl Drop for CatalogOwner {
     fn drop(&mut self) {
-        self.0.cancel();
+        self.lifetime.cancel();
     }
 }
 
@@ -568,6 +572,7 @@ impl DatabaseManager {
                 }
                 entry.active = None;
                 entry.connection = None;
+                entry.catalog_owner = CatalogOwner::default();
                 entry.catalog_password = None;
                 entry.handoff = None;
                 entry.browse = None;
@@ -726,7 +731,7 @@ impl DatabaseManager {
                 binding.config,
                 entry.catalog_password.clone(),
                 engine,
-                entry.catalog_owner.0.clone(),
+                entry.catalog_owner.lifetime.clone(),
             )
         };
         let classification = super::safety::classify(engine, &request.sql)?;

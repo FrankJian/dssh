@@ -11,6 +11,19 @@ async function open(page,extra=''){
  await expect(page.getByRole('button',{name:'添加行',exact:true})).toBeEnabled();
 }
 const calls=(page,name)=>page.evaluate(name=>window.databaseFixture.calls.filter(call=>call.command===name),name);
+test('switching output tabs preserves an inline draft rejected by the edit byte budget',async({page})=>{
+ await open(page);
+ await page.getByRole('gridcell',{name:'alice',exact:true}).dblclick();
+ const input=page.getByRole('textbox',{name:'编辑 name',exact:true});
+ const draft='x'.repeat(1024*1024);
+ await input.fill(draft);
+ const tabs=page.getByRole('tablist',{name:'数据库输出标签'});
+ await tabs.getByRole('tab',{name:/^输出/}).click();
+ await tabs.getByRole('tab',{name:'public.orders',exact:true}).click();
+ await expect(input).toBeVisible();
+ expect((await input.inputValue()).length).toBe(draft.length);
+ expect(await calls(page,'database_execute_grid_edit')).toHaveLength(0);
+});
 for(const theme of ['light','dark'])test(`${theme}: pending row, cell editor and context actions retain drafts without writes`,async({page})=>{
  await page.setViewportSize({width:1240,height:850});await open(page,`theme=${theme}`);
  await expect(page.getByRole('button',{name:'当前数据库空间',exact:true})).toHaveCount(0);

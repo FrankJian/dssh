@@ -173,7 +173,7 @@ export default function IpScanTool() {
           ]} />
         </fieldset>
         <div className="ip-scan__actions">
-          <ToolAction icon="refresh" label="刷新网络接口" variant="ghost" disabled={busy || loadingInterfaces} onClick={() => void refreshInterfaces()} />
+          <ToolAction icon="refresh" label="刷新网络接口" variant="ghost" busy={loadingInterfaces} disabled={busy || loadingInterfaces} onClick={() => void refreshInterfaces()} />
           <ToolAction icon="fileInput" label="填入接口所在网段" variant="ghost" disabled={busy || !interfaces.length} onClick={fillSubnet} />
           {busy ? <Button variant="secondary" onClick={stop}><Icon name="stop" />{view.phase === "stopping" ? "重试停止" : "停止"}</Button>
             : <Button variant="primary" onClick={() => void begin()}><Icon name="play" />{view.rows.length ? "重新扫描" : "开始扫描"}</Button>}

@@ -4,7 +4,7 @@ import { openTerminalLink } from "../services/terminalLinkService";
 import { toast } from "../ui/ToastHost";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import type { Terminal } from "@xterm/xterm";
-import { isAppShortcut, matchesShortcut, matchesWheelShortcut } from "../app/shortcuts";
+import { isAppShortcut, shortcutMatcher, matchesWheelShortcut } from "../app/shortcuts";
 import type { TerminalSize, TerminalSnapshot } from "../models";
 import {
   clampFontSize,
@@ -407,6 +407,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
 
   function hideSuggestions() {
+    if (suggestionMenu.hidden) return;
     suggestions = [];
     selectedSuggestion = null;
     suggestionMenu.hidden = true;
@@ -416,18 +417,23 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     suggestionMenu.scrollTop = 0;
   }
 
+  let measureContext: CanvasRenderingContext2D | null | undefined;
   function measureSuggestionWidth() {
-    const context = document.createElement("canvas").getContext("2d");
-    if (!context) {
-      return Math.max(240, Math.max(...suggestions.map((command) => command.length * 8)) + COMPLETION_CHROME_WIDTH);
+    // Size the popup to the first page. Later long commands can scroll
+    // horizontally without making a short prefix measure the entire history.
+    if (measureContext === undefined) measureContext = document.createElement("canvas").getContext("2d");
+    if (measureContext) measureContext.font = window.getComputedStyle(suggestionMenu).font;
+    let width = 0;
+    for (const command of suggestions.slice(0, 6)) {
+      width = Math.max(width, measureContext?.measureText(command).width ?? command.length * 8);
     }
-    context.font = window.getComputedStyle(suggestionMenu).font;
-    return Math.max(240, Math.ceil(Math.max(...suggestions.map((command) => context.measureText(command).width)) + COMPLETION_CHROME_WIDTH));
+    return Math.max(240, Math.ceil(width) + COMPLETION_CHROME_WIDTH);
   }
 
   function positionSuggestions() {
+    if (suggestionMenu.hidden) return;
     const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
-    if (!screen || suggestionMenu.hidden) return;
+    if (!screen) return;
 
     const screenRect = screen.getBoundingClientRect();
     const hostRect = host.getBoundingClientRect();
@@ -471,7 +477,6 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     }
 
     const column = completionStartColumn ?? terminal.buffer.active.cursorX;
-    suggestionMenu.style.maxWidth = "";
     const rowTop = screenRect.top + terminal.buffer.active.cursorY * cellHeight;
     const placement = placeCompletionMenu(
       bounds,
@@ -571,16 +576,21 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     suggestionContent.style.width = `${Math.max(0, desiredSuggestionWidth - 14)}px`;
     suggestionContent.style.height = `${suggestions.length * COMPLETION_ROW_HEIGHT}px`;
     suggestionMenu.scrollTop = 0;
-    renderSuggestionItems();
+    suggestionMenu.scrollLeft = 0;
     positionSuggestions();
   }
 
+  const scrollDisposable = terminal.onScroll(() => {
+    if (suggestionMenu.hidden) return;
+    const buffer = terminal.buffer.active;
+    if (buffer.viewportY !== buffer.baseY) hideSuggestions();
+  });
   suggestionMenu.addEventListener("scroll", renderSuggestionItems);
   const onWindowScroll = (event: Event) => {
     if (event.target !== suggestionMenu) positionSuggestions();
   };
   window.addEventListener("scroll", onWindowScroll, true);
-  window.addEventListener("resize", positionSuggestions);
+  window.addEventListener("resize", scheduleFit);
 
   const onCompletionSettingChange = () => {
     if (!commandCompletionEnabled()) {
@@ -607,7 +617,9 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       const startsLine = !commandInput.atPrompt;
       const startColumn = terminal.buffer.active.cursorX;
       const startRow = terminal.buffer.active.baseY + terminal.buffer.active.cursorY;
-      const command = commandInput.observe(data, visibleCursorLine(), renderedCommand());
+      // Only submission needs the potentially multi-row echoed command.
+      const echoed = /[\r\n]/.test(data) ? renderedCommand() : undefined;
+      const command = commandInput.observe(data, visibleCursorLine(), echoed);
       if (startsLine && commandInput.atPrompt) {
         completionStartColumn = startColumn;
         completionStartRow = startRow;
@@ -639,14 +651,18 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   const dataDisposable = terminal.onData(handleTerminalData);
 
   terminal.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown") {
-      return true;
-    }
+    if (event.type !== "keydown") return true;
+    // Some IMEs keep the physical key code for candidate navigation. xterm
+    // treats a non-229 key as the end of composition and sends it to the PTY.
+    // Leave those keys to the native IME without cancelling browser handling.
+    if (event.keyCode === 229) return true;
+    if (event.isComposing) return false;
 
     // Shortcuts owned by the app window (e.g. the ⌘K/Ctrl+K palette) must not
     // be consumed here: xterm would call stopPropagation() and the global
     // listener would never fire. Returning false makes xterm skip the key.
-    if (isAppShortcut(event)) {
+    const matches = shortcutMatcher(event);
+    if (isAppShortcut(event, matches)) {
       return false;
     }
 
@@ -683,17 +699,17 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       hideSuggestions();
     }
 
-    if (matchesShortcut(event, "increaseTerminalFont")) {
+    if (matches("increaseTerminalFont")) {
       event.preventDefault();
       adjustFontSize(FONT_SIZE_STEP);
       return false;
     }
-    if (matchesShortcut(event, "decreaseTerminalFont")) {
+    if (matches("decreaseTerminalFont")) {
       event.preventDefault();
       adjustFontSize(-FONT_SIZE_STEP);
       return false;
     }
-    if (matchesShortcut(event, "resetTerminalFont")) {
+    if (matches("resetTerminalFont")) {
       event.preventDefault();
       props.onFontSizeChange?.(FONT_SIZE_DEFAULT);
       return false;
@@ -701,7 +717,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
 
     // Copy only when there is a selection; otherwise let the key through so
     // Ctrl+C still sends SIGINT (on Windows/Linux) instead of being swallowed.
-    if (matchesShortcut(event, "copyTerminalSelection")) {
+    if (matches("copyTerminalSelection")) {
       const selection = terminal.getSelection();
       if (selection) {
         event.preventDefault();
@@ -715,7 +731,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       }
     }
 
-    if (matchesShortcut(event, "pasteTerminalClipboard")) {
+    if (matches("pasteTerminalClipboard")) {
       // Let the WebView dispatch its native `paste` event. Reading through
       // navigator.clipboard here makes macOS WebKit show a Paste permission
       // affordance; the capture handler below receives the same data without
@@ -770,12 +786,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
 
   function scheduleFit() {
-    if (restoringSnapshot) {
-      return;
-    }
-    if (resizeFrame !== null) {
-      cancelAnimationFrame(resizeFrame);
-    }
+    if (!container || restoringSnapshot || resizeFrame !== null) return;
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = null;
       // A divider drag resizes every pane on every frame. Those intermediate
@@ -789,6 +800,19 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     });
   }
 
+  // Moving between displays can change xterm's cell metrics without changing
+  // the CSS size of the host. Re-arm the query for the new pixel ratio.
+  let resolution: MediaQueryList | undefined;
+  function watchResolution() {
+    resolution?.removeEventListener("change", onResolutionChange);
+    resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    resolution.addEventListener("change", onResolutionChange);
+  }
+  function onResolutionChange() {
+    watchResolution();
+    scheduleFit();
+  }
+
   const resizeObserver = new ResizeObserver(scheduleFit);
   resizeObserver.observe(host);
   const unsubscribeDragEnd = onPaneDragEnd(() => {
@@ -799,16 +823,53 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     fit();
   });
 
-  // Ctrl + mouse wheel resizes the font. Use a non-passive native listener so
-  // we can suppress the browser's default zoom/scroll behaviour.
+  // xterm consumes wheel events when it can scroll in that direction or
+  // report mouse input. Intercept zoom before the viewport sees the event.
+  let wheelFrame: number | null = null;
+  let pendingSize = FONT_SIZE_DEFAULT;
   function handleWheel(event: WheelEvent) {
-    if (!matchesWheelShortcut(event, "adjustTerminalFontWheel")) {
-      return;
-    }
+    if (!event.deltaY || !matchesWheelShortcut(event, "adjustTerminalFontWheel")) return;
     event.preventDefault();
-    adjustFontSize(event.deltaY < 0 ? FONT_SIZE_STEP : -FONT_SIZE_STEP);
+    event.stopPropagation();
+    if (wheelFrame === null) {
+      pendingSize = props.fontSize ?? FONT_SIZE_DEFAULT;
+      wheelFrame = requestAnimationFrame(() => {
+        wheelFrame = null;
+        if (pendingSize !== (props.fontSize ?? FONT_SIZE_DEFAULT)) {
+          props.onFontSizeChange?.(pendingSize);
+        }
+      });
+    }
+    pendingSize = clampFontSize(pendingSize - Math.sign(event.deltaY) * FONT_SIZE_STEP);
   }
-  host.addEventListener("wheel", handleWheel, { passive: false });
+  function cancelWheel() {
+    if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
+    wheelFrame = null;
+  }
+  host.addEventListener("wheel", handleWheel, { capture: true, passive: false });
+  let preeditRender: ReturnType<Terminal["onRender"]> | undefined;
+  function startPreedit() {
+    hideSuggestions();
+    preeditRender ??= terminal.onRender(alignPreedit);
+  }
+  host.addEventListener("compositionstart", startPreedit, true);
+
+  // xterm has already measured the preedit and copied its geometry to the
+  // native textarea. Shift both together only when the run crosses the edge.
+  function alignPreedit() {
+    const input = terminal.textarea;
+    const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
+    if (!input || !screen) return;
+    const room = parseFloat(screen.style.width) - parseFloat(input.style.left);
+    if (Number.isFinite(room)) host.style.setProperty("--terminal-ime-room", `${Math.max(0, room)}px`);
+  }
+  function clearPreedit() {
+    preeditRender?.dispose();
+    preeditRender = undefined;
+    host.style.removeProperty("--terminal-ime-room");
+  }
+  host.addEventListener("compositionupdate", alignPreedit);
+  host.addEventListener("compositionend", clearPreedit);
 
   function pasteFromClipboard() {
     void navigator.clipboard
@@ -874,6 +935,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     if (!wantsGpu) {
       webgl?.dispose();
       webgl = null;
+      scheduleFit();
       return;
     }
     try {
@@ -882,10 +944,12 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
         addon.dispose();
         if (webgl === addon) {
           webgl = null;
+          scheduleFit();
         }
       });
       terminal.loadAddon(addon);
       webgl = addon;
+      scheduleFit();
     } catch {
       // WebGL may be unavailable in the webview; the DOM renderer still works.
       webgl = null;
@@ -896,6 +960,16 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     const previous = props;
     props = next;
 
+    // A detached DOM renderer would measure glyphs at zero width. Reapply
+    // pending settings once the host has a layout box again.
+    if (opened && !container) return;
+    applyMetrics(next);
+    if (previous.gpuAcceleration !== next.gpuAcceleration) {
+      syncRenderer();
+    }
+  }
+
+  function applyMetrics(next: TerminalLiveProps) {
     if (next.fontSize != null) {
       const size = clampFontSize(next.fontSize);
       if (terminal.options.fontSize !== size) {
@@ -921,20 +995,22 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
         scheduleFit();
       }
     }
-    if (previous.gpuAcceleration !== next.gpuAcceleration) {
-      syncRenderer();
-    }
   }
 
   function attach(nextContainer: HTMLElement, focus: boolean) {
     container = nextContainer;
     nextContainer.appendChild(host);
+    watchResolution();
 
     if (!opened) {
       opened = true;
       // Opening needs a laid-out element: xterm measures the cell size from the
       // DOM, and measuring a detached node yields zero.
       terminal.open(host);
+      syncRenderer();
+      // Parse ordinary output at the visible width, not xterm's default 80
+      // columns. Serialized screens must retain their source geometry first.
+      if (!restoredSnapshot && !isPaneDragging()) fit();
 
       // Repaint output that arrived before this terminal existed, then stream
       // subsequent chunks. Reading the backlog and subscribing happens
@@ -970,11 +1046,14 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       } else {
         terminal.write(welcomeOutput.join("\r\n"));
       }
+    } else {
+      applyMetrics(props);
+      syncRenderer();
+      terminal.refresh(0, terminal.rows - 1);
     }
 
     host.dataset.cursorStyle = terminal.buffer.active.type === "normal"
       ? getTerminalCursorPreferences().cursorStyle : "";
-    syncRenderer();
     if (focus) {
       terminal.focus();
     }
@@ -1000,7 +1079,10 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       return;
     }
     // xterm emits focus-out only if the CLI enabled DECSET 1004.
+    cancelWheel();
+    resolution?.removeEventListener("change", onResolutionChange);
     terminal.blur();
+    clearPreedit();
     container = null;
     hideSuggestions();
     host.remove();
@@ -1010,6 +1092,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   function dispose() {
     instances.delete(key);
     resizeObserver.disconnect();
+    resolution?.removeEventListener("change", onResolutionChange);
     unsubscribeDragEnd();
     if (resizeFrame !== null) {
       cancelAnimationFrame(resizeFrame);
@@ -1019,13 +1102,18 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       window.clearTimeout(cursorRestoreTimer);
       cursorRestoreTimer = null;
     }
-    host.removeEventListener("wheel", handleWheel);
+    cancelWheel();
+    host.removeEventListener("wheel", handleWheel, true);
+    clearPreedit();
+    host.removeEventListener("compositionstart", startPreedit, true);
+    host.removeEventListener("compositionupdate", alignPreedit);
+    host.removeEventListener("compositionend", clearPreedit);
     host.removeEventListener("paste", handlePaste, true);
     host.removeEventListener("contextmenu", handleContextMenu);
     suggestionMenu.removeEventListener("scroll", renderSuggestionItems);
     suggestionMenu.remove();
     window.removeEventListener("scroll", onWindowScroll, true);
-    window.removeEventListener("resize", positionSuggestions);
+    window.removeEventListener("resize", scheduleFit);
     window.removeEventListener("dssh:command-completion-settings", onCompletionSettingChange);
     window.removeEventListener("storage", onCompletionSettingChange);
     window.removeEventListener(commandHistoryClearedEvent, onHistoryCleared);
@@ -1033,6 +1121,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     bufferChangeDisposable.dispose();
     selectionDisposable.dispose();
     dataDisposable.dispose();
+    scrollDisposable.dispose();
     webgl?.dispose();
     webgl = null;
     terminal.dispose();

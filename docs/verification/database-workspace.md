@@ -1,5 +1,74 @@
 # 数据库工作区验证记录
 
+## MySQL 百万行表首屏实测
+
+Apple M5 Pro、24 GiB、macOS 27.3、OrbStack Docker、MySQL 8.4.13、InnoDB 缓冲池 512 MiB、mysql_async 0.37.1（项目补丁）、Rust release 测试程序。本机回环直连、无 TLS 和 SSH。合成表 1,000,000 行、8 列，主键 1 至 1,000,000，含精确小数、可空年龄和日期。首页每次读取 501 行，返回 500 行，JSON 161,858 字节。插入、分析和校验行数后测量，未清空数据库缓存。
+
+[原始数据](mysql-million-samples.csv)每组 30 次，单位毫秒。中位数取第 15、16 个有序值的平均值，P95 取第 29 个。不同组独立执行，行号仅表示组内顺序。保留首个样本。
+
+| 测量路径 | 首次 | 中位数 | P95 |
+| --- | ---: | ---: | ---: |
+| 修复前，目录到首页，含标准输入输出桥接 | 174.25 | 165.44 | 170.35 |
+| 修复后，相同路径 | 14.91 | 13.67 | 14.52 |
+| 独立测量，连接建立 | 8.77 | 3.66 | 4.68 |
+| 已连接，首次打开表至 JSON 就绪 | 34.81 | 15.61 | 18.47 |
+| 同会话重新打开表至 JSON 就绪 | 3.45 | 3.49 | 3.98 |
+| 下一页至 JSON 就绪 | 11.98 | 2.89 | 3.74 |
+| 单独精确计数 | 51.04 | 37.00 | 38.67 |
+| Chrome 点击表名至首行可见估计 | 451.60 | 102.15 | 115.10 |
+| Chrome 收到并解析数据至首行可见估计 | 81.30 | 22.05 | 33.70 |
+
+对照组（base、after）使用相同的标准输入输出测试桥，total 包含并行列和索引目录、首页、序列化和管道传递，page 从收到目录起计。两版均使用真实生成的 SELECT。原先 `ORDER BY id` 命中转为文本的同名别名，MySQL EXPLAIN 为 ALL、估计 995,805 行、Using filesort，30 次首页第 500 行都是 100445。修改为 `ORDER BY bench_users.id` 后命中 PRIMARY、估计 501 行，无 filesort，第 500 行均为 500。对照总耗时中位数下降约 91.7%。
+
+独立后端组（fresh、warm）直接在 Rust 内计时，total 包含并行目录 meta、读取 read 和序列化 json。每轮新会话首次打开、同会话重开、键集翻页并独立统计，核对第二页首尾主键 501、1000 和总数 1000000。计数不阻塞首屏，计时不含前端延迟调度。
+
+浏览器组（click_to_grid、data_to_grid）使用 Chrome 159.0.8154.113 无头模式，1280×800，Vite database-qa。每轮重新加载页面，连接已建立。资源树与窗口使用测试夹具，列、索引和首页通过 Playwright 与标准输入输出桥取得真实 MySQL 数据。用首行单元格出现且有高度后的双 requestAnimationFrame 估算可见时间。首轮 451.6 ms 是最大值，不应以 P95 代表冷启动。此路径未测原生 Tauri IPC、WKWebView、Windows 或远程网络，不替代原生性能验收。
+
+### 手动复测
+
+在独立临时 MySQL 8.4 容器中使用项目合成库及合成用户 `dssh_synthetic`，只绑定本机回环端口。在空库执行[造数脚本](../../tests/database/bench/mysql-million.sql)。以下命令在仓库根目录运行，端口替换为该容器实际映射。专项为显式 ignored 测试，不进入常规 CI。
+
+```sh
+export DSSH_DATABASE_MYSQL_TEST_PORT=32768
+cargo test --manifest-path src-tauri/Cargo.toml --release --lib million_row_mysql_first_page -- --ignored --nocapture
+```
+
+浏览器测量时在独立终端执行 `pnpm exec vite --mode database-qa --host 127.0.0.1 --port 1539 --strictPort`。在设置了测试端口的终端运行 `node tests/database/bench/first-page.mjs <release测试可执行文件路径>`，路径取上方 cargo 输出的 lib 测试程序。测试桥只接受固定步骤，不执行浏览器传入的 SQL。
+
+## 直连浏览连接复用（2026-12-22）
+
+Rust 格式和严格 Clippy 检查通过。沙箱限制回环监听导致首轮 22 项失败，允许回环监听后全量回归 513 项通过、29 项忽略。
+
+空闲槽单测用五次连续借还验证仅创建一次模拟资源，并覆盖独占取出、计数隔离、全局容量、丢弃与无人借用时自动过期。挂起回归检查旧生命周期取消。页面完整性回归覆盖前瞻行未交付时拒绝推断末页。
+
+`pnpm test:database-runtime --scenario engines` 的合成引擎专项增加 MySQL/MariaDB 连续三页与回首页的连接 ID 一致性、后台统计连接独立性，以及 PostgreSQL 会话重置后的搜索路径与只读检查。当前 Docker 回环服务不可用，未运行以上实库专项。模拟资源创建次数不能换算为网络延迟或真实数据库连接次数。
+
+## 全面审查与跨引擎正确性修复（2026-12-22）
+
+问题清单、修复依据、dbx 最新源码对照和第三方库复用建议统一维护在[数据库全面审查报告](database-review-2026-12-22.md)。本轮修复 PostgreSQL 翻页文本投影与类型化过滤、SQLite 数值过滤、特殊键类型的回退、浏览超时/连接阶段取消、MySQL SSL/认证错误分类、复合主键索引顺序、宽表列目录续页，以及切换标签时超预算编辑草稿保留。
+
+最终类型检查、生产构建、119 项数据库模块测试、160 项完整页面回归、19 项宽表与编辑专项通过；Rust 格式/严格 Clippy 和完整测试通过（510 passed / 29 ignored）。页面专项与完整回归存在重叠，不合计成独立数量。本机容器运行时不可用，MySQL/MariaDB/PostgreSQL 网络实库及 Windows 原生验收保持未验证；真实 SQLite 临时库与 SQL 构造测试不能替代这些验证。
+
+## MySQL 下一页文本协议错误修复（2026-12-22）
+
+根因：键集分页在有游标时把唯一键的 SELECT 投影切成原生类型，首页却为文本预览。MySQL/MariaDB 的 `exec_iter` 使用预处理二进制协议，原生数值列返回 `Value::Int/UInt`，而此读取通路只接受 NULL 或保真文本字节，触发“数据库未返回预期的文本协议值”。修复使这两个引擎所有分页投影一致使用文本预览；WHERE 中主键仍是原类型比较，参数继续绑定，避免对索引列 CAST 或经 JavaScript 浮点转换游标。PostgreSQL 既有按类型解码路径保持原行为。
+
+新增生成 SQL 回归覆盖 MySQL/MariaDB 首页与下一页投影完全一致、原始主键谓词，以及超过安全整数范围的游标字符串。新增 ignored 实库专项 `synthetic_mysql_mariadb_browse_keyset_preserves_prepared_text_values` 覆盖连续三页 BIGINT UNSIGNED、DECIMAL(30,18)、DATETIME、NULL 与返回第一页。该专项需显式合成引擎端口，不会连接用户已保存的数据库。
+
+本轮格式和严格 Clippy 通过，分页生成 SQL 7 项通过，完整 Rust 回归 507 passed / 29 ignored。实库专项已编译，但本机 Docker/OrbStack 守护进程不可用，尝试启动运行时后仍未取得 socket，因此未执行真实 MySQL/MariaDB 测试。此前浏览器模拟 IPC 不能验证预处理协议的原生返回类型，本次按实际调用链补充了该边界。
+
+## dbx 对照与大表读取优化（2026-12-22）
+
+固定参考版本：[t8y2/dbx @ 9307b2a](https://github.com/t8y2/dbx/tree/9307b2a05608f2ff57e56b0d7e18c0fa5f3755b6)。检查了 `crates/dbx-sql-dialect/src/sql_dialect/table_select.rs`（可选排序、大值预览）、`apps/desktop/src/stores/query/resultCounts.ts`（独立计数、结果归属、并发去重）、`apps/desktop/src/lib/sql/sqlHighlighter.ts`（延迟共享高亮、失败兜底）与 `lib/table/tableDataQueryDefaults.ts`（表级默认条件隔离）。项目声明 Apache-2.0，本轮借鉴机制并独立实现，未复制源码。
+
+定位并修复的开销：无主键表强制按所有显示列排序；后台计数在 COUNT 前重复读取第一页；长文本在完整传回后才受预览约束；MySQL 比较条件对列 CAST 导致索引使用受影响。默认有主键保持完整主键升序，无主键不强加排序；COUNT-only 跳过投影与索引目录探测，独立并发槽不占前台额度；小表完整首屏直接得出行数。大值 SQL 端使用 SUBSTR 预览，再在 DTO 按 UTF-8 边界裁切并标记。完整导出和 Console SQL 不被改写。
+
+合成执行计划对照：macOS 27.3 arm64、SQLite 3.54.0、内存库 100,000 行无主键表（整数加约 132 字符文本），每次取 501 行，7 次取中位数。旧全列排序为 3.572 ms，计划出现 `USE TEMP B-TREE FOR ORDER BY`；新无强制排序预览为 0.132 ms，无临时排序步骤。这是本机生成 SQL 的合成路径对照，不是整个应用、网络 MySQL 或原生 WebView 性能验收，不作为跨平台加速倍数承诺。
+
+最终验证：数据库模块 116 项、数据库浏览器完整回归 159 项通过；类型检查及生产构建通过（既有 chunk/动态导入提示仍存在）；Rust 格式、严格 Clippy 通过，完整测试 506 passed / 28 ignored。新增真实 SQLite 用例用 2 MB 文本验证服务端预览与截断标记；纯计数投影包含不存在的列仍成功返回 COUNT，证明没有执行数据 SELECT。契约回归覆盖无排序与 countOnly 的无效组合，输出 token 回归覆盖 HTML 文本、引用标识符及注释，页面回归核对高亮与后台统计载荷。
+
+已检查 720px 浅色、深色输出截图，保持页面布局及现有语义配色，SQL 使用 React 文本节点高亮并延迟排版，参数独立展示。未重新验证真实 MySQL/MariaDB 大表或 Windows 原生安装包；无索引过滤、用户指定非索引排序和精确 COUNT 仍可能达到超时，保留取消、偏移深度与缓存预算保护。
+
 ## 内容先显示、统计随后加载（2026-12-21）
 
 按后续需求，表标签不再提供手动统计按钮。页面数据成功显示 350ms 后自动提交独立后台计数请求，结果仅更新总行数和页数，不重新接管表格、页码或选区；翻页不等待计数。目标、过滤或刷新代次改变以及标签隐藏时清除定时器、取消任务并忽略旧响应。计数失败只更新统计状态，保留当前页面和前后翻页。

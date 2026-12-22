@@ -536,7 +536,7 @@
 .database-workspace button:disabled [data-icon] {color:var(--icon-muted);}
 .database-workspace [data-database-engine]:not([data-database-engine="unknown"]) {color:var(--icon-object);}
 
-.database-workspace-output {flex:none;min-height:100px;min-width:0;overflow:hidden;padding:0 6px 6px;background:var(--bg-app);}
+.database-workspace-output {flex:none;min-height:0;min-width:0;overflow:hidden;padding:0 6px 6px;background:var(--bg-app);}
 .database-workspace-output[hidden],.database-query-output[hidden],.database-table-output[hidden] {display:none;}
 .database-workspace-output>.database-query-output,.database-workspace-output>.database-table-output {height:100%;min-height:0;box-sizing:border-box;border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden;background:var(--bg-panel);}
 .database-workspace-output .database-result-panel {flex:1;min-height:0;}

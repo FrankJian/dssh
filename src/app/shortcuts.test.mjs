@@ -121,6 +121,10 @@ for (const platform of ['Macintosh', 'Windows NT']) {
         assert(s.matchesShortcut(both, 'previousTab'));
         assert(!s.matchesShortcut(controlEvent, 'previousTab'));
         assert.equal(s.formatShortcut(s.getShortcutBinding('previousTab')), '⌃ ⌘ ←');
+        assert(s.matchesWheelShortcut(controlEvent, "adjustTerminalFontWheel"));
+        assert(s.matchesWheelShortcut({...controlEvent, ctrlKey:false, metaKey:true}, "adjustTerminalFontWheel"));
+        s.setShortcutBinding("adjustTerminalFontWheel", {primary:true, key:"Wheel", shift:true, alt:false});
+        assert(!s.matchesWheelShortcut(controlEvent, "adjustTerminalFontWheel"));
         const wheel = s.bindingFromWheelEvent({...controlEvent});
         assert.equal(wheel.control, true);
         s.setShortcutBinding('adjustTerminalFontWheel', wheel);

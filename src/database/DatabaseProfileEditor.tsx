@@ -14,7 +14,7 @@ import {databaseDefaultPort,databaseEngineAvailable} from "./engineInfo";
 
 type NetworkTarget = Extract<DatabaseTarget, { kind: "network" }>;
 export function newDatabaseConfig(): DatabaseConfig {
-  return { name: "", engine: "postgres", target: { kind: "network", host: "", port: 5432, username: "", database: "", schema: null, tls: { mode: "verifyFull", caFile: null }, sshProfileId: null } };
+  return { name: "", engine: "postgres", target: { kind: "network", host: "", port: 5432, username: "", database: "", schema: null, tls: { mode: "disabled", caFile: null }, sshProfileId: null } };
 }
 
 export function DatabaseProfileEditor({ profiles=[], onChoose, profile, copy = false, sshProfiles, engineInfos, onSaved, onClose }: {

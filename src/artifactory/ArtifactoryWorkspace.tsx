@@ -140,7 +140,7 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
     setError(null);
     try {
       const folder = await artifactoryListFolder(active, repo, path);
-      if (id === folderRequestId.current) setChildren(folder.children ?? []);
+      if (id === folderRequestId.current) {setChildren(folder.children ?? []);toast("目录已刷新", "success");}
     }
     catch (reason) { if (id === folderRequestId.current) setError(message(reason)); }
     finally { if (id === folderRequestId.current) setBusy(false); }
@@ -232,7 +232,7 @@ export function ArtifactoryWorkspace({ sidebarVisible = true }: { sidebarVisible
         <><Icon name="database" width="18" height="18" /><div className="artifactory-heading"><strong>{currentRepo?.key ?? currentProfile?.name ?? "Artifactory"}</strong><span>{currentRepo ? `${currentRepo.type} · ${currentRepo.packageType}` : currentProfile?.baseUrl}</span></div></>
       }>
           {repo && <>
-            <IconButton disabled={busy} onClick={() => void refresh()} label="刷新目录"><Icon name="refresh" width="16" height="16" /></IconButton>
+            <IconButton disabled={busy} onClick={() => void refresh()} busy={busy} label="刷新目录"><Icon name="refresh" width="16" height="16" /></IconButton>
             <IconButton onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); void upload(); }} label="上传文件"><Icon name="upload" width="16" height="16" /></IconButton>
             {selected && (!selected.folder || canArchive) ? <IconButton onClick={() => void download()} label="下载所选项目"><Icon name="download" width="16" height="16" /></IconButton> : null}
             {canArchive ? <IconButton onClick={() => void download(null, true)} label="下载当前目录为 ZIP"><Icon name="fileArchive" width="16" height="16" /></IconButton> : null}

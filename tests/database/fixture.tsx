@@ -128,7 +128,11 @@ mockIPC(async(command,args:Record<string,unknown>)=>{
       profiles=[...profiles.filter(p=>p.id!==profile.id),profile];
       return {profile,credentialCleanupPending:query.has("cleanup")};
     }
-    case "database_test_connection":if(query.has('connectionTestFail'))throw {code:'database_connect',message:'合成连接测试失败。'};return {elapsedMicros:"1200",tlsVerified:!query.has('testUnverified'),tunneled:false};
+    case "database_test_connection": {
+      if(query.has('connectionTestFail'))throw {code:'database_connect',message:'合成连接测试失败。'};
+      const {target}=(args.request as import('../../src/models/database').TestDatabaseConnectionRequest).config;
+      return {elapsedMicros:"1200",tlsVerified:target.kind==='network'&&target.tls.mode==='verifyFull'&&!query.has('testUnverified'),tunneled:false};
+    }
     case "database_catalog": {
       const request=args.request as DatabaseCatalogRequest;
       const cell=(text:string|null)=>({text,truncated:false});
@@ -166,7 +170,13 @@ mockIPC(async(command,args:Record<string,unknown>)=>{
           if(request.query.schema==='sales')return page(['name','kind'],[[cell('customers'),cell('table')]]);
           return page(['name','kind'],[['orders','table'],['order_view','view']].filter(([name,kind])=>matches(name,kind)).map(([name,kind])=>[cell(name),cell(kind)]));
         }
-        case 'columns':return page(['name','ordinal','type','not_null','default_value','pk','hidden'],[[cell('id'),cell('1'),cell('integer'),cell('true'),cell(null),cell('1'),cell('0')],[cell('name'),cell('2'),cell('text'),cell('false'),cell(null),cell('0'),cell('0')]]);
+        case 'columns':{
+          if(query.has('wideTableColumns')){
+            const start=Number(request.query.after??0);const size=Math.min(200,260-start);
+            return {...page(['name','ordinal','type','not_null','default_value','pk','hidden'],Array.from({length:size},(_,offset)=>{const index=start+offset;return [cell(index===0?'id':`field_${index}`),cell(String(index+1)),cell(index===0?'integer':'text'),cell(index===0?'true':'false'),cell(null),cell(index===0?'1':'0'),cell('0')];}),start+size<260?'truncated':'complete'),next:start+size<260?String(start+size):null};
+          }
+          return page(['name','ordinal','type','not_null','default_value','pk','hidden'],[[cell('id'),cell('1'),cell('integer'),cell('true'),cell(null),cell('1'),cell('0')],[cell('name'),cell('2'),cell('text'),cell('false'),cell(null),cell('0'),cell('0')]]);
+        }
         case 'indexes':return page(['index_name','is_unique','is_primary','is_valid','position','column_name','is_key','descending','nulls_first','expression','predicate','definition'],[[cell('orders_pkey'),cell('true'),cell('true'),cell('true'),cell('1'),cell('id'),cell('true'),cell('false'),cell('false'),cell(null),cell(null),cell('CREATE UNIQUE INDEX orders_pkey ON orders(id)')]]);
         case 'foreignKeys':{
           if(query.has('relationEmpty'))return page(['constraint_name','position','column_name','target_schema','target_table','target_column','validated'],[]);
@@ -250,7 +260,9 @@ mockIPC(async(command,args:Record<string,unknown>)=>{
        ...Array.from({length:99},(_,i)=>({name:`column_${i+1}`,typeName:'text',nullable:null,origin:null})),
       ]:Array.from({length:100},(_,i)=>({name:`column_${i}`,typeName:i===0?"int8":"text",nullable:null,origin:null}));
       send({kind:"columns",resultSetId:"1",columns:originColumns});
-      finishQuery=()=>send({kind:"finished",outcome:"cancelled",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:null});
+      finishQuery=()=>query.has("stopUnknown")
+        ? send({kind:"finished",outcome:"unknown",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"unknown",failure:{code:"database_query_cancel_requested",message:"已请求取消。无法核对取消目标身份。"}})
+        : send({kind:"finished",outcome:"cancelled",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:null});
       if(query.has("schemaSwitchFail")&&/^(USE|SET search_path)/i.test(r.sql)){send({kind:"finished",outcome:"failed",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:{code:"database_sql",message:"合成目录切换失败。"}});return identity;}
       if(!r.sql.trim().toLowerCase().startsWith("select")) {send({kind:"affected",statementIndex:0,rowsAffected:"3"});send({kind:"finished",outcome:"done",rowsRead:"0",elapsedMicros:"1000",truncation:null,transactionState:"idle",failure:null});return identity;}
       if(!query.has("hold")) {

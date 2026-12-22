@@ -187,9 +187,10 @@ let state = loadState();
 const listeners = new Set<() => void>();
 let appearanceKind: TerminalThemeKind = "dark";
 
-function applyBackgroundColors(colors: TerminalColors) {
+function applyTerminalColors(colors: TerminalColors) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  root.style.setProperty("--terminal-fg", colors.foreground);
   root.style.setProperty("--terminal-bg", colors.background);
   root.style.setProperty("--terminal-bg-rgb", hexToRgbTriplet(colors.background));
 }
@@ -213,7 +214,7 @@ function readAppearanceKind(): TerminalThemeKind {
 }
 
 appearanceKind = readAppearanceKind();
-applyBackgroundColors(getActiveTerminalColors());
+applyTerminalColors(getActiveTerminalColors());
 
 function notify() {
   for (const listener of listeners) listener();
@@ -221,7 +222,7 @@ function notify() {
 
 function refreshFromStorage() {
   state = loadState();
-  applyBackgroundColors(getActiveTerminalColors());
+  applyTerminalColors(getActiveTerminalColors());
   for (const listener of listeners) listener();
 }
 
@@ -233,7 +234,7 @@ if (typeof window !== "undefined") {
     const next = readAppearanceKind();
     if (next === appearanceKind) return;
     appearanceKind = next;
-    applyBackgroundColors(getActiveTerminalColors());
+    applyTerminalColors(getActiveTerminalColors());
     notify();
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 }
@@ -309,7 +310,7 @@ function persist(next: TerminalThemePreferencesV1) {
     throw new Error("保存终端配色失败，请检查可用存储空间。");
   }
   state = { preferences: parsed, storageError: null, readOnly: false };
-  applyBackgroundColors(getActiveTerminalColors());
+  applyTerminalColors(getActiveTerminalColors());
   notify();
 }
 
@@ -414,7 +415,7 @@ export function resetInvalidTerminalThemeStorage() {
     const preferences = defaultPreferences();
     localStorage.setItem(terminalThemeStorageKey, JSON.stringify(preferences));
     state = { preferences, storageError: null, readOnly: false };
-    applyBackgroundColors(getActiveTerminalColors());
+    applyTerminalColors(getActiveTerminalColors());
     notify();
   } catch {
     throw new Error("重置终端配色失败，请检查应用存储权限。");

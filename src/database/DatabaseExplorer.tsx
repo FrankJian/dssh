@@ -21,11 +21,12 @@ const formatCount=(value:number)=>value.toLocaleString('zh-CN');
  * deliberately reads metadata only; opening a table is a separate explicit
  * action and expanding nodes never executes user SQL.
  */
-export function DatabaseExplorer({profiles,sessions,engines=[],busy,search,onSearch,selectedProfile,onSelect,onConnect,onConsolePicker,onOpen,onOpenDatabase,selectedSessionId,onManage,onRefresh,onNew}:{
+export function DatabaseExplorer({profiles,sessions,engines=[],busy,refreshing=false,search,onSearch,selectedProfile,onSelect,onConnect,onConsolePicker,onOpen,onOpenDatabase,selectedSessionId,onManage,onRefresh,onNew}:{
   profiles:DatabaseProfile[];
   sessions:DatabaseSession[];
   engines:DatabaseEngineInfo[];
   busy:boolean;
+  refreshing?:boolean;
   search:string;
   onSearch:(value:string)=>void;
   selectedProfile:string;
@@ -77,7 +78,7 @@ export function DatabaseExplorer({profiles,sessions,engines=[],busy,search,onSea
     <div className="database-explorer__toolbar" role="toolbar" aria-label="数据库资源管理器操作">
         <IconButton label="新建连接" title="新建连接" disabled={busy} onClick={onNew}><Icon name="plus"/></IconButton>
         <IconButton label="连接管理" title="连接管理" onClick={onManage}><Icon name="settings"/></IconButton>
-        <IconButton label="刷新目录" title="刷新目录" disabled={busy} onClick={()=>{setRevision(value=>value+1);onRefresh();}}><Icon name="refresh"/></IconButton>
+        <IconButton label="刷新目录" title="刷新目录" busy={refreshing} disabled={busy||refreshing} onClick={()=>{setRevision(value=>value+1);onRefresh();}}><Icon name="refresh"/></IconButton>
         <IconButton label="查询控制台" disabled={!selectedProfile||busy} onClick={onConsolePicker}><Icon name="terminalTool"/></IconButton>
 
     </div>

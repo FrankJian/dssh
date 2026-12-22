@@ -15,6 +15,20 @@ use crate::{
 };
 
 static BROWSE_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static BROWSE_COUNTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+async fn wait_browse_cancel(cancel: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel {
+        Some(receiver) => {
+            let _ = receiver.wait_for(|value| *value).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn browse_cancelled() -> AppError {
+    AppError::new("database_browse_cancelled", "表浏览任务已取消。")
+}
 
 fn native_non_null_sort(
     request: &mut DatabaseBrowseRequest,
@@ -54,6 +68,38 @@ impl Drop for BrowseRegistration {
             entry.browse_id = None;
         }
     }
+}
+
+fn clean_reader(connection: &DatabaseConnection) -> bool {
+    !connection.is_closed()
+        && connection.transaction_state() == DatabaseTransactionState::Idle
+        && matches!(connection.metadata_usage(), Ok((0, 0)))
+}
+
+async fn reset_reader(connection: &DatabaseConnection, config: &DatabaseConfig) -> bool {
+    let DatabaseTarget::Network {
+        database,
+        schema,
+        ssh_profile_id: None,
+        ..
+    } = &config.target
+    else {
+        return false;
+    };
+    if !clean_reader(connection) {
+        return false;
+    }
+    let reset = async {
+        match connection {
+            DatabaseConnection::Mysql(mysql) => mysql.reset_reader(database).await,
+            DatabaseConnection::Postgres(pg) => pg.reset_reader(schema.as_deref()).await,
+            DatabaseConnection::Sqlite(_) => Err(changed()),
+        }
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), reset).await,
+        Ok(Ok(()))
+    ) && clean_reader(connection)
 }
 
 impl DatabaseManager {
@@ -130,36 +176,53 @@ impl DatabaseManager {
         &self,
         owner: &str,
         mut request: DatabaseBrowseRequest,
-        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> AppResult<DatabaseBrowsePage> {
-        let (_info, mut config, password, lifetime, engine) = {
+        let (mut config, password, lifetime, engine) = {
             let sessions = self.sessions.lock().map_err(|_| manager_error())?;
             let entry = sessions
                 .get(&request.target.session_id)
                 .filter(|entry| {
                     owns(&entry.info, owner, &request.target.session_generation)
+                        && entry.handoff.is_none()
                         && entry.connection.as_ref().is_some_and(|c| !c.is_closed())
                 })
                 .ok_or_else(changed)?;
             let binding = entry.gate.as_ref().ok_or_else(changed)?.binding();
             (
-                entry.info.clone(),
                 binding.config.clone(),
                 entry.catalog_password.clone(),
-                entry.catalog_owner.0.clone(),
+                entry.catalog_owner.lifetime.clone(),
                 binding.config.engine.known().ok_or_else(changed)?,
             )
         };
-        let _read_slot = BROWSE_READS.try_acquire().map_err(|_| {
+        let slots = if request.count_only {
+            &BROWSE_COUNTS
+        } else {
+            &BROWSE_READS
+        };
+        let _read_slot = slots.try_acquire().map_err(|_| {
             AppError::new(
                 "database_browse_busy",
                 "表浏览任务已达并发上限，请稍后刷新。",
             )
         })?;
-        if matches!(
-            engine,
-            KnownDatabaseEngine::Mysql | KnownDatabaseEngine::Mariadb
-        ) {
+        let mysql_sort = !request.count_only
+            && matches!(
+                engine,
+                KnownDatabaseEngine::Mysql | KnownDatabaseEngine::Mariadb
+            );
+        let typed_filters = engine == KnownDatabaseEngine::Postgres
+            && request.filters.iter().any(|filter| {
+                !matches!(
+                    filter.op,
+                    DatabaseBrowseFilterOp::Contains
+                        | DatabaseBrowseFilterOp::IsNull
+                        | DatabaseBrowseFilterOp::IsNotNull
+                )
+            });
+        let mut filter_info = None;
+        if mysql_sort || typed_filters {
             let columns = self
                 .browse_catalog(
                     owner,
@@ -169,44 +232,87 @@ impl DatabaseManager {
                 )
                 .await?;
             if let Some(info) = column_info(engine, columns.as_ref()) {
-                native_non_null_sort(&mut request, &info);
+                if mysql_sort {
+                    native_non_null_sort(&mut request, &info);
+                }
+                if typed_filters {
+                    filter_info = Some(info);
+                }
             }
         }
-        let unique = self.browse_unique_key(owner, engine, &request).await?;
-        let plan = BrowsePlan::build_with_unique(engine, &request, unique.as_ref())?;
+        let unique = if request.count_only || request.sorts.is_empty() {
+            None
+        } else {
+            self.browse_unique_key(owner, engine, &request).await?
+        };
+        let plan = BrowsePlan::build_with_columns(
+            engine,
+            &request,
+            unique.as_ref(),
+            filter_info.as_ref(),
+        )?;
         // Always an independent, physical read-only connection: browsing never
         // touches the user's transaction, session settings or temporary tables.
         config.read_only = true;
         let ssh = self.ssh_for(&config).await?;
+        let reusable = matches!(
+            &config.target,
+            DatabaseTarget::Network {
+                ssh_profile_id: None,
+                ..
+            }
+        );
+        let checkout = async {
+            if reusable {
+                let idle = {
+                    let mut sessions = self.sessions.lock().map_err(|_| manager_error())?;
+                    let entry = sessions
+                        .get_mut(&request.target.session_id)
+                        .filter(|entry| {
+                            !lifetime.is_cancelled()
+                                && entry.handoff.is_none()
+                                && owns(&entry.info, owner, &request.target.session_generation)
+                        })
+                        .ok_or_else(changed)?;
+                    entry.catalog_owner.readers.slot(request.count_only).take()
+                };
+                if let Some(reader) = idle
+                    && reset_reader(&reader, &config).await
+                {
+                    return Ok(reader);
+                }
+            }
+            // A failed preflight may open a fresh transport. No browse statement
+            // has been sent yet, and read_both below is never retried.
+            DatabaseConnection::connect(
+                config,
+                password.map(|value| (*value).clone()),
+                ssh,
+                self.pool.clone(),
+                self.repository.database_file_path().to_path_buf(),
+            )
+            .await
+        };
         let connection = tokio::select! {
             biased;
             _=lifetime.cancelled()=>return Err(changed()),
-            result=DatabaseConnection::connect(config,password.map(|value|(*value).clone()),ssh,self.pool.clone(),self.repository.database_file_path().to_path_buf())=>result?,
+            _=wait_browse_cancel(&mut cancel)=>return Err(browse_cancelled()),
+            result=checkout=>result?,
         };
         let read = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            read_both(&connection, &plan, usize::from(request.limit)),
+            read_both(
+                &connection,
+                &plan,
+                usize::from(request.limit),
+                request.count_only,
+            ),
         );
-        let result = match cancel {
-            Some(mut cancel) => {
-                tokio::select! {
-                    biased;
-                    _ = cancel.wait_for(|value| *value) => Err(AppError::new(
-                        "database_browse_cancelled",
-                        "表浏览计数已取消。",
-                    )),
-                    result = read => result.map_err(|_| AppError::new(
-                            "database_browse_timeout",
-                            "表浏览超时，请缩小过滤或稍后重试。",
-                        ))?,
-                }
-            }
-            None => read.await.map_err(|_| {
-                AppError::new(
-                    "database_browse_timeout",
-                    "表浏览超时，请缩小过滤或稍后重试。",
-                )
-            })?,
+        let result = tokio::select! {
+            biased;
+            _=lifetime.cancelled()=>Err(changed()),
+            _=wait_browse_cancel(&mut cancel)=>Err(browse_cancelled()),
+            result=read=>result.map_err(|_|AppError::new("database_browse_timeout", "表浏览超时，请缩小过滤或稍后重试。")).and_then(|result|result),
         };
         if result.is_err() {
             // A partially consumed response must never be reused for another page.
@@ -216,11 +322,34 @@ impl DatabaseManager {
             })
             .await;
         }
-        drop(connection);
         let mut result = result?;
-        self.get(owner, &request.target)?;
-        if lifetime.is_cancelled() {
-            return Err(changed());
+        {
+            let mut sessions = self.sessions.lock().map_err(|_| manager_error())?;
+            let entry = sessions
+                .get_mut(&request.target.session_id)
+                .filter(|entry| {
+                    !lifetime.is_cancelled()
+                        && owns(&entry.info, owner, &request.target.session_generation)
+                        && entry.connection.as_ref().is_some_and(|c| !c.is_closed())
+                })
+                .ok_or_else(changed)?;
+            if cancel
+                .as_ref()
+                .is_some_and(|rx| *rx.borrow() || rx.has_changed().is_err())
+            {
+                return Err(browse_cancelled());
+            }
+            if reusable
+                && clean_reader(&connection)
+                && entry.handoff.is_none()
+                && !matches!(&connection, DatabaseConnection::Mysql(mysql) if !mysql.has_idle_capacity())
+            {
+                entry
+                    .catalog_owner
+                    .readers
+                    .slot(request.count_only)
+                    .put(connection);
+            }
         }
         let probe = result.rows.len() > usize::from(request.limit);
         result.rows.truncate(usize::from(request.limit));
@@ -240,6 +369,9 @@ impl DatabaseManager {
             sql: plan.sql.clone(),
             parameters: plan.params.clone(),
         }];
+        if request.count_only {
+            statements.clear();
+        }
         if let Some(sql) = &plan.count_sql {
             statements.push(crate::models::database_browse::DatabaseBrowseStatement {
                 sql: sql.clone(),
@@ -296,13 +428,17 @@ impl DatabaseManager {
             return Ok(None);
         };
         let postgres_types = if engine == KnownDatabaseEngine::Postgres {
-            keys.iter()
+            let types = keys
+                .iter()
                 .map(|name| {
                     info.get(name)
                         .and_then(|(type_name, _)| postgres_type(type_name))
-                        .unwrap_or_default()
                 })
-                .collect()
+                .collect::<Option<Vec<_>>>();
+            let Some(types) = types else {
+                return Ok(None);
+            };
+            types
         } else {
             keys.iter().map(|_| String::new()).collect()
         };
@@ -378,8 +514,13 @@ async fn read_both(
     connection: &DatabaseConnection,
     plan: &BrowsePlan,
     limit: usize,
+    count_only: bool,
 ) -> AppResult<BrowseRows> {
-    let rows = read_set(connection, &plan.sql, &plan.params, limit).await?;
+    let rows = if count_only {
+        Vec::new()
+    } else {
+        read_set(connection, &plan.sql, &plan.params, limit).await?
+    };
     let count = match &plan.count_sql {
         Some(count) => read_count(connection, count, &plan.count_params).await?,
         None => None,
@@ -442,8 +583,22 @@ async fn read_set(
         )
         .await;
     flow.close()?;
-    result?;
-    collected.into_inner().map_err(|_| browse_result())
+    let summary = result?;
+    let rows = collected.into_inner().map_err(|_| browse_result())?;
+    check_page_complete(summary.rows_read, rows.len())?;
+    Ok(rows)
+}
+
+fn check_page_complete(read: u64, delivered: usize) -> AppResult<()> {
+    // A truncated cell still occupies a row. A missing batch, including the
+    // lookahead row, must never be interpreted as the end of the table.
+    if read != delivered as u64 {
+        return Err(AppError::new(
+            "database_browse_page_limit",
+            "单页数据超过容量限制，请减少浏览列或缩小筛选范围。",
+        ));
+    }
+    Ok(())
 }
 
 async fn read_count(
@@ -539,12 +694,22 @@ fn push_batch(
             let end = column.ends[row] as usize;
             let bytes = data[index].get(start..end).ok_or_else(browse_result)?;
             let is_null = column.nulls[row / 8] & (1 << (row % 8)) != 0;
-            let truncated = column.truncated[row / 8] & (1 << (row % 8)) != 0;
-            let text = if is_null {
+            let mut truncated = column.truncated[row / 8] & (1 << (row % 8)) != 0;
+            let mut text = if is_null {
                 None
             } else {
                 Some(String::from_utf8(bytes.to_vec()).map_err(|_| browse_result())?)
             };
+            if let Some(value) = &mut text
+                && value.len() > 4096
+            {
+                let mut end = 4096;
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                value.truncate(end);
+                truncated = true;
+            }
             cells.push(DatabaseCatalogCell { text, truncated });
         }
         if rows.len() < cap {
@@ -569,6 +734,72 @@ mod tests {
         sqlite_tests::{open, setup},
     };
 
+    #[test]
+    fn missing_lookahead_is_not_the_last_page() {
+        assert!(check_page_complete(0, 0).is_ok());
+        assert!(check_page_complete(101, 101).is_ok());
+        assert_eq!(
+            check_page_complete(101, 100).unwrap_err().code,
+            "database_browse_page_limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_numeric_filters_compare_values_instead_of_lexical_text() {
+        let (_directory, _repository, profile, manager) = setup();
+        let session = open(&manager, &profile, "window-a").await;
+        execute(
+            &manager,
+            &session,
+            "INSERT INTO sample VALUES(2,'two'),(10,'ten'),(20,'twenty')",
+            None,
+        )
+        .await
+        .unwrap();
+        let mut req = request(&session);
+        req.filters = vec![DatabaseBrowseFilter {
+            column: "id".into(),
+            op: DatabaseBrowseFilterOp::Gt,
+            value: Some("2".into()),
+        }];
+        req.count = true;
+        let page = manager.browse("window-a", req.clone()).await.unwrap();
+        assert_eq!(page.count.as_deref(), Some("2"));
+        assert_eq!(
+            page.rows
+                .iter()
+                .map(|row| row[0].text.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["10", "20"]
+        );
+        req.count_only = true;
+        let count = manager.browse("window-a", req).await.unwrap();
+        assert_eq!(count.count.as_deref(), Some("2"));
+        assert!(count.rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn count_only_skips_projection_and_default_unsorted_pages_bound_large_values() {
+        let (_directory, _repository, profile, manager) = setup();
+        let session = open(&manager, &profile, "window-a").await;
+        execute(&manager, &session, "DROP TABLE sample;CREATE TABLE sample(id INTEGER,value TEXT);INSERT INTO sample VALUES(2,replace(hex(zeroblob(1000000)),'0','x')),(1,'small')", None).await.unwrap();
+        let mut req = request(&session);
+        req.sorts.clear();
+        let page = manager.browse("window-a", req.clone()).await.unwrap();
+        assert!(!page.statements[0].sql.contains("ORDER BY"));
+        assert!(page.statements[0].sql.contains("SUBSTR("));
+        assert!(page.rows[0][1].truncated);
+        assert!(page.rows[0][1].text.as_ref().unwrap().len() <= 4096);
+        req.count = true;
+        req.count_only = true;
+        req.columns = vec!["missing_projection_column".into()];
+        let page = manager.browse("window-a", req).await.unwrap();
+        assert_eq!(page.count.as_deref(), Some("2"));
+        assert!(page.rows.is_empty());
+        assert_eq!(page.statements.len(), 1);
+        assert!(page.statements[0].sql.contains("COUNT(*)"));
+    }
+
     #[tokio::test]
     async fn mysql_non_null_order_avoids_expression_sort_but_preserves_nullable_order() {
         let (_directory, _repository, profile, manager) = setup();
@@ -590,9 +821,9 @@ mod tests {
             let plan = BrowsePlan::build_with_unique(engine, &request, None).unwrap();
             assert!(
                 plan.sql
-                    .contains("ORDER BY `id` ASC, (`value` IS NULL) ASC")
+                    .contains("ORDER BY `sample`.`id` ASC, (`sample`.`value` IS NULL) ASC")
             );
-            assert!(!plan.sql.contains("(`id` IS NULL)"));
+            assert!(!plan.sql.contains("(`sample`.`id` IS NULL)"));
             assert!(plan.count_sql.is_none());
             assert!(plan.sql.contains("LIMIT 3"));
         }
@@ -614,6 +845,7 @@ mod tests {
             offset: 0,
             limit: 2,
             count: false,
+            count_only: false,
         }
     }
 
@@ -793,8 +1025,9 @@ mod tests {
                 .contains("(\"tenant\" > ? OR (\"tenant\" IS ? AND \"seq\" > ?))")
                 || unique.sql.contains("\"tenant\" > ?")
         );
-        assert!(!unique.sql.contains("CAST(\"tenant\" AS TEXT)"));
-        assert!(!unique.sql.contains("CAST(\"seq\" AS TEXT)"));
+        let predicate = unique.sql.split(" WHERE ").nth(1).unwrap();
+        assert!(!predicate.contains("CAST(\"tenant\" AS TEXT)"));
+        assert!(!predicate.contains("CAST(\"seq\" AS TEXT)"));
 
         // Sorting on a non-unique column stays an OFFSET page.
         let mut unordered = request.clone();
@@ -828,7 +1061,10 @@ mod tests {
                 assert!(page.next.is_none());
                 values.push(page.rows[0][1].text.clone().unwrap());
             }
-            assert_eq!(values, vec!["first", "second", "last"]);
+            // Both leading rows have the same sort key. SQLite may scan the
+            // descending index in reverse, so only their membership is fixed.
+            values[..2].sort();
+            assert_eq!(values, vec!["first", "second", "last"], "{table}");
         }
         // Nullable leading keys are safe only with a proven non-null unique tie-breaker.
         let mut req = request(&session);

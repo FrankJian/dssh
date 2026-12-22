@@ -202,6 +202,18 @@ impl PostgresConnection {
         .map_err(|_| connect_error())?;
         Ok(connection)
     }
+    pub(super) async fn reset_reader(&self, schema: Option<&str>) -> AppResult<()> {
+        self.client
+            .batch_execute("DISCARD ALL")
+            .await
+            .map_err(|_| connect_error())?;
+        self.client.clear_type_cache();
+        initialize(&self.client, schema, true)
+            .await
+            .map_err(|_| connect_error())?;
+        self.metadata().clear()
+    }
+
     /// The caller must fence completion before allowing the successor statement.
     pub async fn cancel(&self) -> AppResult<()> {
         if self.client.is_closed() {
@@ -565,6 +577,21 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        connection
+            .client
+            .batch_execute("SET search_path TO pg_catalog; SET default_transaction_read_only=off")
+            .await
+            .unwrap();
+        connection.reset_reader(Some("public")).await.unwrap();
+        assert_eq!(
+            connection
+                .client
+                .query_one("SHOW search_path", &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            "public"
+        );
         let rows = connection
             .client
             .simple_query("SHOW default_transaction_read_only")

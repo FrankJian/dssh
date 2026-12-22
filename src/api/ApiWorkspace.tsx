@@ -1,3 +1,4 @@
+import {copyToolText} from '../services/toolsService';
 import {useWorkspacePersistence} from './useWorkspacePersistence';
 import {RequestTabs,loadRequestTabs,storeRequestTabs} from './RequestTabs';
 import {WorkspaceOverview} from './WorkspaceOverview';
@@ -234,7 +235,7 @@ export default function ApiWorkspace({sidebarVisible=true,active=true}:{sidebarV
     if(['newRequest','newFolder','rename'].includes(action)){setNameDialog({action,target});setNodeDraft(action==='rename'?(item?.name??(target.path?target.path.split('/').slice(-1)[0]!:c.name)):'');setNodeError('');return;}
     if(action==='info'){setInfo(target);return;}
     if(action==='ignore'){setCollections(current=>current.map(item=>item.id!==c.id?item:{...item,folders:f?item.folders.map(folder=>folder.id===f.id?{...folder,ignored:!folder.ignored}:folder):[...item.folders,{...scope(target.path),ignored:true}]}));return;}
-    if(action==='copy'){const items=libraryRequests.filter(r=>r.collection===c.name&&inside(r.folder,target.path));const text=serializeDocument({version:3,requests:items,collections:[{...c,folders:c.folders.filter(f=>inside(f.name,target.path))}],environments:[]});void navigator.clipboard.writeText(text).then(()=>setNotice('配置已复制')).catch(()=>setError('无法写入剪贴板。'));return;}
+    if(action==='copy'){const items=libraryRequests.filter(r=>r.collection===c.name&&inside(r.folder,target.path));const text=serializeDocument({version:3,requests:items,collections:[{...c,folders:c.folders.filter(f=>inside(f.name,target.path))}],environments:[]});void copyToolText(text).then(()=>setNotice('配置已复制')).catch(()=>setError('无法写入剪贴板。'));return;}
     if(action==='settings'){if(target.path&&!f){const next=scope(target.path);setCollections(current=>current.map(old=>old.id===c.id?{...old,folders:[...old.folders,next]}:old));setScopeDialog({collection:c.id,folder:next.id});}else setScopeDialog({collection:c.id,folder:f?.id});return;}
     if(action==='run'){const first=target.request??libraryRequests.find(r=>r.collection===c.name&&inside(r.folder,target.path))?.id;if(first&&!hasOpenRequests)openRequest(first);setSurface('requests');setView('runner');void send(!target.request,target);return;}
     if(action==='clone'){if(item){duplicateRequest(item);}else{const next=cloneNode(collections,libraryRequests,c.id,target.path);const created=next.requests.filter(request=>!savedIds.has(request.id));setRequests([...next.requests,...requests.filter(request=>!savedIds.has(request.id))]);setCollections(next.collections);setAutomaticRequests(current=>[...current,...created.map(request=>request.id)]);}return;}

@@ -6,8 +6,8 @@ import { EditorMarkdownPreview } from "./EditorPreview";
 import { editorBaseName } from "./editorPaths";
 import type { MarkdownPreviews } from "./useMarkdownPreviews";
 
-export function EditorMarkdownPane({ previews, children, disabled, enabled, onFocus, onClose }: {
-  previews: MarkdownPreviews; children: ReactNode; disabled: boolean; enabled: boolean;
+export function EditorMarkdownPane({ previews, children, disabled, enabled, onFocus, onClose, hasSource }: {
+  previews: MarkdownPreviews; children: ReactNode; disabled: boolean; enabled: boolean; hasSource: boolean;
   onFocus(): void; onClose(id: string): void;
 }) {
   const paneId = useId();
@@ -19,7 +19,8 @@ export function EditorMarkdownPane({ previews, children, disabled, enabled, onFo
   const ratioRef = useRef(ratio); ratioRef.current = ratio;
   const selected = previews.tabs.find((tab) => tab.id === previews.activeId);
   const visible = !!selected;
-  useEffect(() => { cleanup.current?.(); }, [disabled, visible]);
+  const split = visible && hasSource;
+  useEffect(() => { cleanup.current?.(); }, [disabled, visible, hasSource]);
   useEffect(() => () => cleanup.current?.(), []);
   useEffect(() => {
     if (visible && !disabled) pane.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
@@ -46,15 +47,15 @@ export function EditorMarkdownPane({ previews, children, disabled, enabled, onFo
     document.addEventListener("keydown", escape); window.addEventListener("blur", cancel);
   }
   return <div className="editor-text-and-preview" ref={root}>
-    <div className="editor-preview-source" style={{ flex: visible ? ratio : 1 }}>{children}</div>
+    {hasSource || !visible ? <div className="editor-preview-source" style={{ flex: split ? ratio : 1 }}>{children}</div> : null}
     {selected ? <>
-      <div className="editor-split__divider" role="separator" aria-label="调整 Markdown 预览宽度" aria-orientation="vertical" aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round((1 - ratio) * 100)} aria-valuetext={`预览宽度 ${Math.round((1 - ratio) * 100)}%`} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
+      {split ? <div className="editor-split__divider" role="separator" aria-label="调整 Markdown 预览宽度" aria-orientation="vertical" aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round((1 - ratio) * 100)} aria-valuetext={`预览宽度 ${Math.round((1 - ratio) * 100)}%`} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
         title="拖动调整预览宽度，双击恢复默认" onPointerDown={start} onDoubleClick={() => commit(.55)} onKeyDown={(event) => {
           if (disabled) return;
           const next = event.key === "Home" ? .8 : event.key === "End" ? .2 : event.key === "ArrowLeft" ? ratio - .02 : event.key === "ArrowRight" ? ratio + .02 : null;
           if (next !== null) { event.preventDefault(); event.stopPropagation(); commit(next); }
-        }} />
-      <section className="editor-markdown-pane" ref={pane} style={{ flex: 1 - ratio }} aria-label="Markdown 预览分组" onFocusCapture={onFocus}>
+        }} /> : null}
+      <section className="editor-markdown-pane" ref={pane} style={{ flex: split ? 1 - ratio : 1 }} aria-label="Markdown 预览分组" onFocusCapture={onFocus}>
         <div className="editor-group__tabs"><EditorFileTabs activeId={selected.id} itemsKey={JSON.stringify(previews.tabs.map(tab => tab.id))} label="Markdown 预览标签">
           {previews.tabs.map((tab) => {
             const name = editorBaseName(tab.identity.source, tab.identity.path);

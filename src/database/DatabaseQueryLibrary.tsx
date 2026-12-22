@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {DatabaseHistorySummary,DatabaseProfile,SavedDatabaseQuery,SavedDatabaseQuerySummary} from '../models/database';
 import * as api from '../services/database';
 import {Button} from '../ui/Button';
+import {Icon} from '../ui/Icon';
 import {Dialog} from '../ui/Dialog';
 import {SegmentedControl} from '../ui/SegmentedControl';
 import {SettingsSwitch} from '../ui/SettingsSwitch';
@@ -50,7 +51,7 @@ export function DatabaseQueryLibrary({profile,initialSql,initialTab="saved",read
    <p className="database-muted">{profile.config.name}</p>
    <label>SQL 正文<textarea aria-label="SQL 正文" value={form.sql} rows={10} spellCheck={false} onChange={e=>setForm({...form,sql:e.target.value})}/></label>
   </fieldset>:<>
-   <div className="database-library-controls"><SegmentedControl label="查询库分类" value={tab} options={[{value:'saved',label:'收藏',disabled:busy},{value:'history',label:'历史',disabled:busy}]} onChange={value=>{setTab(value);setCursors([null]);}}/><span className="database-muted">{profile.config.name}</span><Button disabled={busy||loading} variant="ghost" onClick={refresh}>刷新</Button></div>
+   <div className="database-library-controls"><SegmentedControl label="查询库分类" value={tab} options={[{value:'saved',label:'收藏',disabled:busy},{value:'history',label:'历史',disabled:busy}]} onChange={value=>{setTab(value);setCursors([null]);}}/><span className="database-muted">{profile.config.name}</span><Button disabled={busy||loading} variant="ghost" onClick={refresh} busy={loading}><Icon name="refresh"/>刷新</Button></div>
    <input type="search" aria-label="搜索查询库" placeholder={tab==='saved'?'搜索收藏名称…':'搜索连接名称或状态…'} value={search} disabled={busy} maxLength={256} onChange={e=>{setSearch(e.target.value);setCursors([null]);}}/>
    {tab==='history'?<div className="database-history-preferences"><label>保存 SQL 正文到历史<SettingsSwitch checked={enabled??false} disabled={enabled===null||busy} onChange={e=>{const value=e.target.checked;if(value)setConfirmation({text:'在本机保存今后提交的完整 SQL？正文可能包含敏感字面量。最多保留 30 天、1,000 条和 8 MiB，可随时关闭或清除。',label:'启用 SQL 历史',operation:async()=>{preferenceEpoch.current++;await api.setDatabaseSqlHistoryEnabled(true);if(mounted.current)setEnabled(true);}});else void act(async()=>{preferenceEpoch.current++;await api.setDatabaseSqlHistoryEnabled(false);if(mounted.current)setEnabled(false);});}}/></label><Button disabled={busy} variant="ghost" onClick={()=>setConfirmation({text:'清除本机所有数据库连接的查询历史？运行中的任务完成后也不会恢复已清除的记录。',label:'清除全部历史',operation:async()=>{await api.clearDatabaseHistory();if(mounted.current)refresh();}})}>清除全部历史</Button></div>:null}
    <div className="database-library-index" aria-label={tab==='saved'?'SQL 收藏列表':'查询历史列表'} aria-busy={loading}>

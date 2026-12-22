@@ -191,7 +191,8 @@ export function catalogStructure(columns:DatabaseCatalogPage|null,indexes:Databa
     .sort((a,b)=>a.primaryPosition-b.primaryPosition)
     .map(column=>column.name);
   const primaryIndex=indexList.find(index=>index.primary);
-  const primaryKey=columnPrimary.length?columnPrimary:primaryWanted?primaryIndex?.columns??[]:[];
+  const indexPrimary=indexes?.status==='complete'&&!indexes.next&&primaryIndex?.columns.length&&(!columnPrimary.length||primaryIndex.columns.length===columnPrimary.length)?primaryIndex.columns:null;
+  const primaryKey=primaryWanted?(indexPrimary??columnPrimary):[];
   const ddlRow=ddl?.rows[0];
   const ddlText=ddlRow?text(ddlRow[ddlRow.length-1])??null:null;
   return {status,note,columns:cols,primaryKey,indexes:indexList,foreignKeys:[...fkGrouped.values()],ddl:ddlText};
@@ -204,7 +205,7 @@ export function browseRequestFromStructure(structure:Pick<CatalogStructure,'colu
   if(!columns.length)return {ok:false,message:'请选择至少一列用于表浏览。'};
   if(columns.length>512)return {ok:false,message:'表浏览最多选择 512 列。'};
   const key=structure.primaryKey.filter(name=>names.has(name));
-  return {ok:true,columns,sorts:(key.length?key:columns).slice(0,8).map(column=>({column,direction:'asc' as const,nulls:'last' as const}))};
+  return {ok:true,columns,sorts:key.slice(0,8).map(column=>({column,direction:'asc' as const,nulls:'last' as const}))};
 }
 
 export interface BrowseFilterDraft {column:string;op:DatabaseBrowseFilterOp;value:string}
@@ -242,7 +243,6 @@ export function browseRequestFromDrafts(
   }
   const fallback=browseRequestFromStructure(structure,columns);
   const sorted=uniqueSorts.length?uniqueSorts:fallback.ok?fallback.sorts:[];
-  if(!sorted.length)return {ok:false,message:'请至少选择一个排序列。'};
   if(sorted.length>8)return {ok:false,message:'表浏览最多 8 个排序列。'};
   return {ok:true,columns,filters,sorts:sorted};
 }

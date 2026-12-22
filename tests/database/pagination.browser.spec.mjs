@@ -2,6 +2,21 @@ import {test,expect} from '@playwright/test';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
+test('opening a wide table follows column metadata pages before requesting data',async({page})=>{
+ await page.goto('/tests/database/index.html?savedPassword=1&browseLarge=1&wideTableColumns=1');
+ const tree=page.getByRole('complementary',{name:'数据库资源管理器'});
+ await tree.getByRole('button',{name:'查询控制台',exact:true}).click();
+ await page.getByRole('dialog',{name:'查询控制台'}).getByRole('button',{name:'新建 Console',exact:true}).click();
+ await tree.getByRole('button',{name:'展开 Synthetic 0',exact:true}).click();
+ await tree.getByRole('button',{name:'public',exact:true}).click();
+ await tree.getByRole('button',{name:'orders',exact:true}).click();
+ const table=page.getByRole('region',{name:'public.orders 表标签'});
+ await expect(table.getByRole('grid')).toHaveAttribute('aria-colcount','261');
+ const requests=await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_browse'&&!call.args.request.count).map(call=>call.args.request));
+ expect(requests[0].columns).toHaveLength(260);
+ expect(requests[0].columns.at(-1)).toBe('field_259');
+});
+
 for(const theme of ['light','dark'])test(`table pages load on demand and reset after filtering (${theme})`,async({page})=>{
  await page.goto(`/tests/database/index.html?savedPassword=1&browseLarge=1&browseCountSlow=1&theme=${theme}`);
  const tree=page.getByRole('complementary',{name:'数据库资源管理器'});
@@ -19,6 +34,8 @@ for(const theme of ['light','dark'])test(`table pages load on demand and reset a
  await table.getByRole('button',{name:'加载下一页',exact:true}).click();
  await expect(table.getByLabel('分页状态')).toContainText('第 2 页');
  await expect(table.getByLabel('分页状态')).toContainText('共 3 页 · 共 1500 行');
+ const counts=await page.evaluate(()=>window.databaseFixture.calls.filter(call=>call.command==='database_browse'&&call.args.request.count).map(call=>call.args.request));
+ expect(counts[0].countOnly).toBe(true);expect(counts[0].sorts).toEqual([]);expect(counts[0].columns).toHaveLength(1);
  await expect(table.getByRole('rowheader',{name:'501',exact:true})).toBeVisible();
  await expect(table.getByRole('button',{name:'显式计数',exact:true})).toHaveCount(0);
  expect((await requests()).at(-1).after).toEqual(['500']);
@@ -37,6 +54,9 @@ for(const theme of ['light','dark'])test(`table pages load on demand and reset a
  await page.setViewportSize({width:720,height:800});
  await expect(table.getByRole('button',{name:'加载下一页',exact:true})).toBeInViewport();
  await page.screenshot({path:join(tmpdir(),`dssh-table-pagination-${theme}.png`),animations:'disabled'});
+ const output=page.getByRole('region',{name:'表操作输出'});
+ await expect(output.locator('.database-sql-output span').first()).toHaveText('SELECT');
+ await expect(output).toContainText('generated_fixture_page');
 });
 
 test('background count failure keeps the loaded page and pagination usable',async({page})=>{

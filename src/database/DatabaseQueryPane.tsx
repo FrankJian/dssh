@@ -36,7 +36,6 @@ const transactionLabels = { idle: "无事务", open: "事务未提交", failed: 
 export interface DatabaseQueryPaneHandle {insertSql(sql:string):void;snapshotHandoff():string;getSql():string;identity():unknown;revision():number;busy():boolean;freeze():void;thaw():void;detach():void;focusSql():void;run(action:"run"|"script"|"current"|"cancel"|"explain"|"save"|"export"):void;openObject(table:string,schema:string|null):void;openSaved(id:string):void;openHistory(id:string):void}
 export function DatabaseQueryPane({ outputHost, session, profile, active, onDirty, editorRatio=.45, onEditorRatioChange, ref, onRunning, initialSql="", handoffSnapshot, onHandoffRestored, onOpenTable, openRequest=null }: {outputHost?:HTMLElement|null;ref?:Ref<DatabaseQueryPaneHandle>;onRunning?:(id:string,running:boolean)=>void;onOpenTable?:(schema:string|null,table:string,filters?:BrowseFilterDraft[],autoLoad?:boolean)=>void;initialSql?:string;handoffSnapshot?:DatabasePaneSnapshot;onHandoffRestored?:(id:string)=>void;editorRatio?:number;onEditorRatioChange?:(ratio:number)=>void; session: DatabaseSession; profile: DatabaseProfile | undefined; active: boolean; openRequest?:{kind:"object"|"saved"|"history";id:string;schema:string|null;table:string;nonce:number}|null; onDirty: (id: string, dirty: boolean) => void }) {
   const openTableRef=useRef(onOpenTable);openTableRef.current=onOpenTable;
-  const invalidated = session.status === "invalidated" || session.status === "closed";
   const [restoredTrimmed]=useState(!!handoffSnapshot?.results.trimmed);
   const [ratio,setRatio]=useState(handoffSnapshot?.layout.ratio??editorRatio);
   const split=useRef<HTMLDivElement>(null);const splitId=useId();
@@ -72,6 +71,9 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   const capabilityEpoch=useRef(0);
   const [store] = useState(() => new DatabaseResultStore());
   useSyncExternalStore(active ? store.subscribe : noopSubscribe, store.snapshot);
+  const stopUnconfirmed = store.terminal?.outcome === "unknown" && store.terminal.failure?.code === "database_query_cancel_requested";
+  const invalidated = stopUnconfirmed || session.status === "invalidated" || session.status === "closed";
+  const cancelRef = useRef<() => void>(() => {});
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<editor.IStandaloneCodeEditor | null>(null);
   const draft = useRef(initialSql);
@@ -113,7 +115,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   const captureHandoff=useRef<()=>string>(()=>{throw new Error("数据库页面尚未准备好。");});
   const paneIdentity=useRef(Symbol());
   const closingBusy=useRef(false);closingBusy.current=running;
-  useImperativeHandle(ref,()=>({insertSql:sql=>{setPaneView("query");insertSql(sql);},identity:()=>paneIdentity.current,revision:()=>view.current?.getModel()?.getVersionId()??0,busy:()=>gridHasPending()||closingBusy.current||submittingRef.current,snapshotHandoff:()=>captureHandoff.current(),freeze:()=>{frozen.current=true;view.current?.updateOptions({readOnly:true});},thaw:()=>{frozen.current=false;view.current?.updateOptions({readOnly:false});},detach:()=>{frozen.current=true;epoch.current++;setRunning(false);setCancelling(false);setSubmitting(false);submittingRef.current=false;view.current?.updateOptions({readOnly:true});},getSql:()=>{const value=draft.current;if(value.length>2*1024*1024||new TextEncoder().encode(value).byteLength>2*1024*1024)throw new Error("SQL 草稿超过复制上限，原标签保留。");return value;},focusSql:()=>view.current?.focus(),run:action=>{if(action==="run")runRef.current();else if(action==="script")void run("selectionOrScript",true);else if(action==="current")currentRef.current();else if(action==="cancel")void cancel();else if(action==="explain")void explain("plan");else if(action==="save")saveRef.current();else exportRef.current();},openObject:(table,schema)=>{if(openTableRef.current){openTableRef.current(schema,table);return;}setStructureTarget({schema,table});setPaneView("structure");},openSaved:id=>{void openSaved(id);},openHistory:id=>{void openHistory(id);}}),[]);
+  useImperativeHandle(ref,()=>({insertSql:sql=>{setPaneView("query");insertSql(sql);},identity:()=>paneIdentity.current,revision:()=>view.current?.getModel()?.getVersionId()??0,busy:()=>gridHasPending()||closingBusy.current||submittingRef.current,snapshotHandoff:()=>captureHandoff.current(),freeze:()=>{frozen.current=true;view.current?.updateOptions({readOnly:true});},thaw:()=>{frozen.current=false;view.current?.updateOptions({readOnly:false});},detach:()=>{frozen.current=true;epoch.current++;setRunning(false);setCancelling(false);setSubmitting(false);submittingRef.current=false;view.current?.updateOptions({readOnly:true});},getSql:()=>{const value=draft.current;if(value.length>2*1024*1024||new TextEncoder().encode(value).byteLength>2*1024*1024)throw new Error("SQL 草稿超过复制上限，原标签保留。");return value;},focusSql:()=>view.current?.focus(),run:action=>{if(action==="run")runRef.current();else if(action==="script")void run("selectionOrScript",true);else if(action==="current")currentRef.current();else if(action==="cancel")cancelRef.current();else if(action==="explain")void explain("plan");else if(action==="save")saveRef.current();else exportRef.current();},openObject:(table,schema)=>{if(openTableRef.current){openTableRef.current(schema,table);return;}setStructureTarget({schema,table});setPaneView("structure");},openSaved:id=>{void openSaved(id);},openHistory:id=>{void openHistory(id);}}),[]);
   useEffect(()=>{if(!active||!browseRequest)return;setObjectBrowser(true);},[active,browseRequest]);
   useEffect(()=>{if(structureTarget)setPaneView("structure");},[structureTarget]);
   useEffect(()=>{
@@ -232,15 +234,22 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   }
   useEffect(()=>{if(active)void refreshCapabilities();return()=>{capabilityEpoch.current++;};},[active,session.id,session.generation]);
   function control(identity: DatabaseQuerySubscription) { return { queryId: identity.queryId, sessionGeneration: identity.sessionGeneration, subscriptionGeneration: identity.subscriptionGeneration }; }
+  cancelRef.current = cancel;
   async function cancel() {
-    if (!store.identity || !running || cancelling) return;
+    if (!store.identity || store.terminal || !running || cancelling) return;
+    const current = epoch.current;
     setCancelling(true);
-    try { await api.cancelDatabaseQuery(control(store.identity)); }
-    catch (error) { if (mounted.current) setError(error instanceof Error ? error.message : "取消失败。"); }
-    finally { if (mounted.current) setCancelling(false); }
+    try {
+      // Acknowledgement only means the request was received. Wait for finished.
+      await api.cancelDatabaseQuery(control(store.identity));
+    } catch {
+      if (!mounted.current || epoch.current !== current || store.terminal) return;
+      setCancelling(false);
+      setError("停止请求未送达，查询可能仍在运行，请重试。");
+    }
   }
   async function run(scope: "selectionOrScript" | "current" = "selectionOrScript", scriptOnly=false,explicitSql?:string) {
-    if(frozen.current || running || submittingRef.current || composing.current || !view.current || !ready)return;
+    if(invalidated || frozen.current || running || submittingRef.current || composing.current || !view.current || !ready)return;
     const model=view.current.getModel();const selection=view.current.getSelection();
     if (!model) return;
     let sql: string;
@@ -267,7 +276,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   }
   async function explain(mode:"plan"|"analyze"){
     if(gridHasPending()){setError("请先提交或还原表格中的更改。");return;}
-    if(frozen.current || running || submittingRef.current || composing.current || !view.current || !ready)return;
+    if(invalidated || frozen.current || running || submittingRef.current || composing.current || !view.current || !ready)return;
     const model=view.current.getModel();const selection=view.current.getSelection();
     if(!model)return;
     let source:string;
@@ -381,7 +390,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
           }
           namespaceChange.current=null;
         }
-        if (event.body.kind === "finished") { setRunning(false); setCancelling(false); if (event.body.failure) setError(event.body.failure.message); }
+        if (event.body.kind === "finished") { setRunning(false); setCancelling(false); if (event.body.failure && event.body.outcome !== "cancelled") setError(event.body.failure.message); }
       } catch (error) {
         setError(error instanceof Error ? error.message : "结果接收失败。");
         if (identity) void api.cancelDatabaseQuery(control(identity)).catch(() => {});
@@ -404,6 +413,9 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
     if(id==="structure")openStructureView();
   };
   const terminal = store.terminal;
+  const stopTitle = cancelling ? "正在等待数据库确认停止…" : engineInfo?.cancellation === "permissionRequired"
+    ? "停止查询（权限未确认，停止失败后可能需要重新连接）"
+    : "停止查询";
   return <section className="database-query-pane" hidden={!active} aria-label={`SQL · ${profile?.config.name ?? "数据库"}`}>
     <div className="database-query-toolbar" role="toolbar" aria-label="Console 操作">
       <div className="database-query-actions" role="group" aria-label="查询执行">
@@ -411,7 +423,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
         <Button variant="ghost" disabled={!ready||running||submitting||!engineInfo?.capabilities.supportsExplain} onClick={()=>void explain("plan")} className="database-icon-only" aria-label="查看计划" title="Explain Plan"><Icon name="gitBranch"/></Button>
         <Button variant="ghost" disabled={!profile||submitting} onClick={()=>setLibrary({initialSql:null,initialTab:"history"})} className="database-icon-only" aria-label="查询历史" title="查询历史"><Icon name="clock"/></Button>
         <span className="database-toolbar-divider"/>
-        <Button variant="ghost" disabled={!running||cancelling||!store.identity} onClick={()=>void cancel()} aria-label={cancelling?"正在取消…":"取消"} title="取消正在运行的语句" className="database-icon-only"><Icon name="stop"/></Button>
+        <Button variant="ghost" disabled={!running||cancelling||!store.identity} onClick={()=>void cancel()} aria-label={cancelling?"正在取消…":"取消"} title={stopTitle} aria-description={stopTitle} className="database-icon-only"><Icon name="stop"/></Button>
       </div>
       <div className="database-query-toolbar__identity" title={profile?.config.name??"数据库会话"}>
         <DatabaseSchemaPicker key={session.id+session.generation} session={session} value={currentSchema} disabled={!ready||invalidated||running||submitting||profile?.config.engine==="sqlite"} onChange={schema=>void changeSchema(schema)}/>
@@ -421,13 +433,13 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
         <Button variant="ghost" disabled={submitting} onClick={()=>setShowCapabilities(true)} className="database-icon-only" aria-label="连接能力" title="连接能力"><Icon name="ellipsis"/></Button>
       </div>
     </div>
-    {engineInfo?.cancellation==="permissionRequired"?<p className="database-warning" role="status">连接时未确认取消权限；停止操作可能隔离会话。</p>:null}
     {paneView==="structure"&&structureTarget?<DatabaseObjectDetail session={session} engine={profile?.config.engine??"postgres"} schema={structureTarget.schema} table={structureTarget.table} onInsert={sql=>{insertSql(sql);setPaneView("query");}} initialFilters={relatedFilters&&relatedFilters.schema===structureTarget.schema&&relatedFilters.table===structureTarget.table?relatedFilters.filters:undefined} autoLoad={!!relatedFilters&&relatedFilters.schema===structureTarget.schema&&relatedFilters.table===structureTarget.table&&relatedFilters.autoLoad} related={!!relatedFilters&&relatedFilters.schema===structureTarget.schema&&relatedFilters.table===structureTarget.table} onOpenRelatedRow={(schema,table,filters)=>{setRelatedFilters({schema,table,filters,autoLoad:false});setStructureTarget({schema,table});}}/>:null}<div hidden={paneView==="structure"} ref={split} className="database-query-split" style={{gridTemplateRows:outputHost?"minmax(0,1fr)":`minmax(80px, ${ratio}fr) 8px minmax(100px, ${1-ratio}fr)`}}><div ref={host} className="database-sql-editor" id={`${splitId}-editor`} />
     {!outputHost&&<DatabaseSplitter value={ratio} container={()=>split.current} controls={`${splitId}-editor ${splitId}-output`} onPreview={setRatio} onCommit={ratio=>onEditorRatioChange?.(ratio)}/>}
     <DatabaseOutputPortal host={outputHost}>
     <div className="database-query-output" hidden={!active} aria-label="数据库输出" id={`${splitId}-output`}>
-    {invalidated?<p className="database-warning" role="status">连接已失效，事务、临时表和执行结果可能未知；请从连接列表重新连接，系统不会自动重放 SQL。</p>:null}
-    {error ? <p className="database-error" role="alert">{error}</p> : null}
+    {invalidated&&!stopUnconfirmed?<p className="database-warning" role="status">连接已失效，事务、临时表和执行结果可能未知；请从连接列表重新连接，系统不会自动重放 SQL。</p>:null}
+    {stopUnconfirmed ? <p className="database-error" role="alert">无法确认查询已停止，执行结果未知。请重新连接并核对结果，系统不会自动重试。</p>
+      : error ? <p className="database-error" role="alert">{error}</p> : null}
     {restoredTrimmed&&store.identity?.queryId.startsWith('handoff-')?<p className="database-warning" role="status">移窗结果受 1 MiB 快照预算限制，部分缓存已裁剪；未重新执行 SQL。</p>:null}
     <div className="database-result-switch" role="tablist" aria-label="数据库输出标签"><strong className="database-output-title">数据库输出</strong>
       <Button variant="ghost" role="tab" aria-selected={resultView==="messages"} onClick={()=>setResultView("messages")}><Icon name="terminalTool"/>输出{store.messages.length?` (${store.messages.length})`:''}</Button>
@@ -438,7 +450,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
       {[...store.sets.values()].filter(set=>set.id===setId||visitedResults.has(set.id)).map(set=><div key={`${store.identity?.queryId}:${set.id}`} className="database-result-tab-panel" hidden={setId!==set.id} role="tabpanel" aria-label={resultSetLabel(set.columns,set.id)}>
         <DatabaseResultGrid store={store} setId={set.id} active={active&&resultView==="results"&&setId===set.id}
           editing={{target,engine:profile?.config.engine??'',enabled:ready&&!running&&!invalidated&&!frozen.current&&store.sets.size===1,onPendingChange:(count,busy)=>gridPendingChanged(set.id,count,busy),refresh:()=>{const sql=store.submittedSql;if(sql)void run("selectionOrScript",false,sql);}}}
-          onRefresh={()=>{const sql=store.submittedSql;if(sql)void run("selectionOrScript",false,sql);}} onCancel={()=>void cancel()} running={running}
+          onRefresh={()=>{const sql=store.submittedSql;if(sql)void run("selectionOrScript",false,sql);}} onCancel={cancel} cancelling={cancelling} stopTitle={stopTitle} running={running}
           exportFull={store.submittedSql?{target,sql:store.submittedSql}:undefined} foreignKeys={resultRelations.edges.length?{edges:resultRelations.edges,open:openRelatedResult}:undefined}/>
       </div>)}
     </div>

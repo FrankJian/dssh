@@ -19,7 +19,7 @@ for(const theme of ['light','dark'])test(`${theme}: output spans explorer and ed
  await page.screenshot({animations:"disabled",path:join(tmpdir(),`dssh-refined-grid-${theme}.png`)});
  await tree.getByRole('button',{name:'连接管理',exact:true}).click();const dialog=page.getByRole('dialog',{name:'编辑数据库连接'});await expect(dialog).toBeVisible();await expect(dialog.getByText('数据源',{exact:true})).toBeVisible();await expect(dialog.getByRole('button',{name:'数据库环境'})).toHaveCount(0);await expect(dialog.getByRole('tab',{name:'常规'})).toHaveAttribute('aria-selected','true');
  await page.screenshot({animations:"disabled",path:join(tmpdir(),`dssh-refined-settings-${theme}.png`)});
- await dialog.getByRole('tab',{name:'SSH / SSL'}).click();await expect(dialog.getByRole('button',{name:'数据库 TLS'})).toBeVisible();await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await dialog.getByRole('tab',{name:'SSH / SSL'}).click();await expect(dialog.getByRole('button',{name:'数据库 TLS'})).toContainText('加密并验证证书和主机名');await dialog.getByRole('button',{name:'取消',exact:true}).click();
  await page.setViewportSize({width:540,height:720});await tree.getByRole('button',{name:'新建连接',exact:true}).click();await expect(page.getByRole('dialog',{name:'新建数据库连接'})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({animations:"disabled",path:join(tmpdir(),`dssh-refined-settings-narrow-${theme}.png`)});expect(errors).toEqual([]);
 });
 test('row numbers support drag, range, disjoint selection and atomic staged bulk deletion',async({page})=>{

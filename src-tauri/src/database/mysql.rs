@@ -43,6 +43,7 @@ enum Job {
     TestSql(String, oneshot::Sender<AppResult<()>>),
     Context(oneshot::Sender<AppResult<DatabaseExecutionContext>>),
     Policy(bool, oneshot::Sender<AppResult<DatabaseExecutionContext>>),
+    ResetReader(String, oneshot::Sender<AppResult<()>>),
     Fence(oneshot::Sender<AppResult<()>>),
     Rollback(oneshot::Sender<AppResult<()>>),
     Run {
@@ -187,7 +188,7 @@ impl MysqlConnection {
         let connection = tokio::time::timeout(Duration::from_secs(15), Conn::new(opts.clone()))
             .await
             .map_err(|_| unavailable())?
-            .map_err(mysql_error)?;
+            .map_err(mysql_connect_error)?;
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
             running: AtomicBool::new(false),
@@ -331,6 +332,20 @@ impl MysqlConnection {
         self.queue(Job::Rollback(s))?;
         r.await.map_err(|_| unavailable())?
     }
+    // Avoid parking workers under pressure. Leave room for the four foreground
+    // browse jobs and one background count within the existing worker budget.
+    pub(super) fn has_idle_capacity(&self) -> bool {
+        WORKERS
+            .get()
+            .is_some_and(|workers| workers.available_permits() >= 5)
+    }
+
+    pub(super) async fn reset_reader(&self, database: &str) -> AppResult<()> {
+        let (s, r) = oneshot::channel();
+        self.queue(Job::ResetReader(database.to_owned(), s))?;
+        r.await.map_err(|_| unavailable())?
+    }
+
     pub async fn fence(&self) -> AppResult<()> {
         let (s, r) = oneshot::channel();
         self.queue(Job::Fence(s))?;
@@ -477,6 +492,36 @@ struct Worker {
     mariadb: bool,
 }
 impl Worker {
+    async fn reset_reader(&mut self, database: &str) -> AppResult<()> {
+        // COM_RESET_CONNECTION keeps the authenticated transport and connection ID.
+        if !self.connection.reset().await.map_err(mysql_error)? {
+            return Err(unavailable());
+        }
+        let (timeout, verify) = if self.mariadb {
+            (
+                "SET SESSION max_statement_time=30",
+                "SELECT DATABASE(), @@SESSION.tx_read_only",
+            )
+        } else {
+            (
+                "SET SESSION max_execution_time=30000",
+                "SELECT DATABASE(), @@SESSION.transaction_read_only",
+            )
+        };
+        self.connection.query_drop(format!(
+            "SET NAMES utf8mb4; SET time_zone='+00:00'; {timeout}; SET SESSION TRANSACTION READ ONLY"
+        )).await.map_err(mysql_error)?;
+        let row: Option<(Option<String>, u8)> = self
+            .connection
+            .query_first(verify)
+            .await
+            .map_err(mysql_error)?;
+        match row {
+            Some((actual, 1)) if actual.as_deref().unwrap_or_default() == database => Ok(()),
+            _ => Err(unavailable()),
+        }
+    }
+
     async fn observe(&mut self) -> AppResult<()> {
         // A dropped QueryResult can leave one already-received server error pending
         // (notably MariaDB 1317). Consume that error, then require a fresh PING OK.
@@ -572,6 +617,9 @@ impl Worker {
                 let result = self.policy(writable).await;
                 let _ = reply.send(result);
             }
+            Job::ResetReader(database, reply) => {
+                let _ = reply.send(self.reset_reader(&database).await);
+            }
             Job::Fence(reply) => {
                 let result = self.observe().await;
                 self.shared.running.store(false, Ordering::Release);
@@ -639,6 +687,30 @@ impl Worker {
         }
     }
 }
+fn mysql_connect_error(error: mysql_async::Error) -> AppError {
+    match error {
+        mysql_async::Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer) => {
+            AppError::new(
+                "database_tls_unsupported",
+                "服务器未启用 SSL/TLS。请启用服务端 TLS，或在连接设置的 SSH/SSL 中明确选择不加密。",
+            )
+        }
+        mysql_async::Error::Io(mysql_async::IoError::Tls(_)) => AppError::new(
+            "database_tls_handshake",
+            "SSL/TLS 握手失败，请检查 CA 证书、数据库主机名与服务端 TLS 配置。",
+        ),
+        mysql_async::Error::Server(error) if error.code == 1045 => AppError::new(
+            "database_authentication",
+            "数据库身份验证失败，请检查用户名、密码及账号允许连接的来源。",
+        ),
+        mysql_async::Error::Server(error) => mysql_error(mysql_async::Error::Server(error)),
+        _ => AppError::new(
+            "database_connect_failed",
+            "未能建立数据库连接，请检查主机、端口及网络设置；尚未执行用户 SQL。",
+        ),
+    }
+}
+
 pub(super) fn mysql_error(error: mysql_async::Error) -> AppError {
     let (code, message) = match error {
         mysql_async::Error::Server(error) => match error.code {
@@ -689,6 +761,29 @@ impl MysqlConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handshake_errors_never_claim_an_unknown_user_query_result() {
+        let unsupported = mysql_connect_error(mysql_async::Error::Driver(
+            mysql_async::DriverError::NoClientSslFlagFromServer,
+        ));
+        assert_eq!(unsupported.code, "database_tls_unsupported");
+        assert!(unsupported.message.contains("SSH/SSL"));
+        let io = mysql_connect_error(mysql_async::Error::Io(mysql_async::IoError::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "synthetic-sensitive-marker",
+            ),
+        )));
+        assert_eq!(io.code, "database_connect_failed");
+        assert!(!io.message.contains("结果未知"));
+        assert!(!io.message.contains("synthetic-sensitive"));
+        let auth = mysql_connect_error(mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1045,
+            state: "28000".into(),
+            message: "synthetic-sensitive".into(),
+        }));
+        assert_eq!(auth.code, "database_authentication");
+    }
     #[test]
     fn mysql_errors_preserve_categories_without_server_echoes() {
         for (code, expected) in [

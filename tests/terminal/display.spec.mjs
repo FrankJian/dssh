@@ -1,0 +1,284 @@
+import { test, expect } from "@playwright/test";
+
+async function mount(page, gpu = false) {
+  await page.goto("/tests/terminal/index.html");
+  await page.evaluate(async gpuAcceleration => {
+    await import("/src/theme/global.css");
+    const { loadTerminalAddons } = await import("/src/terminal/terminalAddonLoader.ts");
+    await loadTerminalAddons();
+    const { acquireTerminal } = await import("/src/terminal/terminalRegistry.ts");
+    const pane = document.querySelector(".terminal-view");
+    const handle = acquireTerminal({ sessionId: "display", transparent: false, isLocalShell: false });
+    const term = handle.terminal;
+    const sizes = [], fonts = [], keys = [], data = [];
+    const props = {
+      gpuAcceleration, fontSize: 13,
+      onFontSizeChange(size) {
+        fonts.push(size);
+        props.fontSize = size;
+        handle.update(props);
+      },
+      onData: value => { data.push(value); },
+      onResize: size => { sizes.push(size); },
+      onKey: event => { keys.push(event.key); return false; },
+    };
+    handle.update(props);
+    handle.attach(pane, true);
+    const initial = term.cols;
+    const write = text => new Promise(resolve => term.write(text, resolve));
+    const wheel = (deltaY, modifiers = { ctrlKey: true }) => {
+      const target = pane.querySelector(".xterm-screen");
+      return !target.dispatchEvent(new WheelEvent("wheel", {
+        bubbles: true, cancelable: true, deltaY, ...modifiers,
+      }));
+    };
+    Object.assign(window, { term, pane, handle, initial, sizes, data, keys, fonts, write, wheel });
+    await write("输出\r\n".repeat(100) + "A中文B中文C");
+  }, gpu);
+  await expect.poll(() => page.evaluate(() => window.sizes.length)).toBeGreaterThan(0);
+}
+
+test("wheel zoom wins over scrollback in both directions and batches a frame", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => wheel(-100));
+  await expect.poll(() => page.evaluate(() => fonts)).toEqual([14]);
+  await page.evaluate(() => { wheel(100); wheel(100); wheel(0); });
+  await expect.poll(() => page.evaluate(() => fonts)).toEqual([14, 12]);
+  await page.evaluate(async () => { await write("\x1b[?1000h\x1b[?1006h"); wheel(-100); });
+  await expect.poll(() => page.evaluate(() => fonts)).toEqual([14, 12, 13]);
+  expect(await page.evaluate(() => data)).toEqual([]);
+});
+
+for (const gpu of [false, true]) {
+  test(`mixed text, first fit, composition and resize (GPU requested: ${gpu})`, async ({ page }) => {
+    await mount(page, gpu);
+    expect(await page.evaluate(() => initial === term.cols)).toBe(true);
+    await page.evaluate(() => {
+      const input = term.textarea;
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 229, isComposing: true, bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionupdate", { data: "中文", bubbles: true }));
+      input.value = "中文";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 40, isComposing: true, bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionend", { data: "中文", bubbles: true }));
+    });
+    expect(await page.evaluate(() => keys)).toEqual([]);
+    await expect.poll(() => page.evaluate(() => data)).toEqual(["中文"]);
+    await page.evaluate(() => { pane.style.width = "330px"; document.documentElement.dataset.theme = "light"; });
+    await expect.poll(() => page.evaluate(() => term.cols < initial)).toBe(true);
+    expect(await page.evaluate(() => {
+      const buffer = term.buffer.active;
+      const screen = pane.querySelector(".xterm-screen");
+      return [buffer.cursorX, buffer.getLine(buffer.baseY + buffer.cursorY).translateToString(true),
+        screen.clientWidth <= term.element.clientWidth, screen.clientHeight <= term.element.clientHeight,
+        document.activeElement === term.textarea, sizes.length];
+    })).toEqual([11, "A中文B中文C", true, true, true, 2]);
+  });
+}
+
+test("DOM glyphs stay on the cell grid across zoom and remount", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    window.offsets = () => {
+      const row = [...pane.querySelectorAll(".xterm-rows > div")].find(el => el.textContent.includes("A中文B中文C"));
+      if (!row) return [];
+      const cell = pane.querySelector(".xterm-screen").getBoundingClientRect().width / term.cols;
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      const result = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        for (let i = 0; i < text.length; i++) {
+          if (!"ABC".includes(text.data[i])) continue;
+          const range = new Range();
+          range.setStart(text, i);
+          range.setEnd(text, i + 1);
+          result.push(Math.round((range.getBoundingClientRect().left - row.getBoundingClientRect().left) / cell * 10) / 10);
+        }
+      }
+      return result;
+    };
+  });
+  for (const size of [13, 14, 15, 12, 18]) {
+    await page.evaluate(size => {
+      if (size === 18) handle.detach(pane);
+      handle.update({ fontSize: size, gpuAcceleration: false });
+      if (size === 18) handle.attach(pane, true);
+    }, size);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect.poll(() => page.evaluate(() => offsets())).toEqual([0, 5, 10]);
+  }
+});
+
+test("DPI changes without a pane resize keep the last row inside the viewport", async ({ page }) => {
+  await mount(page, true);
+  const session = await page.context().newCDPSession(page);
+  for (const deviceScaleFactor of [1.1, 1.25, 1.5, 1.75, 2, 1]) {
+    await session.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280, height: 720, deviceScaleFactor, mobile: false,
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect.poll(() => page.evaluate(() => {
+      const screen = pane.querySelector(".xterm-screen");
+      const gap = term.element.clientHeight - screen.clientHeight;
+      return gap >= 0 && gap < screen.clientHeight / term.rows + 1 &&
+        screen.clientWidth <= term.element.clientWidth &&
+        term.element.clientWidth - screen.clientWidth < 15 + screen.clientWidth / term.cols;
+    })).toBe(true);
+  }
+});
+
+test("zoom respects limits, ignores horizontal motion and releases ordinary scrolling", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    for (let i = 0; i < 80; i++) wheel(-1);
+    wheel(1);
+  });
+  await expect.poll(() => page.evaluate(() => fonts)).toEqual([31]);
+  await page.evaluate(() => {
+    for (let i = 0; i < 80; i++) wheel(1);
+    wheel(-1);
+  });
+  await expect.poll(() => page.evaluate(() => fonts)).toEqual([31, 9]);
+  await page.evaluate(() => {
+    term.scrollToBottom();
+    wheel(0, { ctrlKey: true, deltaX: 100 });
+  });
+  await page.locator(".xterm-screen").hover();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => page.evaluate(() => term.buffer.active.viewportY < term.buffer.active.baseY)).toBe(true);
+  expect(await page.evaluate(() => fonts)).toEqual([31, 9]);
+});
+
+test("IME preedit replaces history suggestions and commits once after zoom", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async () => {
+    const completion = await import("/src/terminal/commandCompletion.ts");
+    completion.setCommandCompletionEnabled(true);
+    completion.recordCommand("echo 中文");
+  });
+  await page.keyboard.type("e");
+  await expect(page.locator(".terminal-completion")).toBeVisible();
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
+  const preedit = page.locator(".composition-view");
+  await expect(preedit).toBeVisible();
+  await expect(page.locator(".terminal-completion")).toBeHidden();
+  await page.evaluate(() => wheel(-100));
+  await expect(preedit).toHaveCSS("font-size", "14px");
+  await session.send("Input.insertText", { text: "中" });
+  await expect(preedit).toBeHidden();
+  await expect.poll(() => page.evaluate(() => data)).toEqual(["e", "中"]);
+});
+
+test("first frame and round-trip zoom paint the same mixed text", async ({ page }) => {
+  await mount(page, true);
+  await page.evaluate(async () => { await write("\x1b[?25l"); });
+  const screen = page.locator(".xterm-screen");
+  const before = await screen.screenshot();
+  await page.evaluate(() => wheel(-100));
+  await expect.poll(() => page.evaluate(() => term.cols < initial)).toBe(true);
+  await page.evaluate(() => wheel(100));
+  await expect.poll(() => page.evaluate(() => term.cols)).toBe(await page.evaluate(() => initial));
+  const after = await screen.screenshot();
+  // Compare occupied cells, allowing for different antialiasing in a rebuilt
+  // WebGL glyph atlas. The cursor is hidden so only text contributes ink.
+  const grids = await page.evaluate(async images => {
+    return Promise.all(images.map(async src => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + src;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      const w = canvas.width = image.width;
+      const h = canvas.height = image.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, w, h).data;
+      const cells = new Uint32Array(term.rows * term.cols);
+      const background = pixels[(w - 1) * 4];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (Math.abs(pixels[(y * w + x) * 4] - background) < 40) continue;
+          cells[Math.floor(y * term.rows / h) * term.cols + Math.floor(x * term.cols / w)]++;
+        }
+      }
+      return Array.from({ length: term.rows }, (_, row) =>
+        Array.from(cells.slice(row * term.cols, (row + 1) * term.cols), n => n >= 3 ? "#" : ".").join("").replace(/\.+$/, ""));
+    }));
+  }, [before.toString("base64"), after.toString("base64")]);
+  expect(grids[0].at(-1)).toBe("###########");
+  expect(grids[1]).toEqual(grids[0]);
+});
+
+test("large histories keep input work bounded and stay out of scrollback", async ({ page }) => {
+  await mount(page);
+  const result = await page.evaluate(async () => {
+    const completion = await import("/src/terminal/commandCompletion.ts");
+    completion.setCommandCompletionEnabled(true);
+    completion.setCommandHistoryLimit(5000);
+    localStorage.setItem("dssh.terminal.commandCompletion.history.v2",
+      JSON.stringify(Array.from({ length: 5000 }, (_, i) => "echo 示例文件 " + i + (i === 4999 ? " 长命令".repeat(30) : ""))));
+    const proto = CanvasRenderingContext2D.prototype;
+    const measure = proto.measureText;
+    let measurements = 0;
+    proto.measureText = function (text) {
+      measurements++;
+      return measure.call(this, text);
+    };
+    const started = performance.now();
+    for (const key of "echo ") term.input(key);
+    const elapsed = performance.now() - started;
+    proto.measureText = measure;
+    return { measurements, elapsed };
+  });
+  console.log("5000 history entries, 5 input events", result);
+  const menu = page.locator(".terminal-completion");
+  await expect(menu.getByRole("option").first()).toHaveAttribute("aria-setsize", "5000");
+  await menu.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(menu.getByRole("option").last()).toContainText("4999");
+  expect(await menu.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await page.evaluate(() => term.scrollLines(-10));
+  await expect(menu).toBeHidden({ timeout: 1000 });
+  expect(result.measurements).toBeLessThan(100);
+});
+
+test("preedit stays inside a narrow pane at the last column", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async () => { pane.style.width = "330px"; });
+  await expect.poll(() => page.evaluate(() => term.cols < initial)).toBe(true);
+  await page.evaluate(async () => { await write("\r" + "x".repeat(term.cols - 1)); });
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.imeSetComposition", { text: "zhongwen", selectionStart: 8, selectionEnd: 8 });
+  const preedit = page.locator(".composition-view");
+  await expect(preedit).toBeVisible();
+  for (const theme of ["dark", "light"]) {
+    await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.setProperty("--accent", "rebeccapurple");
+      if (theme === "light") wheel(-100);
+    }, theme);
+    await expect(preedit).toHaveCSS("font-size", theme === "light" ? "14px" : "13px");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const box = await preedit.boundingBox();
+    const screen = await page.locator(".xterm-screen").boundingBox();
+    const anchor = await page.locator(".xterm-helper-textarea").boundingBox();
+    expect(Math.abs(anchor.x - box.x)).toBeLessThan(1);
+    expect(box.x).toBeGreaterThanOrEqual(screen.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(screen.x + screen.width + 1);
+    expect(await preedit.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.color !== style.backgroundColor && el.clientWidth >= el.scrollWidth;
+    })).toBe(true);
+  }
+});
+
+test("output preserves scrollback position until the next typed character", async ({ page }) => {
+  await mount(page);
+  const position = await page.evaluate(() => {
+    term.scrollLines(-20);
+    return term.buffer.active.viewportY;
+  });
+  await page.evaluate(() => write("\r\n新增输出".repeat(100)));
+  expect(await page.evaluate(() => term.buffer.active.viewportY)).toBe(position);
+  await page.keyboard.type("a");
+  await expect.poll(() => page.evaluate(() => term.buffer.active.viewportY === term.buffer.active.baseY)).toBe(true);
+});

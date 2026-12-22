@@ -320,11 +320,21 @@ function matchesModifiers(event: Pick<KeyboardEvent | WheelEvent, "altKey" | "ct
   return event.shiftKey === binding.shift || (binding.key === "=" && !binding.shift && event.shiftKey);
 }
 
+// A terminal keydown checks many bindings. Read one consistent snapshot for
+// the event without caching across user edits or storage changes.
+export function shortcutMatcher(event: KeyboardEvent) {
+  const overrides = readOverrides();
+  return (id: ShortcutId) => matchesKeyBinding(event, id, overrides);
+}
+
 export function matchesShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
+  return !event.isComposing && matchesKeyBinding(event, id, readOverrides());
+}
+
+function matchesKeyBinding(event: KeyboardEvent, id: ShortcutId, overrides: Partial<Record<ShortcutId, ShortcutBinding>>): boolean {
   if (event.isComposing) return false;
   const definition = definitionById.get(id);
   if (!definition || definition.input !== "key") return false;
-  const overrides = readOverrides();
   const binding = overrides[id] ?? definition.defaultBinding;
   if (!matchesModifiers(event, binding) || normalizeKey(event.key) !== binding.key) return false;
   // A new default must never take an existing customized binding away from
@@ -361,7 +371,13 @@ export function resolveDatabaseShortcut(
 export function matchesWheelShortcut(event: WheelEvent, id: ShortcutId): boolean {
   const definition = definitionById.get(id);
   if (!definition || definition.input !== "wheel") return false;
-  return matchesModifiers(event, getShortcutBinding(id));
+  const binding = readOverrides()[id];
+  // Keep Command on macOS, but also accept physical Control with the default
+  // wheel binding. An explicit user binding always wins.
+  if (!binding && isMacOS && id === "adjustTerminalFontWheel" && event.ctrlKey) {
+    return !event.metaKey && !event.altKey && !event.shiftKey;
+  }
+  return matchesModifiers(event, binding ?? definition.defaultBinding);
 }
 
 /** Resolve only actions that the current surface can actually perform. */
@@ -453,12 +469,12 @@ export function isFocusModeExitShortcut(event: KeyboardEvent): boolean {
  * True when the key is an app-level shortcut that the terminal must not consume.
  * xterm's custom key handler should return `false` for these so they bubble up.
  */
-export function isAppShortcut(event: KeyboardEvent): boolean {
-  return isCommandPaletteShortcut(event) ||
-    isLockAppShortcut(event) ||
-    isTerminalFullscreenShortcut(event) ||
-    isFocusModeExitShortcut(event) ||
-    ACTION_SHORTCUT_IDS.some((id) => matchesShortcut(event, id));
+export function isAppShortcut(event: KeyboardEvent, matches = shortcutMatcher(event)): boolean {
+  return matches("commandPalette") ||
+    matches("lockApp") ||
+    matches("toggleTerminalFullscreen") ||
+    matches("exitFocusMode") ||
+    ACTION_SHORTCUT_IDS.some(matches);
 }
 
 /** Terminal key handlers must leave database bindings to the SQL pane. */

@@ -1,3 +1,4 @@
+import {copyWithFeedback} from '../ui/copyWithFeedback';
 import { FileTransferProgress } from "./FileTransferProgress";
 import {
   useCallback,
@@ -1398,9 +1399,7 @@ export function FileBrowser({
         downloadAsDisabled={choosingDownloadDirectory}
         onDownloadAs={server ? () => void enqueueDownload(selection, true) : undefined}
         onCopy={() => {
-          void navigator.clipboard
-            .writeText(selection.map((entry) => entry.path).join("\n"))
-            .catch(() => setError("复制路径失败，请检查剪贴板权限。"));
+          void copyWithFeedback(selection.map((entry) => entry.path).join("\n"));
         }}
         onBeginDrag={(event, name, paths) =>
           paneDrag.begin(event, side, name, paths)

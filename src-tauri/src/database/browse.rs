@@ -77,6 +77,7 @@ fn filter_sql(
     column: &str,
     op: DatabaseBrowseFilterOp,
     params: &mut Vec<String>,
+    pg_type: Option<&str>,
 ) -> String {
     let column = quote(engine, column);
     match op {
@@ -87,7 +88,7 @@ fn filter_sql(
             let value = placeholder(engine, params.len());
             match engine {
                 KnownDatabaseEngine::Postgres => {
-                    format!("pg_catalog.strpos({column}, {value})>0")
+                    format!("pg_catalog.strpos({}, {value})>0", as_text(engine, &column))
                 }
                 KnownDatabaseEngine::Sqlite => format!("instr({column}, {value})>0"),
                 _ => format!("LOCATE({value}, {column})>0"),
@@ -108,8 +109,18 @@ fn filter_sql(
             params.push("".into());
             format!(
                 "{} {operator} {}",
-                as_text(engine, &column),
-                placeholder(engine, params.len())
+                if matches!(
+                    engine,
+                    KnownDatabaseEngine::Mysql
+                        | KnownDatabaseEngine::Mariadb
+                        | KnownDatabaseEngine::Sqlite
+                ) || pg_type.is_some()
+                {
+                    column.clone()
+                } else {
+                    as_text(engine, &column)
+                },
+                value_param(engine, params.len(), pg_type)
             )
         }
     }
@@ -119,6 +130,7 @@ fn filters_sql(
     engine: KnownDatabaseEngine,
     request: &DatabaseBrowseRequest,
     params: &mut Vec<String>,
+    columns: Option<&super::browse_index::ColumnInfo>,
 ) -> Vec<String> {
     request
         .filters
@@ -127,7 +139,16 @@ fn filters_sql(
             let before = params.len();
             let sql = format!(
                 "({})",
-                filter_sql(engine, &filter.column, filter.op, params)
+                filter_sql(
+                    engine,
+                    &filter.column,
+                    filter.op,
+                    params,
+                    columns
+                        .and_then(|info| info.get(&filter.column))
+                        .and_then(|(kind, _)| super::browse_index::postgres_type(kind))
+                        .as_deref()
+                )
             );
             if let Some(value) = &filter.value
                 && params.len() == before + 1
@@ -254,7 +275,13 @@ fn order_sql(engine: KnownDatabaseEngine, request: &DatabaseBrowseRequest) -> St
                 DatabaseBrowseDirection::Asc => "ASC",
                 DatabaseBrowseDirection::Desc => "DESC",
             };
-            let column = quote(engine, &sort.column);
+            // Unqualified ORDER BY resolves to the text preview alias. Use
+            // the source column so sorting and keyset predicates agree.
+            let column = format!(
+                "{}.{}",
+                quote(engine, &request.table),
+                quote(engine, &sort.column)
+            );
             if !native_nulls(engine, sort.direction, sort.nulls) {
                 // MySQL/MariaDB have no NULLS FIRST/LAST syntax. Their native
                 // ordering is ASC -> NULLs first and DESC -> NULLs last, so
@@ -309,6 +336,15 @@ impl BrowsePlan {
         request: &DatabaseBrowseRequest,
         unique: Option<&UniqueKey>,
     ) -> AppResult<Self> {
+        Self::build_with_columns(engine, request, unique, None)
+    }
+
+    pub fn build_with_columns(
+        engine: KnownDatabaseEngine,
+        request: &DatabaseBrowseRequest,
+        unique: Option<&UniqueKey>,
+        columns: Option<&super::browse_index::ColumnInfo>,
+    ) -> AppResult<Self> {
         request.validate()?;
         if request.offset > BROWSE_MAX_OFFSET {
             return Err(AppError::new(
@@ -324,17 +360,13 @@ impl BrowsePlan {
             .iter()
             .map(|column| {
                 let name = quote(engine, column);
-                let expression = if keyset_projection(engine, request, column, unique) {
-                    name.clone()
-                } else {
-                    as_text(engine, &name)
-                };
+                let expression = format!("SUBSTR({}, 1, 4097)", as_text(engine, &name));
                 format!("{expression} AS {name}")
             })
             .collect::<Vec<_>>()
             .join(",");
         let mut params = Vec::new();
-        let mut where_terms = filters_sql(engine, request, &mut params);
+        let mut where_terms = filters_sql(engine, request, &mut params, columns);
         // A keyset cursor must be a unique, stable ordering. It also needs the
         // sort values in the projection to build the next cursor; otherwise a
         // bounded OFFSET page remains the honest fallback.
@@ -356,8 +388,10 @@ impl BrowsePlan {
             sql.push_str(" WHERE ");
             sql.push_str(&where_terms.join(" AND "));
         }
-        sql.push_str(" ORDER BY ");
-        sql.push_str(&order_sql(engine, request));
+        if !request.sorts.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&order_sql(engine, request));
+        }
         sql.push_str(&format!(" LIMIT {}", u32::from(request.limit) + 1));
         let offset = if keyset { 0 } else { request.offset };
         if offset > 0 {
@@ -373,7 +407,7 @@ impl BrowsePlan {
                 "SELECT CAST(COUNT(*) AS {count_target}) FROM {}",
                 table(engine, &request.schema, &request.table)
             );
-            let filters = filters_sql(engine, request, &mut count_params);
+            let filters = filters_sql(engine, request, &mut count_params, columns);
             if !filters.is_empty() {
                 count.push_str(" WHERE ");
                 count.push_str(&filters.join(" AND "));
@@ -401,21 +435,93 @@ impl BrowsePlan {
 /// Casting them to text would make the cursor ambiguous for some types and,
 /// more importantly, would prevent PostgreSQL from using the unique index for
 /// the projection and comparison. Other columns stay text for display.
-fn keyset_projection(
-    _engine: KnownDatabaseEngine,
-    request: &DatabaseBrowseRequest,
-    column: &str,
-    unique: Option<&UniqueKey>,
-) -> bool {
-    request.after.is_some()
-        && unique.is_some_and(|key| key.columns.iter().any(|name| name == column))
-        && request.sorts.iter().any(|sort| sort.column == column)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{database::DatabaseQueryTarget, database_browse::*};
+
+    #[test]
+    fn postgres_numeric_filters_bind_typed_values_for_pages_and_counts() {
+        let mut request = request();
+        request.filters = vec![DatabaseBrowseFilter {
+            column: "id".into(),
+            op: DatabaseBrowseFilterOp::Gt,
+            value: Some("2".into()),
+        }];
+        request.count = true;
+        let columns = [("id".into(), ("bigint".into(), true))]
+            .into_iter()
+            .collect();
+        let plan = BrowsePlan::build_with_columns(
+            KnownDatabaseEngine::Postgres,
+            &request,
+            None,
+            Some(&columns),
+        )
+        .unwrap();
+        assert!(
+            plan.sql
+                .contains("WHERE (\"id\" > CAST(CAST($1 AS text) AS bigint))")
+        );
+        assert!(
+            plan.count_sql
+                .as_ref()
+                .unwrap()
+                .contains("WHERE (\"id\" > CAST(CAST($1 AS text) AS bigint))")
+        );
+        assert_eq!(plan.params, vec!["2"]);
+        assert_eq!(plan.count_params, vec!["2"]);
+    }
+
+    #[test]
+    fn mysql_keyset_pages_keep_text_projection_and_native_index_predicates() {
+        let mut request = request();
+        request.columns = vec!["id".into(), "name".into()];
+        request.sorts = vec![DatabaseBrowseSort {
+            column: "id".into(),
+            direction: DatabaseBrowseDirection::Asc,
+            nulls: DatabaseBrowseNulls::First,
+        }];
+        let unique = UniqueKey {
+            columns: vec!["id".into()],
+            postgres_types: vec![],
+        };
+        for engine in [KnownDatabaseEngine::Mysql, KnownDatabaseEngine::Mariadb] {
+            let first = BrowsePlan::build_with_unique(engine, &request, Some(&unique)).unwrap();
+            request.after = Some(vec![Some("9007199254740993".into())]);
+            let next = BrowsePlan::build_with_unique(engine, &request, Some(&unique)).unwrap();
+            assert_eq!(
+                first.sql.split(" FROM ").next(),
+                next.sql.split(" FROM ").next()
+            );
+            assert!(
+                next.sql
+                    .starts_with("SELECT SUBSTR(CAST(`id` AS CHAR), 1, 4097) AS `id`")
+            );
+            assert!(next.sql.contains("`id` > ?"));
+            assert!(!next.sql.contains("CAST(`id` AS CHAR) >"));
+            assert_eq!(next.params, vec!["9007199254740993"]);
+            request.after = None;
+        }
+    }
+
+    #[test]
+    fn numeric_sort_uses_source_column_instead_of_text_alias() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE orders(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO orders(id) VALUES(10),(2),(1);").unwrap();
+        let mut req = request();
+        req.sorts.remove(0);
+        req.limit = 2;
+        let plan = BrowsePlan::build(KnownDatabaseEngine::Sqlite, &req).unwrap();
+        let ids = db
+            .prepare(&plan.sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(ids, ["1", "2", "10"]);
+    }
 
     fn request() -> DatabaseBrowseRequest {
         DatabaseBrowseRequest {
@@ -443,6 +549,7 @@ mod tests {
             offset: 0,
             limit: 100,
             count: false,
+            count_only: false,
         }
     }
 
@@ -452,7 +559,7 @@ mod tests {
         assert_eq!(plan.mode, DatabaseBrowseMode::Offset);
         assert!(
             plan.sql
-                .ends_with("ORDER BY \"name\" ASC NULLS LAST, \"id\" ASC NULLS LAST LIMIT 101")
+                .ends_with("ORDER BY \"orders\".\"name\" ASC NULLS LAST, \"orders\".\"id\" ASC NULLS LAST LIMIT 101")
         );
         assert!(!plan.sql.to_lowercase().contains("count("));
         assert!(plan.count_sql.is_none());
@@ -497,14 +604,15 @@ mod tests {
         assert!(built.sql.contains("\"id\" > ?"));
         assert_eq!(built.params, vec!["beta", "beta", "7"]);
         assert!(!built.sql.contains("beta"));
-        // Projection keeps the keyset columns raw and casts other columns.
         assert!(
             built
                 .sql
-                .starts_with("SELECT \"id\" AS \"id\",\"name\" AS \"name\"")
-                || built
-                    .sql
-                    .starts_with("SELECT \"name\" AS \"name\",\"id\" AS \"id\"")
+                .contains("SUBSTR(CAST(\"id\" AS TEXT), 1, 4097) AS \"id\"")
+        );
+        assert!(
+            built
+                .sql
+                .contains("SUBSTR(CAST(\"name\" AS TEXT), 1, 4097) AS \"name\"")
         );
 
         // A NULL at the end of an ASC NULLS LAST group is already the last
@@ -553,11 +661,9 @@ mod tests {
         // ASC NULLS FIRST is MySQL's native placement, so no extra group key
         // (and no NULLS syntax) is emitted.
         assert!(!offset.sql.contains("NULLS "));
-        assert!(
-            offset
-                .sql
-                .contains("ORDER BY `name` ASC, (`id` IS NULL) ASC, `id` ASC")
-        );
+        assert!(offset.sql.contains(
+            "ORDER BY `orders`.`name` ASC, (`orders`.`id` IS NULL) ASC, `orders`.`id` ASC"
+        ));
         // A cursor without a unique key must stay a bounded OFFSET page.
         plan.after = Some(vec![Some("beta".into()), Some("7".into())]);
         let fallback = BrowsePlan::build(KnownDatabaseEngine::Mariadb, &plan).unwrap();
@@ -575,11 +681,9 @@ mod tests {
             BrowsePlan::build_with_unique(KnownDatabaseEngine::Mariadb, &plan, Some(&unique))
                 .unwrap();
         assert_eq!(keyset.mode, DatabaseBrowseMode::Keyset);
-        assert!(
-            keyset
-                .sql
-                .contains("ORDER BY `name` ASC, (`id` IS NULL) ASC, `id` ASC")
-        );
+        assert!(keyset.sql.contains(
+            "ORDER BY `orders`.`name` ASC, (`orders`.`id` IS NULL) ASC, `orders`.`id` ASC"
+        ));
         assert!(!keyset.sql.contains("NULLS "));
         assert!(keyset.sql.contains("`name` <=> ?"));
     }
@@ -601,14 +705,33 @@ mod tests {
         let built =
             BrowsePlan::build_with_unique(KnownDatabaseEngine::Postgres, &plan, Some(&unique))
                 .unwrap();
-        // The index column is neither cast in the projection nor the predicate.
-        assert!(built.sql.starts_with("SELECT \"id\" AS \"id\""));
+        let mut first = plan.clone();
+        first.after = None;
+        let first =
+            BrowsePlan::build_with_unique(KnownDatabaseEngine::Postgres, &first, Some(&unique))
+                .unwrap();
+        assert_eq!(
+            first.sql.split(" FROM ").next(),
+            built.sql.split(" FROM ").next()
+        );
+        assert!(
+            built
+                .sql
+                .starts_with("SELECT SUBSTR(CAST(\"id\" AS TEXT), 1, 4097) AS \"id\"")
+        );
         assert!(
             built
                 .sql
                 .contains("\"id\" > CAST(CAST($1 AS text) AS bigint)")
         );
-        assert!(!built.sql.contains("CAST(\"id\" AS"));
+        assert!(
+            !built
+                .sql
+                .split(" WHERE ")
+                .nth(1)
+                .unwrap()
+                .contains("CAST(\"id\" AS")
+        );
         assert_eq!(built.params, vec!["7"]);
         // PostgreSQL NULLS LAST must include the NULL suffix after a non-NULL cursor.
         assert!(built.sql.contains("OR \"id\" IS NULL"));
@@ -636,7 +759,11 @@ mod tests {
         ];
         plan.count = true;
         let built = BrowsePlan::build(KnownDatabaseEngine::Postgres, &plan).unwrap();
-        assert!(built.sql.contains("pg_catalog.strpos(\"name\""));
+        assert!(
+            built
+                .sql
+                .contains("pg_catalog.strpos(CAST(\"name\" AS TEXT)")
+        );
         assert!(built.count_sql.is_some());
         let count = built.count_sql.unwrap();
         assert!(count.starts_with("SELECT CAST(COUNT(*) AS TEXT) FROM \"main\".\"orders\" WHERE"));

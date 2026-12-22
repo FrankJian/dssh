@@ -15,7 +15,7 @@ if(multi){
  if(!validPort(values['mysql-port'])||!validPort(values['mariadb-port']))fail('engines / catalog / grid 需要显式合成回环端口：--mysql-port <1..65535> --mariadb-port <1..65535>');
  if(values.scenario==='engines'){
  try{if(!values.ca||!isAbsolute(values.ca)||!statSync(values.ca).isFile()||statSync(values.ca).size>1024*1024)fail('engines 需要本地合成公共 CA 文件：--ca <绝对路径，最多 1 MiB>');}catch{fail('无法读取合成公共 CA 文件。');}
- cases=[...catalogCases,{filter:'models::database::capability_contract_tests',ignored:false},{filter:'database::capabilities::tests',ignored:false},{filter:'database::manager::sqlite_tests',ignored:false},{filter:'synthetic_streaming_preserves_types_multisets',ignored:true},{filter:'synthetic_mysql_and_mariadb',ignored:true},{filter:'synthetic_grid_network_bindings_and_atomic_conflicts',ignored:true}];
+ cases=[...catalogCases,{filter:'models::database::capability_contract_tests',ignored:false},{filter:'database::capabilities::tests',ignored:false},{filter:'database::manager::sqlite_tests',ignored:false},{filter:'synthetic_streaming_preserves_types_multisets',ignored:true},{filter:'synthetic_mysql_and_mariadb',ignored:true},{filter:'synthetic_mysql_mariadb_browse_keyset',ignored:true},{filter:'synthetic_postgres_connect_read_only_cancel',ignored:true},{filter:'synthetic_grid_network_bindings_and_atomic_conflicts',ignored:true}];
  }else if(values.scenario==='grid'){if(values.ca)fail('grid 不接受 CA 参数；该场景使用隔离回环数据库。');cases=[{filter:'database::manager::grid::tests',ignored:false},{filter:'synthetic_grid_network_bindings_and_atomic_conflicts',ignored:true}];
  }else{if(values.ca)fail('catalog 不接受未使用的 --ca 参数；该场景仅使用显式回环合成服务。');cases=catalogCases;}
 }else{

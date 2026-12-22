@@ -4,6 +4,7 @@ export interface DatabaseWindowClosePlan {valid():boolean;cancel():void;commit()
 export interface DatabaseClosePane {identity():unknown;revision():number;busy():boolean;freeze():void;thaw():void}
 interface Options {
  list():Promise<DatabaseSession[]>;
+ tableOnly?:ReadonlyMap<string,string>;
  panes():ReadonlyMap<string,DatabaseClosePane>;
  allowed():boolean;
  confirm(session:DatabaseSession,transaction:boolean):Promise<boolean>;
@@ -28,7 +29,8 @@ export async function prepareDatabaseWindowClose(options:Options):Promise<Databa
   for(const pane of handles.values())pane.freeze();
   const sessions=await options.list();
   if(!valid()) {cancel();return null;}
-  if(sessions.length!==handles.size||sessions.some(s=>!handles.has(s.id)))throw new Error('数据库会话已变化，请重新确认关闭窗口。');
+  const tableOnly=options.tableOnly??new Map<string,string>();
+  if(sessions.length!==handles.size+tableOnly.size||sessions.some(s=>tableOnly.has(s.id)?tableOnly.get(s.id)!==s.generation:!handles.has(s.id)))throw new Error('数据库会话已变化，请重新确认关闭窗口。');
   for(const session of sessions){checkTask(session);if(!await options.confirm(session,transaction(session))||!valid()){cancel();return null;}}
   return {valid,cancel,commit:async()=>{
    if(!valid())throw new Error('数据库内容已变化，窗口保持打开，请重新确认。');

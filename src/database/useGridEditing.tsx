@@ -138,7 +138,7 @@ export function useGridEditing(store:DatabaseResultStore,setId:string,active:boo
   }catch(reason){if(mounted.current)setError(reason instanceof Error?reason.message:'提交失败，更改已保留。');}
   finally{working.current=false;if(mounted.current)setBusy(false);}
  }
- useEffect(()=>{if(!active){saveEdit();setReview(null);setEdit(null);}},[active]);
+ useEffect(()=>{if(!active){setReview(null);if(saveEdit())setEdit(null);}},[active]);
  const dialogs=<>
   {active&&review?<Dialog title="预览待提交更改" busy={busy} onClose={()=>setReview(null)} className="database-grid-review" footer={<><Button disabled={busy} onClick={()=>setReview(null)}>取消</Button><Button variant="primary" disabled={busy||uncertain} onClick={()=>void submit()}>提交 {rows.length} 行更改</Button></>}>
    <textarea aria-label="待提交 SQL" readOnly value={review.sql}/>{error?<p role="alert" className="database-error">{error}</p>:null}

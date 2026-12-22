@@ -35,7 +35,12 @@ async fn system_suspend_invalidates_every_session_without_replaying_or_touching_
         .unwrap_err();
     assert_eq!(frozen.code, "database_handoff_pending");
 
+    let lifetime = manager.sessions.lock().unwrap()[&first.id]
+        .catalog_owner
+        .lifetime
+        .clone();
     assert_eq!(manager.suspend_all(), 3);
+    assert!(lifetime.is_cancelled());
     for session in [&first, &second, &third] {
         let info = manager
             .get(&session.owner_window, &target(session))

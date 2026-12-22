@@ -77,7 +77,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
    executedCallback.current?.(result);setPage(result);setRequest(body);setCursor(result.next);setCursorAt(result.mode==='keyset'?nextOffset:result.offset??nextOffset);setOffset((result.mode==='keyset'?nextOffset:result.offset??nextOffset)+result.rows.length);
    setPageIndex(destination);
    if(which==='count')setTotalCount(result.count);
-   else if(destination===0&&!preserveTotal){setTotalCount(null);setCountRevision(value=>value+1);}
+   else if(destination===0&&!preserveTotal){setTotalCount(result.hasMore?null:String(result.rows.length));setCountRevision(value=>value+1);}
    setPageStarts(previous=>destination===0?[{cursor:null,offset:0}]:[...previous.slice(0,destination),{cursor:nextCursor,offset:nextOffset}]);
    // OFFSET pages have no keyset cursor but can still advance while another
    // row was observed; only `hasMore` decides whether "next" is truthful.
@@ -99,7 +99,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
 
  const currentDraft=browseRequestFromDrafts(structure,{columns:selected,filters,sorts});
  const stale=!!request&&(!currentDraft.ok||JSON.stringify([currentDraft.columns,currentDraft.filters,currentDraft.sorts])!==JSON.stringify([request.columns,request.filters,request.sorts]));
- const countScope=request?JSON.stringify([request.target,request.schema,request.table,request.filters]):null;
+ const countScope=request&&!(pageIndex===0&&page&&!page.hasMore)?JSON.stringify([request.target,request.schema,request.table,request.filters]):null;
  const countRequest=useRef(request);countRequest.current=request;
  useEffect(()=>{
   const source=countRequest.current;
@@ -109,7 +109,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   setBackgroundCount('loading');
   const timer=setTimeout(()=>{
    id=crypto.randomUUID();
-   void api.browseDatabaseTable({...source,after:null,offset:0,limit:1,count:true},id).then(result=>{
+   void api.browseDatabaseTable({...source,columns:source.columns.slice(0,1),sorts:[],after:null,offset:0,limit:1,count:true,countOnly:true},id).then(result=>{
     if(current){setTotalCount(result.count);setBackgroundCount(result.count===null?'failed':null);}
    }).catch(()=>{if(current)setBackgroundCount('failed');});
   },350);
@@ -143,7 +143,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  if(!columnNames.length)return <p className="database-muted">当前对象没有可浏览的列。</p>;
  return <div className={`database-browse-panel${compact?" is-workbench":""}`} aria-label="表浏览">
   {compact?<><div className="database-table-actions" role="toolbar" aria-label="表数据操作">
-   <IconButton label="刷新表数据" disabled={busy!==null} onClick={()=>load('page',null,0)}><Icon name="refresh"/></IconButton>
+   <IconButton label="刷新表数据" busy={busy==='page'} disabled={busy!==null} onClick={()=>load('page',null,0)}><Icon name="refresh"/></IconButton>
    {onStructure?<IconButton label="表结构" onClick={onStructure}><Icon name="columns"/></IconButton>:null}
    {onSelectSql?<IconButton label="生成 SELECT" onClick={onSelectSql}><Icon name="code"/></IconButton>:null}
    <div className="database-table-actions__spacer"/>

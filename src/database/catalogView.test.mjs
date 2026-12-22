@@ -16,6 +16,14 @@ const foreignKeys=page(['constraint_name','position','column_name','target_schem
  [cell('pair'),cell('2'),cell('b'),cell('public'),cell('parent'),cell('y'),cell('true')],
 ]);
 const ddl=page(['name','kind','definition'],[[cell('orders'),cell('table'),cell('CREATE TABLE orders(id integer primary key)')]]);
+test('composite primary key order follows complete index metadata rather than physical column order',()=>{
+ const reversed=page(indexes.columns,[
+  indexes.rows[0].map((value,index)=>index===4?cell('1'):index===5?cell('b'):value),
+  indexes.rows[0].map((value,index)=>index===4?cell('2'):index===5?cell('id'):value),
+ ]);
+ assert.deepEqual(catalogStructure(columns,reversed,null,null,true).primaryKey,['b','id']);
+ assert.deepEqual(catalogStructure(columns,{...reversed,status:'truncated'},null,null,true).primaryKey,['id','b']);
+});
 test('structure merges bounded pages and keeps composite key order',()=>{
  const structure=catalogStructure(columns,indexes,foreignKeys,ddl,true);
  assert.deepEqual(structure.columns.map(c=>c.name),['id','b']);
@@ -81,7 +89,7 @@ test('browse request uses primary key when available and stays bounded',()=>{
  // stable order is the full primary key rather than the first column alone.
  assert.deepEqual(browseRequestFromStructure(structure,['id','b']),{ok:true,columns:['id','b'],sorts:[{column:'id',direction:'asc',nulls:'last'},{column:'b',direction:'asc',nulls:'last'}]});
  const noKey=catalogStructure(columns,null,null,null,true);
- assert.deepEqual(browseRequestFromStructure({...noKey,primaryKey:[]},['b','id']),{ok:true,columns:['b','id'],sorts:[{column:'b',direction:'asc',nulls:'last'},{column:'id',direction:'asc',nulls:'last'}]});
+ assert.deepEqual(browseRequestFromStructure({...noKey,primaryKey:[]},['b','id']),{ok:true,columns:['b','id'],sorts:[]});
  assert.equal(browseRequestFromStructure(noKey,['missing']).ok,false);
  assert.equal(browseRequestFromStructure(noKey,[]).ok,false);
 });

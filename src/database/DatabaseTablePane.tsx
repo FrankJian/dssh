@@ -11,6 +11,8 @@ import {IconButton} from '../ui/IconButton';
 import {DatabaseTreeGlyph} from './DatabaseTreeGlyph';
 import {Icon} from '../ui/Icon';
 import {tableSelectSql} from './sqlObject';
+import {DatabaseSqlOutput} from './DatabaseSqlOutput';
+import {loadTableColumns} from './tableMetadata';
 
 export interface DatabaseTableTab {id:string;sessionId:string;generation:string;schema:string|null;table:string;filters?:BrowseFilterDraft[];autoLoad?:boolean}
 
@@ -34,7 +36,7 @@ export function DatabaseTablePane({outputHost,tab,session,engine,active,height,o
  const [max,setMax]=useState(600);
  useEffect(()=>{setOutputHeight(height);},[height]);
  useEffect(()=>{const element=container.current;if(!element)return;const observer=new ResizeObserver(()=>setMax(Math.max(220,element.clientHeight-180)));observer.observe(element);return()=>observer.disconnect();},[]);
- useEffect(()=>{let current=true;const section=(section:'columns'|'indexes')=>api.getDatabaseCatalog({target:{sessionId:session.id,sessionGeneration:session.generation},query:{section,schema:tab.schema,object:tab.table,search:'',after:null,limit:200},refresh:false});void Promise.all([section('columns'),section('indexes')]).then(([columns,indexes])=>{if(current){setStructure(catalogStructure(columns,indexes,null,null,true));void api.saveDatabaseBrowseState(session.profileId,tab.schema,tab.table).catch(()=>{});}}).catch(reason=>{if(current)setError(reason instanceof Error?reason.message:'无法加载表结构。');});return()=>{current=false;};},[tab.schema,tab.table,session.id,session.generation]);
+ useEffect(()=>{let current=true;const section=(section:'columns'|'indexes',after:string|null=null)=>api.getDatabaseCatalog({target:{sessionId:session.id,sessionGeneration:session.generation},query:{section,schema:tab.schema,object:tab.table,search:'',after,limit:200},refresh:false});void Promise.all([loadTableColumns(after=>{if(!current)throw new Error('表标签已关闭。');return section('columns',after);}),section('indexes')]).then(([columns,indexes])=>{if(current){setStructure(catalogStructure(columns,indexes,null,null,true));void api.saveDatabaseBrowseState(session.profileId,tab.schema,tab.table).catch(()=>{});}}).catch(reason=>{if(current)setError(reason instanceof Error?reason.message:'无法加载表结构。');});return()=>{current=false;};},[tab.schema,tab.table,session.id,session.generation]);
  function executed(page:DatabaseBrowsePage){setStatements(page.statements??[]);}
  const top=Math.min(outputHeight,max);
  return <section className="database-table-pane" hidden={!active} aria-label={`${tab.schema?`${tab.schema}.`:''}${tab.table} 表标签`} ref={container}>
@@ -54,7 +56,7 @@ export function DatabaseTablePane({outputHost,tab,session,engine,active,height,o
    <DatabaseOutputPortal host={outputHost}>
    <section className="database-table-output" hidden={!active} aria-label="表操作输出">
     <header><Icon name="fileTerminal"/><strong>输出</strong><span className="database-muted">{tab.table}</span><IconButton label="清空表输出" title="清空表输出" onClick={()=>setStatements([])}><Icon name="trash"/></IconButton></header>
-    {statements.length?<div className="database-statement-list">{statements.map((statement,index)=><div key={index}><pre>{statement.sql}</pre>{statement.parameters.length?<pre className="database-muted">{statement.parameters.map((value,index)=>`[${index+1}] = ${JSON.stringify(value)}`).join('\n')}</pre>:null}</div>)}</div>:null}
+    {statements.length?<div className="database-statement-list">{statements.map((statement,index)=><div key={index}><DatabaseSqlOutput sql={statement.sql} engine={engine}/>{statement.parameters.length?<pre className="database-muted">{statement.parameters.map((value,index)=>`[${index+1}] = ${JSON.stringify(value)}`).join('\n')}</pre>:null}</div>)}</div>:null}
    </section>
    </DatabaseOutputPortal>
   </div>

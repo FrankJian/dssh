@@ -35,6 +35,7 @@ export function setCommandHistoryLimit(value: number): number {
   // back commands that the user chose to discard.
   const history = loadHistory();
   localStorage.setItem(historyKey, JSON.stringify(history));
+  historyCache = undefined;
   window.dispatchEvent(new Event(commandHistoryChangedEvent));
   window.dispatchEvent(new Event("dssh:command-completion-settings"));
   return limit;
@@ -49,12 +50,25 @@ export function setCommandCompletionEnabled(enabled: boolean): void {
   window.dispatchEvent(new Event("dssh:command-completion-settings"));
 }
 
+// Share the validated list between panes, but compare the stored value and
+// limit on every read so another window's edits are visible immediately.
+let historyCache: { raw: string; limit: number; commands: string[] } | undefined;
+
+if (typeof window !== "undefined") window.addEventListener("storage", event => {
+  if (event.key === null || event.key === historyKey || event.key === historyLimitKey) historyCache = undefined;
+});
+
 function loadHistory(): string[] {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(historyKey) ?? "[]");
-    return Array.isArray(value)
-      ? [...new Set(value.filter((item): item is string => typeof item === "string" && isRecordableCommand(item)))].slice(0, getCommandHistoryLimit())
+    const raw = localStorage.getItem(historyKey) ?? "[]";
+    const limit = getCommandHistoryLimit();
+    if (historyCache?.raw === raw && historyCache.limit === limit) return historyCache.commands;
+    const value: unknown = JSON.parse(raw);
+    const commands = Array.isArray(value)
+      ? [...new Set(value.filter((item): item is string => typeof item === "string" && isRecordableCommand(item)))].slice(0, limit)
       : [];
+    historyCache = { raw, limit, commands };
+    return commands;
   } catch {
     return [];
   }
@@ -82,6 +96,7 @@ export function recordCommand(value: string): void {
   const history = loadHistory().filter((item) => item !== command);
   try {
     localStorage.setItem(historyKey, JSON.stringify([command, ...history].slice(0, getCommandHistoryLimit())));
+    historyCache = undefined;
     window.dispatchEvent(new Event(commandHistoryChangedEvent));
   } catch {
     // Storage may be full or unavailable. Completion remains usable this turn.
@@ -90,6 +105,7 @@ export function recordCommand(value: string): void {
 
 export function clearCommandHistory(): void {
   localStorage.removeItem(historyKey);
+  historyCache = undefined;
   window.dispatchEvent(new Event(commandHistoryClearedEvent));
   window.dispatchEvent(new Event(commandHistoryChangedEvent));
   window.dispatchEvent(new Event("dssh:command-completion-settings"));

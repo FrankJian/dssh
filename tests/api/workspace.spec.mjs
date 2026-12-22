@@ -495,3 +495,22 @@ test('common header suggestions stay within narrow settings dialogs',async({page
  await dialog.getByRole('button',{name:'完成',exact:true}).click();
  await treeMenu(page,'订单服务','设置');await expect(page.getByRole('combobox',{name:'公共请求头值 1',exact:true})).toHaveValue('application/xml');
 });
+
+for(const native of [false,true])test(`generated code copies the current language, reports failures and retries (native=${native})`,async({page})=>{
+ await page.addInitScript(native=>{
+  window.copiedCode=[];window.copyFailure=false;window.clipboardCalls=[];
+  const write=async text=>{if(window.copyFailure)throw new Error('denied');window.copiedCode.push(text);};
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{if(native)throw new Error('Native clipboard must use IPC');await write(text);}}});
+  if(native){window.isTauri=true;window.__TAURI_INTERNALS__={invoke:async(command,args)=>{if(command==='plugin:clipboard-manager|write_text'){window.clipboardCalls.push(command);await write(args.text);}return null;}};}
+ },native);
+ await enterWorkspace(page);await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/items?name=中文');
+ await page.getByRole('button',{name:'生成请求代码',exact:true}).click();const dialog=page.getByRole('dialog',{name:'生成请求代码',exact:true});
+ const curl=await dialog.getByLabel('请求代码',{exact:true}).textContent();await dialog.getByRole('button',{name:'复制',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'已复制',exact:true})).toBeVisible();expect(await page.evaluate(()=>window.copiedCode)).toEqual([curl]);
+ await dialog.getByRole('button',{name:'代码语言',exact:true}).click();await dialog.getByRole('option',{name:'Python · requests',exact:true}).click();
+ const python=await dialog.getByLabel('请求代码',{exact:true}).textContent();expect(python).not.toBe(curl);
+ await page.evaluate(()=>window.copyFailure=true);await dialog.getByRole('button',{name:'复制',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('复制失败');
+ await page.evaluate(()=>window.copyFailure=false);await dialog.getByRole('button',{name:'复制',exact:true}).click();await expect(dialog.getByRole('button',{name:'已复制',exact:true})).toBeVisible();await expect(dialog.getByRole('alert')).toHaveCount(0);
+ expect(await page.evaluate(()=>window.copiedCode)).toEqual([curl,python]);
+ if(native)expect(await page.evaluate(()=>window.clipboardCalls)).toHaveLength(3);
+});

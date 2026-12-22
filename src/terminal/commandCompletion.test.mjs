@@ -233,3 +233,17 @@ test("clearing history keeps input recording active without reconnecting or setu
     window.removeEventListener(commandHistoryClearedEvent, onClear);
   }
 });
+
+test("cached suggestions reflect another window's history and limit changes", () => {
+  setCommandCompletionEnabled(true);
+  setCommandHistoryLimit(10);
+  const key = "dssh.terminal.commandCompletion.history.v2";
+  values.set(key, JSON.stringify(["echo 一", "echo 二"]));
+  assert.deepEqual(matchingCommands("echo"), ["echo 一", "echo 二"]);
+  values.set("dssh.terminal.commandCompletion.historyLimit", "1");
+  assert.deepEqual(matchingCommands("echo"), ["echo 一"]);
+  values.set(key, JSON.stringify(["echo 三"]));
+  assert.deepEqual(matchingCommands("echo"), ["echo 三"]);
+  values.delete(key);
+  assert.deepEqual(matchingCommands("echo"), []);
+});

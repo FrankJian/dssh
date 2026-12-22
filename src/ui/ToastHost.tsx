@@ -35,7 +35,7 @@ export function ToastHost() {
 
   useEffect(() => {
     const listener = (entry: Toast) => {
-      setToasts((current) => [...current, entry]);
+      setToasts((current) => [...current.filter(item=>item.message!==entry.message), entry].slice(-3));
       window.setTimeout(() => {
         setToasts((current) => current.filter((item) => item.id !== entry.id));
       }, 4200);

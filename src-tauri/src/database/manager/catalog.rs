@@ -36,7 +36,7 @@ impl DatabaseManager {
                 entry.info.clone(),
                 binding.config.clone(),
                 entry.catalog_password.clone(),
-                entry.catalog_owner.0.clone(),
+                entry.catalog_owner.lifetime.clone(),
             )
         };
         let engine = config.engine.known().ok_or_else(changed)?;

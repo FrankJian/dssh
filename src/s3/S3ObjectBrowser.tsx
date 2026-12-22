@@ -1,3 +1,5 @@
+import {copyWithFeedback} from '../ui/copyWithFeedback';
+import {copyToolText} from '../services/toolsService';
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { WorkspaceToolbar } from "../ui/WorkspaceToolbar";
 import { Breadcrumbs } from "../ui/Breadcrumbs";
@@ -769,7 +771,7 @@ export function S3ObjectBrowser({
 
   async function copyPublicObjectUrl(object: S3Object) {
     try {
-      await navigator.clipboard.writeText(publicObjectUrl(profile!, bucket, object.key));
+      await copyToolText(publicObjectUrl(profile!, bucket, object.key));
       setNotice("对象 HTTP 地址已复制到剪贴板。");
     } catch {
       setError("无法复制对象 HTTP 地址。");
@@ -864,7 +866,7 @@ export function S3ObjectBrowser({
           >
             <Icon name="shield" />
           </IconButton> : null}
-          <IconButton disabled={isBusy || isLoading} label="刷新" onClick={() => bucket ? void loadObjects(bucket, prefix, false, undefined, true) : void loadBuckets()}><Icon name="refresh" /></IconButton>
+          <IconButton disabled={isBusy || isLoading} label="刷新" busy={isLoading} onClick={() => bucket ? void loadObjects(bucket, prefix, false, undefined, true) : void loadBuckets()}><Icon name="refresh" /></IconButton>
           <IconButton disabled={isBusy || isLoading} label="打开 S3 路径" onClick={() => setIsOpenLocationDialogOpen(true)}><Icon name="folder" /></IconButton>
           {bucket ? <><IconButton disabled={isBusy || isLoading} label="新建文件夹" onClick={() => void handleCreateFolder()}><Icon name="folderPlus" /></IconButton>
           <IconButton label="上传" onClick={() => void handleUpload()}><Icon name="upload" /></IconButton></> : null}
@@ -980,7 +982,7 @@ export function S3ObjectBrowser({
           onKeyDown={(event) => handleMenuNavigation(event, closeMenu)}>
           <button role="menuitem" className="context-menu__item" onClick={() => { const target = menu; closeMenu(); if (target.isFolder) void handleDownloadFolder(target.key); else if (target.object) void handleDownload(target.object); }} type="button"><Icon name="download" />{menu.isFolder ? "递归下载" : "下载"}</button>
           {menu.isFolder ? <button role="menuitem" className="context-menu__item" onClick={() => { const target = menu.key; closeMenu(); setCleanupPrefix(target); }} type="button"><Icon name="trash" />清理此目录</button> : null}
-          <button role="menuitem" className="context-menu__item" onClick={() => { void navigator.clipboard.writeText(`s3://${bucket}/${menu.key}`); closeMenu(); }} type="button"><Icon name="copy" />复制 S3 URI</button>
+          <button role="menuitem" className="context-menu__item" onClick={() => { void copyWithFeedback(`s3://${bucket}/${menu.key}`); closeMenu(); }} type="button"><Icon name="copy" />复制 S3 URI</button>
           {!menu.isFolder && menu.object ? <button role="menuitem" className="context-menu__item" onClick={() => { const target = menu.object; closeMenu(); if (target) void copyPublicObjectUrl(target); }} type="button"><Icon name="externalWindow" />复制公开 HTTP 地址</button> : null}
           <button role="menuitem" className="context-menu__item" onClick={() => { const target = menu; closeMenu(); void handleCopyMove(target.key, target.isFolder, false); }} type="button"><Icon name="copy" />复制到...</button>
           <button role="menuitem" className="context-menu__item" onClick={() => { const target = menu; closeMenu(); void handleCopyMove(target.key, target.isFolder, true); }} type="button"><Icon name="forward" />移动到...</button>

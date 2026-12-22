@@ -1,3 +1,4 @@
+import {copyToolText} from '../services/toolsService';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../ui/Icon';
@@ -90,7 +91,7 @@ function CommandOutputActions({ sessionId, canEnableIntegration = false }: Comma
   async function copy(record: CommandOutputRecord) {
     if (!record.output) return;
     try {
-      await navigator.clipboard.writeText(record.output);
+      await copyToolText(record.output);
       setFeedback({id: record.id, message: '已复制', error: false});
     } catch {
       setFeedback({id: record.id, message: '复制失败，请检查剪贴板权限后重试。', error: true});

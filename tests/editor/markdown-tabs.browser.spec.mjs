@@ -29,6 +29,12 @@ test("source close releases its model but leaves the preview until explicit clos
   await open(page); await expect(tabs(page).getByRole("tab")).toHaveCount(1);
   await closeSource(page); await expect(page.locator(".editor-group").getByRole("tab")).toHaveCount(0);
   await expect(preview(page).getByRole("heading", { name: "Preview one" })).toBeVisible();
+  await expect(page.getByRole('region', { name: '编辑器欢迎页' })).toHaveCount(0);
+  await expect(page.locator('.editor-preview-source')).toHaveCount(0);
+  await expect(sash(page)).toHaveCount(0);
+  const bounds = await page.locator('.editor-text-and-preview').boundingBox();
+  const pane = await page.getByRole('region', { name: 'Markdown 预览分组' }).boundingBox();
+  expect(Math.abs(bounds.width - pane.width)).toBeLessThanOrEqual(1);
   await expect.poll(() => page.evaluate(() => window.workbenchFixture.monaco.editor.getModels().filter(m => m.uri.scheme === "dssh-editor").length)).toBe(0);
   await open(page); await expect(tabs(page).getByRole("tab")).toHaveCount(1);
   await edit(page, "# Reopened live draft"); await expect(preview(page).getByRole("heading", { name: "Reopened live draft" })).toBeVisible();
@@ -73,4 +79,17 @@ test("multiple preview tabs survive source group removal and support keyboard se
   await page.evaluate(async () => { const { emit } = await import("/node_modules/@tauri-apps/api/event.js"); await emit("editor://native-menu", { ownerLabel: "main", command: "editorCloseFile" }); });
   await expect(tabs(page)).toHaveCount(0);
   await expect(page.locator(".editor-group").getByRole("tab")).toHaveCount(1);
+});
+
+test("last preview closes to welcome, while reopening a source restores the split", async ({ page }) => {
+  await ready(page); await open(page); await closeSource(page);
+  await expect(page.locator('.editor-preview-source')).toHaveCount(0);
+  await page.getByRole('button', { name: '关闭预览 one.md', exact: true }).click();
+  await expect(preview(page)).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '编辑器欢迎页' })).toBeVisible();
+  await open(page); await closeSource(page);
+  await page.evaluate(() => window.workbenchFixture.handle.newFile());
+  await expect(page.locator('.editor-preview-source')).toBeVisible();
+  await expect(sash(page)).toBeVisible();
+  await expect(preview(page)).toBeVisible();
 });

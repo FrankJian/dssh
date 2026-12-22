@@ -1,3 +1,4 @@
+import {copyWithFeedback} from '../ui/copyWithFeedback';
 import {Dialog} from '../ui/Dialog';
 import {DatabaseInlineCellEditor} from './DatabaseInlineCellEditor';
 import {Icon} from '../ui/Icon';
@@ -22,7 +23,7 @@ export interface ResultForeignKeyJump {
   edges:ReadonlyArray<RelationEdge>;
   open(edge:RelationEdge,values:ReadonlyArray<string>):void;
 }
-export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKeys, editing, onRefresh, onCancel, running=false }: { store: DatabaseResultStore; setId: string; active: boolean; exportFull?:{target:DatabaseQueryTarget;sql:string}; foreignKeys?:ResultForeignKeyJump;editing?:GridEditingOptions;onRefresh?:()=>void;onCancel?:()=>void;running?:boolean }) {
+export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKeys, editing, onRefresh, onCancel, cancelling=false, stopTitle="停止查询", running=false }: { store: DatabaseResultStore; setId: string; active: boolean; exportFull?:{target:DatabaseQueryTarget;sql:string}; foreignKeys?:ResultForeignKeyJump;editing?:GridEditingOptions;onRefresh?:()=>void;onCancel?:()=>void;cancelling?:boolean;stopTitle?:string;running?:boolean }) {
   useSyncExternalStore(active ? store.subscribe : () => () => {}, store.snapshot);
   const set = store.sets.get(setId);
   const rowBase = set?.evictedThrough ?? 0;
@@ -165,7 +166,7 @@ export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKe
   }
   async function copy() {
     if (!selection) return;
-    try { const text=selectionTsv(selectionValues());await navigator.clipboard.writeText(text);setError(""); }
+    try { const text=selectionTsv(selectionValues());if(await copyWithFeedback(text))setError(""); }
     catch(error){setError(error instanceof Error?error.message:"无法写入剪贴板。");}
   }
   function openRelatedRow(){
@@ -212,8 +213,8 @@ export function DatabaseResultGrid({ store, setId, active, exportFull, foreignKe
     <div className="database-result-actions database-result-toolbar" role="toolbar" aria-label="结果表格操作">
       <span className="database-result-table-mode" title="表格"><DatabaseTreeGlyph name="table"/></span>
       <span className="database-toolbar-separator"/>
-      {onRefresh?<Button variant="ghost" className="database-icon-only" aria-label="刷新结果" title="刷新结果" disabled={running||edits.hasChanges||edits.busy} onClick={onRefresh}><Icon name="refresh"/></Button>:null}
-      {onCancel?<Button variant="ghost" className="database-icon-only" aria-label="取消结果查询" title="取消查询" disabled={!running} onClick={onCancel}><Icon name="stop"/></Button>:null}
+      {onRefresh?<Button variant="ghost" className="database-icon-only" aria-label="刷新结果" title="刷新结果" busy={running} disabled={running||edits.hasChanges||edits.busy} onClick={onRefresh}><Icon name="refresh"/></Button>:null}
+      {onCancel?<Button variant="ghost" className="database-icon-only" aria-label="取消结果查询" title={stopTitle} aria-description={stopTitle} disabled={!running||cancelling} onClick={onCancel}><Icon name="stop"/></Button>:null}
       <span className="database-toolbar-separator"/>
       <Button variant="ghost" className="database-icon-only" aria-label="添加行" title={edits.eligible?"添加行":"需要单表结果及完整主键"} disabled={!edits.enabled} onClick={edits.add}><Icon name="plus"/></Button>
       <Button variant="ghost" className="database-icon-only" aria-label="删除行" title="删除行" disabled={!edits.enabled||!current} onClick={deleteSelection}><Icon name="minus"/></Button>

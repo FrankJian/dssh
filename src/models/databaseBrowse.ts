@@ -11,6 +11,7 @@ export interface DatabaseBrowseRequest {
   target:DatabaseQueryTarget; schema:string|null; table:string; columns:string[];
   filters:DatabaseBrowseFilter[]; sorts:DatabaseBrowseSort[];
   after:(string|null)[]|null; offset:number; limit:number; count:boolean;
+  countOnly?:boolean;
 }
 export interface DatabaseBrowseStatement {sql:string;parameters:string[]}
 export interface DatabaseBrowsePage {

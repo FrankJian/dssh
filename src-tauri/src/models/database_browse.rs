@@ -76,6 +76,8 @@ pub struct DatabaseBrowseRequest {
     pub limit: u16,
     /// Explicit, cancellable-by-budget full count; never implicit.
     pub count: bool,
+    #[serde(default)]
+    pub count_only: bool,
 }
 
 fn name(value: &str) -> bool {
@@ -100,7 +102,8 @@ impl DatabaseBrowseRequest {
             || self.columns.len() > 512
             || self.columns.iter().any(|c| !name(c))
             || self.filters.len() > 64
-            || self.sorts.is_empty()
+            || (self.sorts.is_empty() && self.after.is_some())
+            || (self.count_only && (!self.count || self.after.is_some() || self.offset != 0))
             || self.sorts.len() > 8
             || !(1..=500).contains(&self.limit)
             || self.offset > BROWSE_MAX_OFFSET
@@ -211,6 +214,7 @@ mod tests {
             offset: 0,
             limit: 100,
             count: false,
+            count_only: false,
         }
     }
 
@@ -220,7 +224,11 @@ mod tests {
         for mutate in [
             |r: &mut DatabaseBrowseRequest| r.columns.clear(),
             |r: &mut DatabaseBrowseRequest| r.columns = vec!["id".into(), "id".into()],
-            |r: &mut DatabaseBrowseRequest| r.sorts.clear(),
+            |r: &mut DatabaseBrowseRequest| {
+                r.sorts.clear();
+                r.after = Some(vec![]);
+            },
+            |r: &mut DatabaseBrowseRequest| r.count_only = true,
             |r: &mut DatabaseBrowseRequest| r.limit = 0,
             |r: &mut DatabaseBrowseRequest| r.limit = 501,
             |r: &mut DatabaseBrowseRequest| r.offset = BROWSE_MAX_OFFSET + 1,

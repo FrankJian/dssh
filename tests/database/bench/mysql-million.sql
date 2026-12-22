@@ -1,0 +1,18 @@
+CREATE TABLE bench_users (
+ id BIGINT UNSIGNED PRIMARY KEY,
+ username VARCHAR(64) NOT NULL,
+ email VARCHAR(128) NOT NULL,
+ age TINYINT UNSIGNED,
+ balance DECIMAL(14,2) NOT NULL,
+ is_active TINYINT NOT NULL,
+ created_at DATETIME NOT NULL,
+ updated_at DATETIME NOT NULL
+) ENGINE=InnoDB;
+CREATE TABLE digits (n INT PRIMARY KEY);
+INSERT INTO digits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+INSERT INTO bench_users
+SELECT i,CONCAT('user_',i),CONCAT('user_',i,'@example.test'),IF(i%17=0,NULL,18+i%70),MOD(i*7919,10000000)/100,i%2,DATE_ADD('2020-01-01',INTERVAL i SECOND),DATE_ADD('2025-01-01',INTERVAL i SECOND)
+FROM (SELECT 1+a.n+10*b.n+100*c.n+1000*d.n+10000*e.n+100000*f.n i FROM digits a STRAIGHT_JOIN digits b STRAIGHT_JOIN digits c STRAIGHT_JOIN digits d STRAIGHT_JOIN digits e STRAIGHT_JOIN digits f) x ORDER BY i;
+DROP TABLE digits;
+ANALYZE TABLE bench_users;
+SELECT VERSION(),COUNT(*),MIN(id),MAX(id) FROM bench_users;

@@ -17,7 +17,9 @@ test('browse contracts preserve composite cursors, NULL and exact strings',()=>{
 });
 test('browse contracts reject injected SQL, stale owners, over-budget pages and deep offsets',()=>{
  for(const extra of [{sql:'SELECT 1'},{password:'synthetic'},{ownerWindow:'other'}])assert.throws(()=>parseDatabaseBrowseRequest({...request,...extra}));
- for(const patch of [{after:[]},{offset:10001},{limit:0},{limit:501},{columns:['id','id']},{sorts:[]},{filters:[{column:'id',op:'isNull',value:'x'}]},{filters:[{column:'id',op:'contains',value:null}]}])assert.throws(()=>parseDatabaseBrowseRequest({...request,...patch}));
+ for(const patch of [{after:[]},{offset:10001},{limit:0},{limit:501},{columns:['id','id']},{sorts:[],after:['1']},{countOnly:true,count:false},{countOnly:true,after:['1']},{filters:[{column:'id',op:'isNull',value:'x'}]},{filters:[{column:'id',op:'contains',value:null}]}])assert.throws(()=>parseDatabaseBrowseRequest({...request,...patch}));
+ assert.deepEqual(parseDatabaseBrowseRequest({...request,sorts:[],after:null}).sorts,[]);
+ assert.equal(parseDatabaseBrowseRequest({...request,sorts:[],after:null,offset:0,count:true,countOnly:true}).countOnly,true);
  for(const patch of [{mode:'missing'},{hasMore:'yes'},{rows:[[{text:'x',truncated:false}]]},{rows:[[{text:'x',truncated:false},{text:'y',truncated:false,secret:'synthetic'}]]},{count:'-1'},{live:false},{next:['x'],rows:[[{text:'1',truncated:false}]]},{rows:Array(501).fill(page.rows[0])}])assert.throws(()=>parseDatabaseBrowsePage({...page,...patch}));
  assert.throws(()=>parseDatabaseBrowsePage({...page,columns:['id'],rows:[[{text:'x'.repeat(4097),truncated:false}]]}));
 });

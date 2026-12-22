@@ -517,6 +517,8 @@ impl DatabaseManager {
             };
             if !reusable {
                 entry.connection = None;
+                entry.catalog_owner = CatalogOwner::default();
+                entry.catalog_password = None;
             }
             // Dropping the AbortHandle wrapper aborts this worker after the final
             // synchronous state update; it cannot abort any successor task.

@@ -11,7 +11,9 @@ function cell(value:unknown):value is DatabaseCatalogCell{
   return object(value,['text','truncated'])&&nullable(value.text,4096)&&typeof value.truncated==='boolean';
 }
 export function parseDatabaseBrowseRequest(value:unknown):DatabaseBrowseRequest{
-  if(!object(value,['target','schema','table','columns','filters','sorts','after','offset','limit','count']))throw new Error('表浏览请求无效。');
+  const fields=['target','schema','table','columns','filters','sorts','after','offset','limit','count'];
+  if(!(object(value,fields)||object(value,[...fields,'countOnly'])))throw new Error('表浏览请求无效。');
+  if('countOnly' in value&&(typeof value.countOnly!=='boolean'||value.countOnly&&(!value.count||value.after!==null||value.offset!==0)))throw new Error('表浏览计数请求无效。');
   const target=value.target as Record<string,unknown>|undefined;
   if(!object(target,['sessionId','sessionGeneration'])||typeof target.sessionId!=='string'||typeof target.sessionGeneration!=='string')throw new Error('表浏览目标无效。');
   if(!nullable(value.schema,1024)||typeof value.table!=='string'||!value.table||value.table.length>1024)throw new Error('表浏览对象无效。');
@@ -20,7 +22,7 @@ export function parseDatabaseBrowseRequest(value:unknown):DatabaseBrowseRequest{
   const filters=value.filters;
   if(!Array.isArray(filters)||filters.length>64||!filters.every(filter=>object(filter,['column','op','value'])&&typeof filter.column==='string'&&['eq','ne','lt','lte','gt','gte','contains','isNull','isNotNull'].includes(String(filter.op))&&(filter.op==='isNull'||filter.op==='isNotNull'?filter.value===null:typeof filter.value==='string'&&filter.value.length<=4096)))throw new Error('表浏览过滤条件无效。');
   const sorts=value.sorts;
-  if(!Array.isArray(sorts)||!sorts.length||sorts.length>8||!sorts.every(sort=>object(sort,['column','direction','nulls'])&&typeof sort.column==='string'&&(sort.direction==='asc'||sort.direction==='desc')&&(sort.nulls==='first'||sort.nulls==='last'))||new Set(sorts.map(sort=>sort.column)).size!==sorts.length)throw new Error('表浏览排序无效。');
+  if(!Array.isArray(sorts)||sorts.length>8||!sorts.every(sort=>object(sort,['column','direction','nulls'])&&typeof sort.column==='string'&&(sort.direction==='asc'||sort.direction==='desc')&&(sort.nulls==='first'||sort.nulls==='last'))||new Set(sorts.map(sort=>sort.column)).size!==sorts.length||!sorts.length&&value.after!==null)throw new Error('表浏览排序无效。');
   const after=value.after;
   if(after!==null&&(!Array.isArray(after)||after.length!==sorts.length||!after.every(entry=>nullable(entry,4096))))throw new Error('表浏览游标无效。');
   if(typeof value.offset!=='number'||!Number.isInteger(value.offset)||value.offset<0||value.offset>10_000||typeof value.limit!=='number'||!Number.isInteger(value.limit)||value.limit<1||value.limit>500||typeof value.count!=='boolean')throw new Error('表浏览分页范围无效。');

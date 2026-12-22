@@ -29,6 +29,7 @@
 - [API 测试与 Bruno 功能对照](api-testing.md)
 
 - [数据库工作区验证记录](database-workspace.md)
+- [数据库全面审查与 dbx 设计复用评估](database-review-2026-12-22.md)
 
 - [液态玻璃与原生窗口材质](window-material.md)
 
@@ -75,3 +76,5 @@
 - [编程智能体终端交互提醒](terminal-agent-attention.md)
 
 - [macOS 安装版运行修复](macos-installed-runtime.md)
+
+- [工作台按钮操作反馈](workspace-action-feedback.md)
