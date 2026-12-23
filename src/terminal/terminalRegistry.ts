@@ -1,3 +1,4 @@
+import { createTerminalSearchHit } from "./terminalSearchHit";
 import { RESTORE_CURSOR } from "./terminalRecovery";
 import { getTerminalScrollback, subscribeTerminalScrollback } from "../settings/terminalScrollbackStore";
 import { openTerminalLink } from "../services/terminalLinkService";
@@ -295,7 +296,8 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   document.body.appendChild(suggestionMenu);
 
   const terminal = new Terminal({
-    allowProposedApi: false,
+    // Search tinting uses xterm 6 cell decorations below native selections.
+    allowProposedApi: true,
     // Transparency costs a little render performance, so it is only enabled
     // when the terminal is actually translucent or a wallpaper is behind it.
     allowTransparency: transparent,
@@ -315,6 +317,8 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     windowsPty: isLocalShell ? windowsPtyOptions : undefined,
   });
 
+  const searchHit = createTerminalSearchHit(terminal);
+
   // Full-screen terminal applications such as Vim can change DEC cursor
   // modes (blink and style). xterm keeps those modes after the application
   // leaves the alternate screen, so the shell prompt can come back with a
@@ -322,6 +326,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   // returning to the normal buffer; the application keeps its own cursor
   // style while it is running in the alternate screen.
   const bufferChangeDisposable = terminal.buffer.onBufferChange((buffer) => {
+    searchHit.clear();
     commandInput.reset();
     hideSuggestions();
     if (buffer.type !== "normal") {
@@ -613,6 +618,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     if ((replaying && data !== "\x03") || (suppressFocusReports && FOCUS_REPORTS.has(data))) {
       return;
     }
+    searchHit.input(data);
     if (sessionId && commandCompletionEnabled() && terminal.buffer.active.type === "normal") {
       const startsLine = !commandInput.atPrompt;
       const startColumn = terminal.buffer.active.cursorX;
@@ -1118,6 +1124,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     window.removeEventListener("storage", onCompletionSettingChange);
     window.removeEventListener(commandHistoryClearedEvent, onHistoryCleared);
     unsubscribeOutput?.();
+    searchHit.clear();
     bufferChangeDisposable.dispose();
     selectionDisposable.dispose();
     dataDisposable.dispose();

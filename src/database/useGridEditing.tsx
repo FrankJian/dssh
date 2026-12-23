@@ -11,12 +11,13 @@ import * as api from '../services/database';
 const editLimitMessage="每次最多编辑 100 行、1 MiB，请先提交或还原。";
 
 export interface GridCellEdit {row:number;column:number;value:string;mode:string;changed:boolean}
-export interface GridEditingOptions {target:DatabaseQueryTarget;engine:string;enabled:boolean;onPendingChange(count:number,busy:boolean):void;refresh():void}
-export function useGridEditing(store:DatabaseResultStore,setId:string,active:boolean,options:GridEditingOptions|undefined){
+export type GridEditingStore=Pick<DatabaseResultStore,"sets"|"submittedSql"|"terminal"|"cell"|"rowCells">;
+export interface GridEditingOptions {structure?:CatalogStructure;source?:{schema:string;table:string};target:DatabaseQueryTarget;engine:string;enabled:boolean;onPendingChange(count:number,busy:boolean):void;refresh():void}
+export function useGridEditing(store:GridEditingStore,setId:string,active:boolean,options:GridEditingOptions|undefined){
  const set=store.sets.get(setId);
- const source=editableResultSource(store.submittedSql,set?.columns??[]);
+ const source=options?.source??editableResultSource(store.submittedSql,set?.columns??[]);
  const sourceKey=source?JSON.stringify(source):'';
- const [structure,setStructure]=useState<CatalogStructure|null>(null);
+ const [structure,setStructure]=useState<CatalogStructure|null>(options?.structure??null);
  const [rows,setRows]=useState<PendingGridRow[]>([]);const rowRef=useRef(rows);rowRef.current=rows;
  const [busy,setBusy]=useState(false);const working=useRef(false);
  const [error,setError]=useState('');

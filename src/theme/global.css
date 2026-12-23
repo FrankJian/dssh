@@ -5061,6 +5061,20 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   background: transparent;
 }
 
+/* Above both xterm renderers, below IME and selection controls. */
+.terminal-view .terminal-search-hit {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  border-radius: min(var(--radius-xs), 0.15em);
+  background: color-mix(in srgb, var(--terminal-search-color) 36%, transparent);
+  box-shadow: inset 0 -2px var(--terminal-fg), 0 0 0 1px var(--terminal-fg), 0 0 0 2px var(--terminal-bg);
+}
+
+.terminal-view .terminal-search-hit.has-background {
+  background: transparent;
+}
+
 .terminal-view .xterm-viewport {
   border-radius: 0;
   background: transparent !important;

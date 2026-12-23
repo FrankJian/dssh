@@ -16,7 +16,8 @@ import {loadTableColumns} from './tableMetadata';
 
 export interface DatabaseTableTab {id:string;sessionId:string;generation:string;schema:string|null;table:string;filters?:BrowseFilterDraft[];autoLoad?:boolean}
 
-export function DatabaseTablePane({outputHost,tab,session,engine,active,height,onHeight,onHeightCommit,onConsole}:{
+export function DatabaseTablePane({outputHost,tab,session,engine,active,height,onHeight,onHeightCommit,onConsole,onPendingChange}:{
+  onPendingChange?:(count:number,busy:boolean)=>void;
   outputHost?:HTMLElement|null;
   tab:DatabaseTableTab;
   session:DatabaseSession;
@@ -48,7 +49,7 @@ export function DatabaseTablePane({outputHost,tab,session,engine,active,height,o
    <div className="database-table-main">
     <div hidden={mode!=='data'} className="database-table-data">
      {error?<p role="alert" className="database-error">{error}</p>:null}
-     {structure?<DatabaseBrowsePanel key={JSON.stringify(tab.filters??[])} target={{sessionId:session.id,sessionGeneration:session.generation}} schema={tab.schema} table={tab.table} structure={structure} active={active} initialFilters={tab.filters} related={!!tab.filters?.length} autoLoad={tab.autoLoad!==false} compact onStructure={()=>setMode('structure')} onSelectSql={()=>{if(structure)onConsole(tableSelectSql(engine,tab.schema,tab.table,structure));}} onExecuted={executed} onEvicted={()=>setStatements([])}/>:<p className="database-tree-note" role="status">正在读取表…</p>}
+     {structure?<DatabaseBrowsePanel editing={{engine,enabled:session.status==='ready'&&session.transactionState==='idle',onPendingChange:(count,busy)=>onPendingChange?.(count,busy)}} key={JSON.stringify(tab.filters??[])} target={{sessionId:session.id,sessionGeneration:session.generation}} schema={tab.schema} table={tab.table} structure={structure} active={active} initialFilters={tab.filters} related={!!tab.filters?.length} autoLoad={tab.autoLoad!==false} compact onStructure={()=>setMode('structure')} onSelectSql={()=>{if(structure)onConsole(tableSelectSql(engine,tab.schema,tab.table,structure));}} onExecuted={executed} onEvicted={()=>setStatements([])}/>:<p className="database-tree-note" role="status">正在读取表…</p>}
     </div>
     {mode==='structure'?<DatabaseObjectDetail session={session} engine={engine} schema={tab.schema} table={tab.table} onInsert={onConsole}/>:null}
    </div>

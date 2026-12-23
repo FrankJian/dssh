@@ -1,3 +1,5 @@
+import {useGridEditing,type GridEditingStore} from './useGridEditing';
+import type {DatabaseColumn} from '../models/database';
 import {reserveDatabasePage,releaseDatabasePage,touchDatabasePage} from './resultStore';
 import {IconButton} from '../ui/IconButton';
 import {Dialog} from '../ui/Dialog';
@@ -19,7 +21,7 @@ const filterLabels:{value:DatabaseBrowseFilterOp;label:string}[]=[
 ];
 const noValue=(op:DatabaseBrowseFilterOp)=>op==='isNull'||op==='isNotNull';
 
-export function DatabaseBrowsePanel({target,schema,table,structure,initialFilters,related=false,autoLoad=false,compact=false,onExecuted,onEvicted,active=true,onStructure,onSelectSql}:{target:DatabaseQueryTarget;schema:string|null;table:string;structure:CatalogStructure;initialFilters?:BrowseFilterDraft[];related?:boolean;autoLoad?:boolean;compact?:boolean;onExecuted?:(page:DatabaseBrowsePage)=>void;active?:boolean;onEvicted?:()=>void;onStructure?:()=>void;onSelectSql?:()=>void}){
+export function DatabaseBrowsePanel({target,schema,table,structure,initialFilters,related=false,autoLoad=false,compact=false,onExecuted,onEvicted,active=true,onStructure,onSelectSql,editing}:{target:DatabaseQueryTarget;schema:string|null;table:string;structure:CatalogStructure;initialFilters?:BrowseFilterDraft[];related?:boolean;autoLoad?:boolean;compact?:boolean;onExecuted?:(page:DatabaseBrowsePage)=>void;active?:boolean;onEvicted?:()=>void;onStructure?:()=>void;onSelectSql?:()=>void;editing?:{engine:string;enabled:boolean;onPendingChange(count:number,busy:boolean):void}}){
  const [options,setOptions]=useState(false);
  const [filterColumn,setFilterColumn]=useState<string|null>(null);
  const [columnOp,setColumnOp]=useState<DatabaseBrowseFilterOp>('eq');
@@ -63,6 +65,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   setFilters(current=>current.filter(filter=>checked||filter.column!==name));
  }
  function load(which:'page'|'count',nextCursor:(string|null)[]|null,nextOffset:number,draftFilters=filters,draftSorts=sorts,destination=0,preserveTotal=false){
+  if(which==='page'&&editGuard.current){setError('请先提交或还原表格更改，再刷新、翻页或筛选。');return;}
   const built=browseRequestFromDrafts(structure,{columns:selected,filters:draftFilters,sorts:draftSorts});
   if(!built.ok){setError(built.message);return;}
   const body:DatabaseBrowseRequest={target,schema,table,columns:built.columns,filters:built.filters,sorts:built.sorts,after:nextCursor,offset:nextCursor?0:nextOffset,limit:500,count:which==='count'};
@@ -97,6 +100,15 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
   finally{if(mounted.current){setCounting(false);setBusy(null);setStatus('已取消计数；已显示页面不是一致快照。');}}
  }
 
+ const editStore=useMemo<GridEditingStore>(()=>{
+  const columns:DatabaseColumn[]=(page?.columns??[]).map(name=>({name,typeName:structure.columns.find(c=>c.name===name)?.type??'',nullable:null,origin:{schema:schema??'',table,column:name}}));
+  const cell=(_id:string,row:number,column:number)=>{const value=page?.rows[row]?.[column];return value?{value:value.text??'',isNull:value.text===null,truncated:value.truncated,binary:/blob|binary|bytea/i.test(columns[column]?.typeName??'')}:null;};
+  return {submittedSql:null,terminal:{kind:'finished',outcome:'done',rowsRead:String(page?.rows.length??0),elapsedMicros:'0',truncation:null,transactionState:'idle',failure:null},sets:new Map([['page',{id:'page',columns,rows:page?.rows.length??0,blocks:[],evictedThrough:0}]]),cell,rowCells:(_id,row)=>page?.rows[row]?columns.map((_,index)=>cell('page',row,index)!):null};
+ },[page,structure,schema,table]);
+ const edits=useGridEditing(editStore,'page',active,editing?{...editing,target,enabled:editing.enabled&&busy===null&&!!page&&!!schema&&(page?.columns.length??0)<=200&&structure.status==='complete',source:{schema:schema??'',table},structure,onPendingChange:editing.onPendingChange,refresh:()=>{editGuard.current=false;const start=pageStarts[pageIndex];loadRef.current('page',start?.cursor??null,start?.offset??0,filters,sorts,pageIndex,false);}}:undefined);
+ useEffect(()=>{if(page)edits.reset();},[page]);
+ const editGuard=useRef(false);editGuard.current=edits.hasChanges||edits.busy||!!edits.editor;
+ useEffect(()=>()=>editing?.onPendingChange(0,false),[]);
  const currentDraft=browseRequestFromDrafts(structure,{columns:selected,filters,sorts});
  const stale=!!request&&(!currentDraft.ok||JSON.stringify([currentDraft.columns,currentDraft.filters,currentDraft.sorts])!==JSON.stringify([request.columns,request.filters,request.sorts]));
  const countScope=request&&!(pageIndex===0&&page&&!page.hasMore)?JSON.stringify([request.target,request.schema,request.table,request.filters]):null;
@@ -117,6 +129,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  },[compact,active,countScope,countRevision]);
  const effectiveSorts=currentDraft.ok?currentDraft.sorts:request?.sorts??sorts;
  function sortBy(column:string,additive=false){
+  if(editGuard.current){setError('请先提交或还原表格更改，再排序。');return;}
   const current=sorts.length?sorts:(currentDraft.ok?currentDraft.sorts:[]);
   const existing=current.find(sort=>sort.column===column);
   const base=additive?current:current.filter(sort=>sort.column===column);
@@ -132,6 +145,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  }
  function applyColumnFilter(clear=false){
   if(!filterColumn)return;
+  if(editGuard.current){setColumnError('请先提交或还原表格更改，再筛选。');return;}
   const next=filters.filter(filter=>filter.column!==filterColumn);
   if(!clear)next.push({column:filterColumn,op:columnOp,value:noValue(columnOp)?'':columnValue});
   const built=browseRequestFromDrafts(structure,{columns:selected,filters:next,sorts});
@@ -142,10 +156,15 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
  const sortLabel=(sort:BrowseSortDraft)=>`${sort.column} ${sort.direction==='asc'?'升序':'降序'}`;
  if(!columnNames.length)return <p className="database-muted">当前对象没有可浏览的列。</p>;
  return <div className={`database-browse-panel${compact?" is-workbench":""}`} aria-label="表浏览">
+  {edits.dialogs}
+  {edits.error?<p role="alert" className="database-error">{edits.error}</p>:null}
   {compact?<><div className="database-table-actions" role="toolbar" aria-label="表数据操作">
    <IconButton label="刷新表数据" busy={busy==='page'} disabled={busy!==null} onClick={()=>load('page',null,0)}><Icon name="refresh"/></IconButton>
    {onStructure?<IconButton label="表结构" onClick={onStructure}><Icon name="columns"/></IconButton>:null}
    {onSelectSql?<IconButton label="生成 SELECT" onClick={onSelectSql}><Icon name="code"/></IconButton>:null}
+   {editing?<><IconButton label="还原更改" disabled={!edits.hasChanges||edits.busy} onClick={()=>{edits.reset();setError('');}}><Icon name="undo"/></IconButton>
+   <IconButton label="提交更改" disabled={!edits.hasChanges||!edits.enabled} onClick={()=>void edits.preview()}><Icon name="arrowUp"/></IconButton>
+   {edits.rows.length?<span role="status">{edits.rows.length} 行待提交</span>:null}</>:null}
    <div className="database-table-actions__spacer"/>
    <IconButton label="导出本页" disabled={!page?.rows.length||busy!==null} onClick={()=>setExporting(true)}><Icon name="download"/></IconButton>
   </div>
@@ -191,7 +210,7 @@ export function DatabaseBrowsePanel({target,schema,table,structure,initialFilter
    {status?<span className="database-browse-actions__status" role="status">{cursorAt!==null&&page?.mode==='offset'&&page.rows.length?`${cursorAt+1}–${cursorAt+page.rows.length} · `:''}{status}</span>:null}
   </div>
   {page?<div className="database-browse-preview" aria-label="表浏览预览"><p className="database-muted">{page.note}</p>
-   <DatabaseBrowseGrid page={page} active={active} sorts={effectiveSorts} draftSorts={currentDraft.ok?currentDraft.sorts:undefined} onSort={sortBy} onFilter={compact?openColumnFilter:undefined} disabled={busy!==null} filteredColumns={filters.map(filter=>filter.column)} primaryKey={structure.primaryKey} rowNumbers={compact} rowOffset={cursorAt??0}/>
+   <DatabaseBrowseGrid editing={editing?edits:undefined} page={page} active={active} sorts={effectiveSorts} draftSorts={currentDraft.ok?currentDraft.sorts:undefined} onSort={sortBy} onFilter={compact?openColumnFilter:undefined} disabled={busy!==null} filteredColumns={filters.map(filter=>filter.column)} primaryKey={structure.primaryKey} rowNumbers={compact} rowOffset={cursorAt??0}/>
   </div>:null}
   {filterColumn?<Dialog title={`筛选 · ${filterColumn}`} className="database-column-filter-dialog" onClose={()=>setFilterColumn(null)} footer={<><Button onClick={()=>applyColumnFilter(true)}>清除筛选</Button><Button variant="primary" onClick={()=>applyColumnFilter()}>应用</Button></>}>
    <form className="database-column-filter-form" onSubmit={event=>{event.preventDefault();applyColumnFilter();}}>

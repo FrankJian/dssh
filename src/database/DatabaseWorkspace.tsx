@@ -56,7 +56,11 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   const [selectedProfile,setSelectedProfile]=useState('');
   const [tableTabs,setTableTabs]=useState<DatabaseTableTab[]>([]);
   const [selectedTable,setSelectedTable]=useState('');
-  function openTable(session:DatabaseSession,schema:string|null,table:string,filters?:BrowseFilterDraft[],autoLoad=true){if(operationBusy.current)return;setManagementVisible(false);const id=JSON.stringify([session.id,session.generation,schema,table]);if(tableTabs.length>=16&&!tableTabs.some(tab=>tab.id===id)){setError("最多同时打开 16 个表标签，请先关闭不需要的标签。");return;}setTableTabs(old=>old.some(tab=>tab.id===id)?old.map(tab=>tab.id===id?{...tab,filters,autoLoad}:tab):[...old,{id,sessionId:session.id,generation:session.generation,schema,table,filters,autoLoad}]);setSelectedTable(id);setSelectedSession(session.id);}
+  const tablePending=useRef(new Map<string,boolean>());
+  function checkTableEdits(sessionId?:string){
+    return tableState.current.tableTabs.some(tab=>(!sessionId||tab.sessionId===sessionId)&&tablePending.current.get(tab.id));
+  }
+  function openTable(session:DatabaseSession,schema:string|null,table:string,filters?:BrowseFilterDraft[],autoLoad=true){if(operationBusy.current)return;setManagementVisible(false);const id=JSON.stringify([session.id,session.generation,schema,table]);if(tablePending.current.get(id)){setError("请先提交或还原该表的更改。");return;}if(tableTabs.length>=16&&!tableTabs.some(tab=>tab.id===id)){setError("最多同时打开 16 个表标签，请先关闭不需要的标签。");return;}setTableTabs(old=>old.some(tab=>tab.id===id)?old.map(tab=>tab.id===id?{...tab,filters,autoLoad}:tab):[...old,{id,sessionId:session.id,generation:session.generation,schema,table,filters,autoLoad}]);setSelectedTable(id);setSelectedSession(session.id);}
   // A table still needs the session, but not the Console editor or result store.
   const [tableOnly,setTableOnly]=useState(new Map<string,string>());
   function selectConsole(id:string){
@@ -121,7 +125,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     openProfile:async id=>{const profile=latest.current.profiles.find(item=>item.id===id);if(!profile||operationBusy.current||!databaseEngineAvailable(profile.config,engineInfos))return;cloneSql.current=null;if(profile.config.target.kind==="file"||profile.hasPassword)await connect(profile,null);else{setPassword("");setPasswordTarget(profile);}},
     editProfile:async id=>{const profile=latest.current.profiles.find(item=>item.id===id);if(profile)setEditor({profile});},
     reload:()=>{void reload();},
-    beginDetach:id=>{const sessionId=databaseSessionId(id);const pane=sessionId?panes.current.get(sessionId):undefined;if(!pane)throw new Error("数据库页面尚未准备好，原标签保留。");return pane.snapshotHandoff();},
+    beginDetach:id=>{const sessionId=databaseSessionId(id);if(sessionId&&checkTableEdits(sessionId))throw new Error("请先提交或还原表格更改，再移动会话。");const pane=sessionId?panes.current.get(sessionId):undefined;if(!pane)throw new Error("数据库页面尚未准备好，原标签保留。");return pane.snapshotHandoff();},
     stageHandoff:text=>{stagedHandoff.current=parseDatabasePaneSnapshot(text);},
     completeHandoff:session=>{
       const snapshot=stagedHandoff.current;if(!snapshot)throw new Error("数据库移窗快照未准备好。");
@@ -230,12 +234,13 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     await act(async () => { const session = await api.openDatabaseSession({ profileId: profile.id, expectedRevision: profile.revision, password: temporaryPassword }); if (mounted.current) {if(copiedSql!==null){const sql=copiedSql;const copiedTitle=`${profile.config.name} · 副本 ${++cloneSequence.current}`;setInitialSql(current=>({...current,[session.id]:sql}));setTitles(current=>({...current,[session.id]:copiedTitle}));}selectConsole(session.id);}cloneSql.current=null; setPassword(""); setPasswordTarget(null); });
   }
   async function prepareWindowClose():Promise<DatabaseWindowClosePlan|null> {
+    if(checkTableEdits())throw new Error("请先提交或还原表格更改，再关闭窗口。");
     if(operationBusy.current||editor||passwordTarget||consoleProfile)throw new Error("数据库操作尚未完成，请先完成或取消后关闭窗口。");
     const token=++closeEpoch.current;operationBusy.current=true;setBusy(true);setError("");
     const release=()=>{operationBusy.current=false;setBusy(false);closePreparation.current=null;};
     try {
       const prepared=await prepareDatabaseWindowClose({
-        list:api.listDatabaseSessions,tableOnly,panes:()=>panes.current,allowed:()=>mounted.current&&closeEpoch.current===token,
+        list:api.listDatabaseSessions,tableOnly,panes:()=>panes.current,allowed:()=>mounted.current&&closeEpoch.current===token&&!checkTableEdits(),
         confirm:async(session,transaction)=>{
           const unknown=session.status==="invalidated"||session.status==="closed";
           if(!transaction&&!unknown&&!draftsRef.current.has(session.id))return true;
@@ -267,6 +272,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     consumeHandoff(id);
   }
   async function closeConsole(session:DatabaseSession){
+    if(checkTableEdits(session.id)){setError("请先提交或还原表格更改，再关闭 Console。");return;}
     if(operationBusy.current)return;
     const related=()=>tableState.current.tableTabs.filter(tab=>tab.sessionId===session.id&&tab.generation===session.generation);
     if(!related().length)return disconnect(session);
@@ -302,6 +308,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     finally{pane.thaw();operationBusy.current=false;if(mounted.current)setBusy(false);}
   }
   async function closeTable(tab:DatabaseTableTab){
+    if(tablePending.current.get(tab.id)){setError("请先提交或还原表格更改，再关闭表。");return;}
     if(operationBusy.current)return;
     const remaining=tableTabs.filter(item=>item.id!==tab.id);
     const sibling=remaining.find(item=>item.sessionId===tab.sessionId);
@@ -326,6 +333,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     }
   }
   async function disconnect(session: DatabaseSession) {
+    if(checkTableEdits(session.id)){setError("请先提交或还原表格更改，再断开连接。");return;}
     if(operationBusy.current)return;
     const target={sessionId:session.id,sessionGeneration:session.generation};
     const pane=panes.current.get(session.id);const revision=pane?.revision();
@@ -397,7 +405,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     </div>
     </div>
     {consoles.map(session => <DatabaseQueryPane outputHost={outputHost} key={session.id} ref={handle=>{if(handle)panes.current.set(session.id,handle);else panes.current.delete(session.id);}} onRunning={onRunning} onOpenTable={(schema,table,filters,autoLoad)=>openTable(session,schema,table,filters,autoLoad)} onHandoffRestored={consumeHandoff} handoffSnapshot={handoffSnapshots[session.id]} initialSql={initialSql[session.id]??""} session={session} profile={profiles.find(p => p.id === session.profileId)} active={active && !selectedTable && selectedSession === session.id} openRequest={paletteRequest?.sessionId===session.id?paletteRequest:null} onDirty={onDirty} editorRatio={databaseEditorRatio(layout.layout,session.profileId)} onEditorRatioChange={ratio=>saveLayout(rememberDatabaseEditorRatio(layoutRef.current,session.profileId,ratio))} />)}
-    {tableTabs.map(tab=>{const session=sessions.find(session=>session.id===tab.sessionId&&session.generation===tab.generation);return session?<DatabaseTablePane outputHost={outputHost} key={tab.id} tab={tab} session={session} engine={profiles.find(profile=>profile.id===session.profileId)?.config.engine??'postgres'} active={active&&selectedTable===tab.id} height={geometry.tableTop} onHeight={value=>changeGeometry('tableTop',value)} onHeightCommit={value=>changeGeometry('tableTop',value,true)} onConsole={sql=>{if(operationBusy.current)return;selectConsole(session.id);const pane=panes.current.get(session.id);if(pane)pane.insertSql(sql);else setInitialSql(old=>({...old,[session.id]:sql}));requestAnimationFrame(()=>panes.current.get(session.id)?.focusSql());}}/>:null;})}
+    {tableTabs.map(tab=>{const session=sessions.find(session=>session.id===tab.sessionId&&session.generation===tab.generation);return session?<DatabaseTablePane onPendingChange={(count,busy)=>tablePending.current.set(tab.id,count>0||busy)} outputHost={outputHost} key={tab.id} tab={tab} session={session} engine={profiles.find(profile=>profile.id===session.profileId)?.config.engine??'postgres'} active={active&&selectedTable===tab.id} height={geometry.tableTop} onHeight={value=>changeGeometry('tableTop',value)} onHeightCommit={value=>changeGeometry('tableTop',value,true)} onConsole={sql=>{if(operationBusy.current)return;selectConsole(session.id);const pane=panes.current.get(session.id);if(pane)pane.insertSql(sql);else setInitialSql(old=>({...old,[session.id]:sql}));requestAnimationFrame(()=>panes.current.get(session.id)?.focusSql());}}/>:null;})}
     </main></div>
     {selectedSession||selectedTable?<DatabaseResizeHandle reverse axis="y" value={Math.min(geometry.tableTop,outputMax)} min={0} max={outputMax} resetValue={defaultWorkbenchGeometry.tableTop} label="调整数据库输出高度" onChange={value=>changeGeometry('tableTop',value)} onCommit={value=>changeGeometry('tableTop',value,true)}/>:null}
     <div ref={setOutputHost} className="database-workspace-output" hidden={geometry.tableTop===0||(!selectedSession&&!selectedTable)} style={{height:Math.min(geometry.tableTop,outputMax)}}/>

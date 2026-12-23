@@ -191,6 +191,7 @@ function applyTerminalColors(colors: TerminalColors) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.style.setProperty("--terminal-fg", colors.foreground);
+  root.style.setProperty("--terminal-search-color", colors.yellow);
   root.style.setProperty("--terminal-bg", colors.background);
   root.style.setProperty("--terminal-bg-rgb", hexToRgbTriplet(colors.background));
 }

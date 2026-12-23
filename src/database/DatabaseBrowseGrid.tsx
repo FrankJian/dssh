@@ -1,11 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
-import {useVirtualizer} from '@tanstack/react-virtual';
+import {defaultRangeExtractor,useVirtualizer} from '@tanstack/react-virtual';
+import {DatabaseInlineCellEditor} from './DatabaseInlineCellEditor';
+import type {useGridEditing} from './useGridEditing';
 import {Icon} from '../ui/Icon';
 import {DatabaseTreeGlyph} from './DatabaseTreeGlyph';
 import type {DatabaseBrowsePage,DatabaseBrowseSort} from '../models/databaseBrowse';
 import type {BrowseSortDraft} from './catalogView';
 
 interface DatabaseBrowseGridProps {
+  editing?:ReturnType<typeof useGridEditing>;
   page:DatabaseBrowsePage;
   active?:boolean;
   sorts?:readonly DatabaseBrowseSort[];
@@ -21,7 +24,7 @@ interface DatabaseBrowseGridProps {
 
 /** All rows in the bounded page remain reachable; only viewport cells are mounted. */
 export function DatabaseBrowseGrid({
-  page,active=true,sorts=[],draftSorts,onSort,onFilter,filteredColumns=[],
+  editing,page,active=true,sorts=[],draftSorts,onSort,onFilter,filteredColumns=[],
   primaryKey=[],rowNumbers=false,rowOffset=0,disabled=false,
 }:DatabaseBrowseGridProps){
   const host=useRef<HTMLDivElement>(null);
@@ -29,8 +32,8 @@ export function DatabaseBrowseGrid({
   const gutter=rowNumbers?36:0;
   const visibleSorts=draftSorts??sorts;
   const sortState=new Map(visibleSorts.map((sort,index)=>[sort.column,{sort,rank:index+1}]));
-  const rows=useVirtualizer({enabled:active,count:page.rows.length,getScrollElement:()=>host.current,estimateSize:()=>30,overscan:5});
-  const columns=useVirtualizer({enabled:active,horizontal:true,count:page.columns.length,getScrollElement:()=>host.current,estimateSize:()=>180,overscan:2});
+  const rows=useVirtualizer({enabled:active,count:page.rows.length,getScrollElement:()=>host.current,estimateSize:()=>30,rangeExtractor:range=>{const items=defaultRangeExtractor(range);const row=editing?.editor?.row;return row!==undefined&&!items.includes(row)?[...items,row].sort((a,b)=>a-b):items;},overscan:5});
+  const columns=useVirtualizer({enabled:active,horizontal:true,count:page.columns.length,getScrollElement:()=>host.current,estimateSize:()=>180,rangeExtractor:range=>{const items=defaultRangeExtractor(range);const column=editing?.editor?.column;return column!==undefined&&!items.includes(column)?[...items,column].sort((a,b)=>a-b):items;},overscan:2});
   useEffect(()=>{
     host.current?.scrollTo(0,0);
     rows.scrollToOffset(0);
@@ -78,18 +81,22 @@ export function DatabaseBrowseGrid({
       </div>
       <div style={{position:'relative',height:rows.getTotalSize()}}>
         {rows.getVirtualItems().map(row=><div key={row.index} role="row" aria-rowindex={row.index+2}
-          className="database-grid-row" style={{position:'absolute',top:row.start,height:row.size,width:'100%'}}>
+          className={`database-grid-row${editing?.rows.some(item=>item.row===row.index)?' database-grid-pending-update':''}`} style={{position:'absolute',top:row.start,height:row.size,width:'100%'}}>
           {rowNumbers?<div className="database-browse-grid__row-number" role="rowheader">{rowOffset+row.index+1}</div>:null}
           {columns.getVirtualItems().map(column=>{
-            const cell=page.rows[row.index][column.index];
+            const original=page.rows[row.index][column.index];
+            const pending=editing?.cell(row.index,column.index);
+            const cell=pending?{text:pending.isNull?null:pending.value,truncated:pending.truncated}:original;
+            const draft=editing?.editor?.row===row.index&&editing.editor.column===column.index?editing.editor:null;
             const activeCell=selected?.row===row.index&&selected.column===column.index;
             return <div key={column.index} role="gridcell"
               aria-colindex={column.index+1+(rowNumbers?1:0)} aria-selected={activeCell}
               className={`${cell.text===null?'database-null':''}${activeCell?' is-selected':''}`}
               style={{position:'absolute',left:column.start+gutter,width:column.size}}
               title={cell.truncated?'截断预览':undefined}
+              onDoubleClick={()=>{if(!disabled)editing?.edit(row.index,column.index);}}
               onPointerDown={()=>setSelected({row:row.index,column:column.index})}>
-              {cell.text===null?'NULL':`${cell.text}${cell.truncated?'… [预览]':''}`}
+              {draft&&editing?<DatabaseInlineCellEditor draft={draft} label={page.columns[column.index]} invalid={!!editing.error} onChange={editing.changeEdit} onCommit={editing.saveEdit} onCancel={editing.cancelEdit} onFinish={()=>host.current?.focus()} onNext={()=>host.current?.focus()}/>:cell.text===null?'NULL':`${cell.text}${cell.truncated?'… [预览]':''}`}
             </div>;
           })}
         </div>)}

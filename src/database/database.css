@@ -266,7 +266,7 @@
 .database-explorer-search>button:focus-visible {outline:1px solid var(--accent);outline-offset:0;}
 .database-explorer-roots {flex:1;min-height:0;overflow:auto;padding:2px 3px 8px 2px;scrollbar-gutter:stable;}
 .database-tree-connection {min-width:0;}
-.database-tree-row {display:flex;align-items:center;gap:5px;min-width:0;height:28px;padding-right:2px;border-radius:var(--radius-xs);color:var(--text-base);font-size:12px;line-height:1;}
+.database-tree-row {display:flex;align-items:center;gap:5px;min-width:0;height:28px;padding-right:2px;border-radius:var(--radius-xs);color:var(--text-base);font-size:12px;line-height:1.5;}
 .database-tree-row--connection {gap:4px;height:32px;margin-bottom:2px;padding:0 4px 0 2px;}
 .database-tree-row:hover {background:var(--bg-hover);}
 .database-tree-row[data-selected=true] {background:var(--bg-selected);}

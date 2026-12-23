@@ -57,6 +57,7 @@ export function AiChat({
   const latestChat = useRef(chat);
   latestChat.current = chat;
   const listRef = useRef<HTMLDivElement | null>(null);
+  const composing = useRef(false);
   const { options, providers } = config;
   const { answerQuestion, approve, cancel, conversation, isHistoryReady, send, setDraft } = chat;
   const items = conversation?.items;
@@ -111,7 +112,12 @@ export function AiChat({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // Some WebViews omit isComposing or end composition before the confirming
+    // Enter. keyCode 229 still identifies that IME key in the latter case.
+    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       handleSend();
     }
@@ -232,6 +238,9 @@ export function AiChat({
             className="ai-chat__input"
             disabled={!conversation || !isConfigured || !isHistoryReady || locked || resetting}
             onChange={(event) => setDraft(event.currentTarget.value)}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
+            onBlur={() => { composing.current = false; }}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             rows={layout === "panel" ? 2 : 3}

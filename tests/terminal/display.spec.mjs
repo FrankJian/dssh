@@ -282,3 +282,136 @@ test("output preserves scrollback position until the next typed character", asyn
   await page.keyboard.type("a");
   await expect.poll(() => page.evaluate(() => term.buffer.active.viewportY === term.buffer.active.baseY)).toBe(true);
 });
+
+for (const gpu of [false, true]) {
+  test(`Vim search follows wide text across n and N without selecting it (GPU: ${gpu})`, async ({ page }) => {
+    await mount(page, gpu);
+    await page.evaluate(async () => {
+      document.documentElement.dataset.theme = term.element.querySelector("canvas") ? "light" : "dark";
+      window.hit = () => {
+        const mark = pane.querySelector(".terminal-search-hit");
+        if (!mark) return null;
+        const rect = mark.getBoundingClientRect();
+        const screen = pane.querySelector(".xterm-screen").getBoundingClientRect();
+        return [Math.round((rect.left - screen.left) * term.cols / screen.width),
+          Math.round((rect.top - screen.top) * term.rows / screen.height),
+          Math.round(rect.width * term.cols / screen.width)];
+      };
+      await write("\x1b[?1049h\x1b[2J\x1b[Hintro\r\nhello 中文 key here\r\nline 中文 key next");
+      term.input("/");
+      await write(`\x1b[${term.rows};1H/\x1b[K`);
+      term.input("中文");
+      await write("中文");
+      term.input("\r");
+      await write("\r\x1b[?25l\x1b[2;7H\x1b[?25h");
+    });
+    expect(await page.evaluate(() => hit())).toEqual([6, 1, 4]);
+    await page.keyboard.press("n");
+    await page.evaluate(() => write("\x1b[3;6H"));
+    expect(await page.evaluate(() => hit())).toEqual([5, 2, 4]);
+    await page.keyboard.press("N");
+    await page.evaluate(() => write(`\x1b[${term.rows};1H?中文    [1/2]\x1b[2;7H`));
+    expect(await page.evaluate(() => hit())).toEqual([6, 1, 4]);
+    expect(await page.evaluate(() => [term.hasSelection(), data])).toEqual([false, ["/", "中文", "\r", "n", "N"]]);
+    await page.evaluate(() => write("\x1b[?1049l"));
+    await expect(page.locator(".terminal-search-hit")).toHaveCount(0);
+  });
+}
+
+test("reverse search, regex fallback, failure and cancellation stay local to alternate screen", async ({ page }) => {
+  await mount(page);
+  const hit = page.locator(".terminal-search-hit");
+  await page.evaluate(async () => {
+    window.search = async (pattern, response, key = "\r") => {
+      term.input("?");
+      await write(`\x1b[${term.rows};1H\x1b[K?${pattern}`);
+      term.input(key);
+      await write(response);
+    };
+    await search("file.txt", "\x1b[1;1Hfile.txt\r");
+  });
+  await expect(hit).toHaveCount(0);
+  await page.evaluate(async () => {
+    await write("\x1b[?1049h\x1b[2J\x1b[Hfile.txt\r\nnext");
+    await search("file.txt", "\x1b[H");
+  });
+  const columns = () => hit.evaluate(el => Math.round(parseFloat(el.style.width) * term.cols / 100));
+  expect(await columns()).toBe(8);
+  await page.evaluate(() => search("f.*", "\x1b[H"));
+  expect(await columns()).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(hit).toHaveCount(0);
+  await page.evaluate(() => search("missing", "\r\x1b[KE486: Pattern not found: missing\x1b[H"));
+  await expect(hit).toHaveCount(0);
+  await page.evaluate(() => search("file", "\x1b[H", "\x1b"));
+  await expect(hit).toHaveCount(0);
+});
+
+for (const gpu of [false, true]) {
+  test(`Vim distinguishes VERSION from other highlighted matches (GPU: ${gpu})`, async ({ page }) => {
+    await mount(page, gpu);
+    await page.evaluate(async gpu => {
+      document.documentElement.dataset.theme = gpu ? "dark" : "light";
+      const hit = "\x1b[30;43mVERSION\x1b[0m";
+      await write("\x1b[?1049h\x1b[2J\x1b[H" + hit + "=1\r\n获取 " + hit + " and " + hit +
+        "\r\nVERSION\r\n\x1b[30;43mstatus VERSION bar\x1b[0m");
+      term.input("/");
+      await write(`\x1b[${term.rows};1H/VERSION`);
+      term.input("\r");
+      await write("\x1b[H");
+    }, gpu);
+    const screen = page.locator(".xterm-screen");
+    await expect(page.locator(".terminal-search-hit")).toHaveCount(1);
+    // Sample the margin above the glyphs, away from the cursor and outline.
+    async function backgrounds() {
+      const png = await screen.screenshot();
+      return page.evaluate(async src => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + src;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        const sample = (x, y) => Array.from(ctx.getImageData(
+          Math.floor((x + 0.5) * image.width / term.cols),
+          Math.floor(y * image.height / term.rows) + 1, 1, 1,
+        ).data).slice(0, 3);
+        return [sample(3, 0), sample(8, 1), sample(20, 1), sample(3, 2), sample(10, 3), sample(25, 4)];
+      }, png.toString("base64"));
+    }
+    const [current, second, third, plain, status, base] = await backgrounds();
+    const distance = (a, b) => a.reduce((sum, c, i) => sum + Math.abs(c - b[i]), 0);
+    expect(second).toEqual(third);
+    expect(plain).toEqual(base);
+    expect(distance(second, base)).toBeGreaterThan(0);
+    expect(distance(second, base)).toBeLessThan(distance(current, base) / 2);
+    await page.keyboard.press("n");
+    await page.evaluate(() => write("\x1b[2;6H"));
+    const [old, next, other] = await backgrounds();
+    expect(old).toEqual(second);
+    expect(next).toEqual(current);
+    expect(other).toEqual(third);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".terminal-search-hit")).toHaveCount(0);
+    const restored = await backgrounds();
+    expect(restored.slice(0, 3)).toEqual([status, status, status]);
+    // Leave with the search decorations still active. A new process drawing
+    // plain text at identical coordinates must not inherit any of them.
+    await page.evaluate(async () => {
+      term.input("/");
+      await write(`\x1b[${term.rows};1H/VERSION`);
+      term.input("\r");
+      await write("\x1b[H");
+    });
+    await expect(page.locator(".terminal-search-hit")).toHaveCount(1);
+    expect((await backgrounds())[1]).toEqual(second);
+    await page.evaluate(() => write("\x1b[?1049l\x1b[?1049h\x1b[2J\x1b[HVERSION=1\r\n获取 VERSION and VERSION"));
+    await expect(page.locator(".terminal-search-hit")).toHaveCount(0);
+    expect((await backgrounds()).slice(0, 3)).toEqual([base, base, base]);
+    // A fresh ANSI highlight belongs to Vim, not to a cached client search.
+    await page.evaluate(() => write("\x1b[H\x1b[30;43mVERSION\x1b[0m"));
+    expect((await backgrounds()).slice(0, 3)).toEqual([status, base, base]);
+  });
+}

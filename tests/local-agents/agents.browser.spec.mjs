@@ -7,6 +7,46 @@ async function chooseCodex(page) {
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 
+for (const engine of ["api", "codex"]) {
+  for (const phase of ["active", "native", "ended"]) {
+    test(`${engine} IME Enter (${phase}) commits text without sending the existing draft`, async ({ page }) => {
+      await page.goto(`/tests/local-agents/index.html?api=1`);
+      if (engine === "codex") await chooseCodex(page);
+      const input = page.getByLabel("向 AI 提问");
+      await input.fill("检查服务器，");
+      const accepted = await input.evaluate((element, phase) => {
+        if (phase !== "native") {
+          element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+          element.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "nihao" }));
+        }
+        if (phase === "ended") {
+          element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+        }
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true, cancelable: true, key: "Enter", code: "Enter",
+          keyCode: phase === "ended" ? 229 : 13, isComposing: phase === "native",
+        });
+        return element.dispatchEvent(event);
+      }, phase);
+      expect(accepted).toBe(true); // The input method retains the default action.
+      expect(await page.evaluate(() => window.agentQA.calls.filter((call) => call.command === "ai_send_message"))).toHaveLength(0);
+      await expect(input).toHaveValue("检查服务器，");
+
+      // Synthetic events cannot operate the OS IME: apply its committed value.
+      if (phase !== "ended") await input.dispatchEvent("compositionend", { data: "你好" });
+      await input.fill("检查服务器，你好");
+      await input.dispatchEvent("keyup", { key: "Enter", code: "Enter" });
+      await input.press("Shift+Enter");
+      await expect(input).toHaveValue("检查服务器，你好\n");
+      expect(await page.evaluate(() => window.agentQA.run())).toBeNull();
+      await input.press("Enter");
+      await expect.poll(() => page.evaluate(() => window.agentQA.calls.filter((call) => call.command === "ai_send_message").length)).toBe(1);
+      expect(await page.evaluate(() => window.agentQA.run()?.message)).toBe("检查服务器，你好");
+      expect(await page.evaluate(() => window.agentQA.errors)).toEqual([]);
+    });
+  }
+}
+
 test("a local agent can send without an API provider, with streamed content merged once", async ({ page }) => {
   await page.goto("/tests/local-agents/index.html");
   await chooseCodex(page);

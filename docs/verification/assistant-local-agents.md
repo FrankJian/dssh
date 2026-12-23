@@ -67,3 +67,9 @@ API 引擎显示为“内置”，内部 api 标识保留。输入区模型/推�
 验证：完整 Rust 测试 489 项通过、27 项既有场景忽略；新增 6 项回归覆盖新版 npm 原生 bin、旧 JS、pnpm、空格/特殊字符路径、未知批处理拒绝、越界 manifest 拒绝、Windows 版本目录和 DSH ASAR 启动参数。fmt 与严格 Clippy 通过；Node 协议 17 项通过，包含 helper 的 Electron 模式传递；helper 构建、TypeScript 检查和前端生产构建通过。使用 /tmp 独立最小 crate 引用真实 discovery/entrypoint/types 源文件，以 rustup stable 的 x86_64-pc-windows-msvc 目标完成含测试代码的 cargo check；只验证这些模块的 Windows 条件编译，不等同于完整 Windows 包编译或执行。OpenSpec 严格校验通过。
 
 此次环境为 macOS，未执行真实 Windows 的 Claude/DSH 安装包启动、模型多轮和桌面命令 SDK 初始化；平台实机验收继续由变更中的 6.3 跟踪。
+
+## 助手输入框拼音回车修复
+
+原输入框仅检查键盘事件的 isComposing；现同时维护 compositionstart/end 状态，并检查输入法键码 229，失焦时清除组合状态。确认拼音或候选的回车不发送、不清空草稿、不阻止输入法的默认行为；普通回车发送、Shift+回车换行保持。
+
+新增 6 项浏览器模拟回归，分别在内置与 Codex 模式验证组合输入期间原生标志缺失、原生 isComposing、compositionend 提前发生但键码仍为 229；断言既有草稿保留、无请求发送、随后完成文字输入且只发送一次完整消息，以及 Shift+回车换行。完整助手浏览器 28 项通过，包含既有深浅色、窄布局、三种停靠和键盘焦点检查；TypeScript 检查、前端生产构建、OpenSpec 严格校验通过。此改动不改变外观；浏览器合成事件不能代替 Windows/macOS 原生拼音输入法的实机验收。
