@@ -21,9 +21,9 @@ export function AgentAttentionNotices({ notices, requestIds, onOpen }: { notices
   function dismiss(id: string) { setVisible(current => current.filter(n => n.target.requestId !== id)); }
   return <div aria-live="polite" className="command-completion-notices agent-attention-notices">
     {visible.filter(notice => notices.some(current => current.target.requestId === notice.target.requestId)).map(({ target, title }) => <div className="command-completion-notice" key={target.requestId} onMouseEnter={() => setHovered(target.requestId)} onMouseLeave={() => setHovered(null)} onFocus={() => setFocused(target.requestId)} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(null); }}>
-      <button type="button" className="command-completion-notice__open" aria-label={`需要你处理，前往终端 ${title}`} onClick={() => { dismiss(target.requestId); onOpen(target); }}>
-        <span className="command-completion-notice__icon"><Icon name="info" width="16" height="16" /></span><span className="command-completion-notice__text"><strong>编程智能体需要你处理</strong><span title={title}>{title}</span></span><Icon name="arrowRight" width="14" height="14" />
-      </button><button type="button" className="toast__close" aria-label={`关闭 ${title} 的交互提醒`} onClick={() => dismiss(target.requestId)}><Icon name="close" width="13" height="13" /></button>
+      <button type="button" className="command-completion-notice__open" aria-label={`${target.kind === "completion" ? "任务已完成" : "需要你处理"}，前往终端 ${title}`} onClick={() => { dismiss(target.requestId); onOpen(target); }}>
+        <span className="command-completion-notice__icon"><Icon name="info" width="16" height="16" /></span><span className="command-completion-notice__text"><strong>{target.kind === "completion" ? "编程智能体任务已完成" : "编程智能体需要你处理"}</strong><span title={title}>{title}</span></span><Icon name="arrowRight" width="14" height="14" />
+      </button><button type="button" className="toast__close" aria-label={`关闭 ${title} 的${target.kind === "completion" ? "完成" : "交互"}提醒`} onClick={() => dismiss(target.requestId)}><Icon name="close" width="13" height="13" /></button>
     </div>)}
   </div>;
 }

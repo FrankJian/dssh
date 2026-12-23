@@ -51,6 +51,8 @@
 - [x] 5.7 将 API 助手显示名称改为“内置”，整理模型/引擎/发送区域及 Agent 设置行排版，回归深浅色、宽窄与底部停靠布局。
 - [x] 5.8 修复助手输入框中文组合输入时回车误发送，覆盖组合状态、原生 isComposing、compositionend 提前发生时的 229 兼容事件、普通回车发送及 Shift+回车换行；同时验证内置与本地引擎。
 
+- [x] 5.9 Harness 模型搜索下拉：按所选 Profile 读取显式 pi-ai 模型，支持 Magpie、完整 provider/model、默认与手填值；模型读取边界与浏览器搜索/键盘/保存/错误回归通过，深浅与自定义色窄窗口截图已复核；原生真实模型验收仍由 6.2/6.3 跟踪。
+
 ## 6. 整体验证与发布边界
 
 - [x] 6.1 运行 cargo fmt --check、cargo clippy --all-targets -- -D warnings、cargo test，检查相关历史迁移、会话归属和安全回归全部通过。

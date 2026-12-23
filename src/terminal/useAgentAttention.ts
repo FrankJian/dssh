@@ -76,7 +76,7 @@ export function useAgentAttention({ locked, sessionIds, visibleSessionIds, title
       else if (foreground && visibleSessionIds.includes(target.sessionId)) viewAgentAttention(target.sessionId);
     }
   }, [targets, locked, foreground, preferences.enabled, idsKey, visibleKey]);
-  const pending = new Set(preferences.enabled && !locked ? targets.filter(t => t.pending).map(t => t.sessionId) : []);
+  const pending = new Set(preferences.enabled && !locked ? targets.filter(t => t.pending && t.kind !== "completion").map(t => t.sessionId) : []);
   const notices: AgentAttentionNotice[] = preferences.enabled && !locked && foreground
     ? targets.filter(t => t.pending && !isRestoredAgentAttention(t) && !visibleSessionIds.includes(t.sessionId) && sessionIds.includes(t.sessionId)).map(target => ({ target, title: title(target.sessionId) })) : [];
   return { pending, notices, requestIds: targets.map(target => target.requestId), onOpen };

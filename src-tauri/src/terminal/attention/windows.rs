@@ -109,6 +109,7 @@ impl Transport {
         app_id: &str,
         session_id: &str,
         id: i32,
+        message: &str,
         clicked: Arc<dyn Fn(i32) + Send + Sync>,
     ) -> Result<()> {
         let _apartment = step("runtime", Apartment::enter())?;
@@ -120,7 +121,7 @@ impl Transport {
         )?;
         let xml = step("content", XmlDocument::new())?;
         // Fixed content only. No terminal output or launch/URL arguments.
-        step("content", xml.LoadXml(&HSTRING::from("<toast><visual><binding template=\"ToastGeneric\"><text>Duo SSH</text><text>编程智能体需要你处理，点击前往终端。</text></binding></visual></toast>")))?;
+        step("content", xml.LoadXml(&HSTRING::from(format!("<toast><visual><binding template=\"ToastGeneric\"><text>Duo SSH</text><text>{message}</text></binding></visual></toast>"))))?;
         let toast = step("content", ToastNotification::CreateToastNotification(&xml))?;
         let tag = HSTRING::from(format!("a{id:x}"));
         step("content", toast.SetTag(&tag))?;

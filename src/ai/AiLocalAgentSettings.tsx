@@ -6,6 +6,7 @@ import { saveLocalAgent } from "./localAgents";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Dialog } from "../ui/Dialog";
+import { AiLocalAgentModelField } from "./AiLocalAgentModelField";
 
 export function AiLocalAgentSettings() {
   const { agents, loading, error, refresh } = useLocalAgents();
@@ -45,7 +46,7 @@ function AgentSettingsDialog({ agent, onClose, onSaved }: {
     <div className="ai-local-settings__form">
       <label className="field"><span>程序路径</span><div className="ai-local-settings__path"><input value={config.executable} placeholder={agent.executable ?? "自动检测"} onChange={(event) => setConfig({ ...config, executable: event.target.value })} disabled={busy} /><Button disabled={busy} onClick={() => void pick("executable")}>浏览</Button></div></label>
       <label className="field"><span>Node.js 路径</span><div className="ai-local-settings__path"><input value={config.nodeExecutable} placeholder={agent.nodeExecutable ?? "自动检测"} onChange={(event) => setConfig({ ...config, nodeExecutable: event.target.value })} disabled={busy} /><Button disabled={busy} onClick={() => void pick("nodeExecutable")}>浏览</Button></div></label>
-      <label className="field"><span>{agent.engine === "dsh" ? "模型（provider/model）" : "默认模型"}</span><input value={config.model} placeholder="沿用 Agent 配置" onChange={(event) => setConfig({ ...config, model: event.target.value })} disabled={busy} /></label>
+      <AiLocalAgentModelField config={config} value={config.model} onChange={(model) => setConfig({ ...config, model })} disabled={busy} />
       {agent.engine === "dsh" && <label className="field"><span>Profile</span><input value={config.profile} onChange={(event) => setConfig({ ...config, profile: event.target.value })} disabled={busy} /></label>}
       {error && <p className="ai-provider__error" role="alert">{error}</p>}
     </div>

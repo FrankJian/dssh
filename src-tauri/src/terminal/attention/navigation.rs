@@ -101,6 +101,7 @@ mod tests {
             request_id: "request-a".into(),
             pending: true,
             clicked: true,
+            kind: super::super::NoticeKind::Interaction,
         }
     }
     #[test]

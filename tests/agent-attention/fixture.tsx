@@ -19,6 +19,7 @@ if(params.has("color")) for(const [key,value] of Object.entries(appPaletteTokens
 const permissionQA = { state: "denied", calls: [] as boolean[], failure: "", hold: false, replies: [] as (() => void)[], settingsOpened: 0 };
 const nativeTargets = new Map<string, AgentAttentionTarget>();
 const nativeQA = { focused: true, minimized: false, holdFocus: false, holdOpen: false, holdAttach: false,
+  replies: [] as unknown[],
   updates: [] as (AgentAttentionTarget & { desktop: boolean })[],
   focusReplies: [] as (() => void)[], openReplies: [] as (() => void)[], attachReplies: [] as (() => void)[] };
 Object.assign(window, { nativeQA });
@@ -26,6 +27,7 @@ if (params.has("native")) {
   Object.assign(globalThis, { isTauri: true });
   mockWindows("main");
   mockIPC((command, args) => {
+    if (command === "agent_attention_reply") { nativeQA.replies.push(args); return; }
     if (command === "agent_attention_open_settings") { permissionQA.settingsOpened++; return; }
     if (command === "agent_attention_permission") { permissionQA.calls.push(Boolean(args?.request)); if(args?.request && permissionQA.failure) throw {code:"agent_notification_authorization",message:permissionQA.failure}; return args?.request && permissionQA.hold ? new Promise(resolve => permissionQA.replies.push(() => resolve(permissionQA.state))) : permissionQA.state; }
     if (command === "plugin:window|is_focused") {

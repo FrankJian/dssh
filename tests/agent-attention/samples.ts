@@ -23,3 +23,16 @@ export const claudeQuestionPanel = [
   '',
   'Enter to select · ↑/↓ to navigate · Esc to cancel',
 ].join('\r\n');
+
+// Structural footer and NBSP composer transcribed from the local 2.1.357 screen.
+// Conversation text, paths and model/account configuration are omitted.
+export const claudeCompletedTurn = [
+  'Claude Code v2.1.357',
+  '',
+  '✻ Cogitated for 1s · done 8:34 PM',
+  '',
+  '────────────────────────────────────────────────────',
+  '❯\u00a0 ',
+  '────────────────────────────────────────────────────',
+  '  ⏵⏵ auto mode on (shift+tab to cycle)',
+].join('\r\n');

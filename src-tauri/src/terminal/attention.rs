@@ -110,6 +110,21 @@ pub fn agent_attention_open_settings(
 }
 
 const EVENT: &str = "terminal://agent-attention";
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeKind {
+    #[default]
+    Interaction,
+    Completion,
+}
+impl NoticeKind {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Interaction => "编程智能体需要你处理，点击前往终端。",
+            Self::Completion => "编程智能体任务已完成，点击前往终端。",
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attention {
@@ -118,6 +133,7 @@ pub struct Attention {
     pub request_id: String,
     pub pending: bool,
     pub clicked: bool,
+    pub kind: NoticeKind,
 }
 struct Entry {
     target: Attention,
@@ -139,6 +155,17 @@ impl Default for Registry {
     }
 }
 impl Registry {
+    fn validate_generation(&self, session_id: &str, generation: u64) -> AppResult<()> {
+        if self
+            .entries
+            .get(session_id)
+            .is_some_and(|entry| entry.target.generation == generation)
+        {
+            Ok(())
+        } else {
+            Err(failure())
+        }
+    }
     fn update(
         &mut self,
         request: &AttentionUpdate,
@@ -164,6 +191,7 @@ impl Registry {
         }
         entry.target.request_id.clone_from(&request.request_id);
         entry.target.pending = request.pending;
+        entry.target.kind = request.kind;
         entry.target.clicked = false;
         let send = new_request
             && request.pending
@@ -275,6 +303,52 @@ pub struct AttentionUpdate {
     request_id: String,
     pending: bool,
     desktop: bool,
+    #[serde(default)]
+    kind: NoticeKind,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusTerminator {
+    Bell,
+    St,
+}
+impl StatusTerminator {
+    fn reply(&self) -> String {
+        let terminator = match self {
+            Self::Bell => "\x07",
+            Self::St => "\x1b\\",
+        };
+        format!(
+            "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth{terminator}"
+        )
+    }
+}
+
+/// Only the fixed capability response can be written, never payload-supplied input.
+#[tauri::command]
+pub fn agent_attention_reply(
+    state: State<'_, AppState>,
+    store: State<'_, AgentAttention>,
+    webview: Webview,
+    session_id: String,
+    generation: u64,
+    terminator: StatusTerminator,
+) -> AppResult<()> {
+    crate::browser::trusted(&webview)?;
+    state
+        .detached_workspaces
+        .with_terminal_owner(webview.label(), &session_id, || {
+            live(&state, &session_id)?;
+            store
+                .0
+                .lock()
+                .map_err(|_| failure())?
+                .validate_generation(&session_id, generation)?;
+            state
+                .sessions
+                .write_session(&session_id, terminator.reply())
+        })
 }
 #[tauri::command]
 pub fn agent_attention_attach(
@@ -305,6 +379,7 @@ pub fn agent_attention_attach(
                 request_id: String::new(),
                 pending: false,
                 clicked: false,
+                kind: NoticeKind::Interaction,
             };
             registry.entries.insert(
                 session_id.clone(),
@@ -361,6 +436,7 @@ pub async fn agent_attention_update(
                 request_id: request.request_id.clone(),
                 pending: request.pending,
                 desktop: request.desktop,
+                kind: request.kind,
             };
             update.desktop = desktop_allowed;
             let (target, notification_id) = registry.update(&update, background, Instant::now())?;
@@ -381,6 +457,7 @@ pub async fn agent_attention_update(
                             &app.config().identifier,
                             &update.session_id,
                             notification_id,
+                            target.kind.message(),
                             std::sync::Arc::new(move |id| activate(&clicked_app, id, &epoch)),
                         )
                         .map_err(|error| windows_notification_error(error.stage, error.hresult))?;
@@ -391,7 +468,7 @@ pub async fn agent_attention_update(
                     .id(notification_id)
                     .extra("attentionEpoch", &epoch)
                     .title("Duo SSH")
-                    .body("编程智能体需要你处理，点击前往终端。")
+                    .body(target.kind.message())
                     .show()
                     .map_err(|_| failure())?;
             }
@@ -524,6 +601,7 @@ mod tests {
                     request_id: String::new(),
                     pending: false,
                     clicked: false,
+                    kind: NoticeKind::Interaction,
                 },
                 notification_id: 0,
                 last_sent: None,
@@ -538,7 +616,71 @@ mod tests {
             request_id: id.into(),
             pending: true,
             desktop: true,
+            kind: NoticeKind::Interaction,
         }
+    }
+    #[test]
+    fn completion_keeps_its_kind_and_invalidates_the_old_click_target() {
+        let mut registry = registry();
+        let now = Instant::now();
+        let (_, old_id) = registry.update(&request("question"), true, now).unwrap();
+        let mut completed = request("completed");
+        completed.kind = NoticeKind::Completion;
+        let (target, id) = registry
+            .update(&completed, true, now + Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(target.kind, NoticeKind::Completion);
+        assert!(
+            registry
+                .activate(old_id.unwrap(), &registry.epoch.clone())
+                .is_none()
+        );
+        let clicked = registry
+            .activate(id.unwrap(), &registry.epoch.clone())
+            .unwrap();
+        assert_eq!(clicked.kind, NoticeKind::Completion);
+        assert_eq!(clicked.request_id, "completed");
+        assert!(
+            registry
+                .update(&completed, true, now + Duration::from_secs(6))
+                .unwrap()
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn notification_kind_is_a_closed_enum_with_compatible_default() {
+        let legacy =
+            r#"{"sessionId":"pty-a","generation":7,"requestId":"a","pending":true,"desktop":true}"#;
+        let parsed: AttentionUpdate = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.kind, NoticeKind::Interaction);
+        assert!(serde_json::from_str::<NoticeKind>(r#""arbitrary content""#).is_err());
+        assert_eq!(
+            NoticeKind::Completion.message(),
+            "编程智能体任务已完成，点击前往终端。"
+        );
+    }
+    #[test]
+    fn program_status_reply_is_fixed_and_rejects_stale_generation() {
+        let registry = registry();
+        assert!(registry.validate_generation("pty-a", 7).is_ok());
+        assert!(registry.validate_generation("pty-a", 8).is_err());
+        assert!(registry.validate_generation("other", 7).is_err());
+        for (terminator, suffix) in [
+            (StatusTerminator::Bell, "\x07"),
+            (StatusTerminator::St, "\x1b\\"),
+        ] {
+            assert_eq!(
+                terminator.reply(),
+                format!(
+                    "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth{suffix}"
+                )
+            );
+            assert!(!terminator.reply().contains('\n'));
+            assert!(!terminator.reply().contains('\r'));
+        }
+        assert!(serde_json::from_str::<StatusTerminator>(r#""arbitrary input""#).is_err());
     }
     #[test]
     fn redraw_viewed_requests_and_foreground_do_not_resend() {
@@ -624,7 +766,8 @@ mod tests {
         assert!(serde_json::from_str::<AttentionUpdate>(r#"{"sessionId":"a","generation":1,"requestId":"r","pending":true,"desktop":true,"url":"https://example.invalid"}"#).is_err());
         let target = &registry().entries["pty-a"].target;
         let value = serde_json::to_value(target).unwrap();
-        assert_eq!(value.as_object().unwrap().len(), 5);
+        assert_eq!(value.as_object().unwrap().len(), 6);
+        assert_eq!(value.get("kind").unwrap(), "interaction");
         assert!(value.get("sessionId").is_some());
         assert!(value.get("title").is_none());
         assert!(value.get("command").is_none());

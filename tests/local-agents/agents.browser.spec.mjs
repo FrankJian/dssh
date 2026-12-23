@@ -7,6 +7,65 @@ async function chooseCodex(page) {
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 
+for (const theme of ["light", "dark"]) {
+  test(`Harness model menu searches Magpie and preserves full routes (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 420, height: 760 });
+    await page.goto(`/tests/local-agents/index.html?theme=${theme}&color=%23347983`);
+    await page.getByLabel("选择助手引擎").click();
+    await page.getByRole("option", { name: "DeepSeek Harness", exact: true }).click();
+    await page.getByRole("button", { name: "Agent 设置", exact: true }).click();
+    await page.getByRole("button", { name: "Harness 模型", exact: true }).click();
+    await expect(page.getByRole("option", { name: "Magpie · DeepSeek Pro" })).toBeVisible();
+    await page.screenshot({ path: `test-results/harness-model-menu-${theme}.png`, animations: "disabled" });
+    await page.getByRole("searchbox", { name: "Harness 模型搜索" }).fill("deepseek pro");
+    await expect(page.getByRole("option", { name: "Magpie · DeepSeek Flash" })).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("option", { name: "Magpie · DeepSeek Pro" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "保存设置", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.agentQA.state()[0].localAgent.model)).toBe("magpie/vendor/deepseek/pro");
+    await page.getByRole("button", { name: "Agent 设置", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Harness 模型", exact: true })).toContainText("Magpie · DeepSeek Pro");
+    await page.getByRole("button", { name: "Harness 模型", exact: true }).click();
+    await page.getByRole("option", { name: "手动填写…", exact: true }).click();
+    await page.getByRole("textbox", { name: "模型（provider/model）", exact: true }).fill("other/vendor/custom");
+    await page.getByRole("button", { name: "保存设置", exact: true }).click();
+    await page.getByRole("button", { name: "Agent 设置", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "模型（provider/model）", exact: true })).toHaveValue("other/vendor/custom");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: `test-results/harness-model-${theme}.png` });
+    expect(await page.evaluate(() => window.agentQA.errors)).toEqual([]);
+  });
+}
+
+test("Harness model read errors retain manual entry and default selection", async ({ page }) => {
+  await page.goto("/tests/local-agents/index.html?modelError=1");
+  await page.getByLabel("选择助手引擎").click();
+  await page.getByRole("option", { name: "DeepSeek Harness", exact: true }).click();
+  await page.getByRole("button", { name: "Agent 设置", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("无法读取 Harness 模型配置");
+  await page.getByRole("button", { name: "Harness 模型", exact: true }).click();
+  await page.getByRole("option", { name: "手动填写…", exact: true }).click();
+  await page.getByRole("textbox", { name: "模型（provider/model）", exact: true }).fill("magpie/vendor/model");
+  await page.getByRole("button", { name: "Harness 模型", exact: true }).click();
+  await page.getByRole("option", { name: "沿用 Agent 配置", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "模型（provider/model）", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.agentQA.state()[0].localAgent.model)).toBe("");
+});
+
+test("Harness global settings save the selected model with the requested profile", async ({ page }) => {
+  await page.goto("/tests/local-agents/index.html?settings=1");
+  await page.getByRole("button", { name: "配置", exact: true }).nth(2).click();
+  await page.getByLabel("Profile", { exact: true }).fill("custom-sdk");
+  await expect.poll(() => page.evaluate(() => window.agentQA.calls.filter((c) => c.command === "ai_local_agent_models").at(-1)?.args.config.profile)).toBe("custom-sdk");
+  await page.getByRole("button", { name: "Harness 模型", exact: true }).click();
+  await page.getByRole("option", { name: "Magpie · DeepSeek Flash", exact: true }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.agentQA.calls.findLast((c) => c.command === "ai_save_local_agent")?.args.config.model)).toBe("magpie/vendor/deepseek/flash");
+  expect(await page.evaluate(() => window.agentQA.errors)).toEqual([]);
+});
+
 for (const engine of ["api", "codex"]) {
   for (const phase of ["active", "native", "ended"]) {
     test(`${engine} IME Enter (${phase}) commits text without sending the existing draft`, async ({ page }) => {

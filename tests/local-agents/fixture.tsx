@@ -49,6 +49,13 @@ mockIPC(async (command, args) => {
     message: "已检测到", config,
   }));
   if (command === "ai_save_local_agent") return { config: args?.config as AiLocalAgentConfig };
+  if (command === "ai_local_agent_models") {
+    if (params.has("modelError")) throw { code: "local_agent_models", message: "无法读取 Harness 模型配置，仍可手动填写。" };
+    return [
+      { value: "magpie/vendor/deepseek/flash", label: "Magpie · DeepSeek Flash" },
+      { value: "magpie/vendor/deepseek/pro", label: "Magpie · DeepSeek Pro" },
+    ];
+  }
   if (command === "ai_select_local_agent") {
     const choice = args?.selection as AiLocalAgentChoice | null;
     if (choice && workspaceFailures > 0) { workspaceFailures--; throw { message: "无法准备 AI 会话专属目录，请检查应用数据目录的访问权限。", code: "local_agent_workspace" }; }

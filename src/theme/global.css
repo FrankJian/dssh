@@ -5290,12 +5290,12 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   z-index: 1;
   inset-block-start: calc(-1 * var(--space-1));
   inset-inline-end: calc(-1 * var(--space-1));
-  display: none;
+  display: inline-flex;
   width: calc(var(--space-4) + var(--space-1) / 2);
   height: calc(var(--space-4) + var(--space-1) / 2);
   border-radius: var(--radius-xs);
   background: var(--bg-panel-muted);
-  color: var(--text-muted);
+  color: var(--text-base);
 }
 
 .tab > .tab__close:hover {
@@ -5320,25 +5320,6 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 .tab__close > svg {
   width: var(--space-4);
   height: var(--space-4);
-}
-
-.tab:hover > .tab__close,
-.tab:focus-visible > .tab__close,
-.tab:has(> .tab__close:focus) > .tab__close {
-  display: inline-flex;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .tab > .tab__close {
-    animation: tab-close-reveal 150ms ease-out;
-  }
-}
-
-@keyframes tab-close-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(calc(var(--space-1) / 2));
-  }
 }
 
 .tab-add {

@@ -1,3 +1,4 @@
+mod catalog;
 pub mod discovery;
 mod entrypoint;
 mod process_tree;
@@ -21,6 +22,29 @@ fn unlocked(state: &AppState) -> AppResult<()> {
     } else {
         Ok(())
     }
+}
+
+#[tauri::command]
+pub async fn ai_local_agent_models(
+    webview: Webview,
+    state: State<'_, AppState>,
+    config: AgentConfig,
+) -> AppResult<Vec<catalog::LocalModel>> {
+    browser::trusted(&webview)?;
+    unlocked(&state)?;
+    if config.engine != types::Engine::Dsh {
+        return Ok(Vec::new());
+    }
+    let home = std::env::var_os("DSH_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            std::env::var_os(key).map(|home| std::path::PathBuf::from(home).join(".dsh"))
+        })
+        .ok_or_else(|| AppError::new("local_agent_models", "无法定位 Harness 配置目录。"))?;
+    tauri::async_runtime::spawn_blocking(move || catalog::read(&home, &config.profile))
+        .await
+        .map_err(|_| AppError::new("local_agent_models", "无法读取 Harness 模型列表。"))?
 }
 
 #[tauri::command]

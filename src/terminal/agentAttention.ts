@@ -1,14 +1,15 @@
+import { AgentProgramStatusRecords, type AgentProgramStatus } from "./agentProgramStatus.ts";
 /** Pure classification and lifecycle. Terminal data never leaves this process. */
 export type AgentKind = "claude" | "codex";
-export type AttentionKind = "question" | "approval";
+export type AttentionKind = "question" | "approval" | "completion";
 export interface AgentPrompt { agent: AgentKind; kind: AttentionKind }
 
 export function classifyAgentNotice(value: string, knownAgent: AgentKind | null = null): AgentPrompt | null {
-  // OSC 9;4 is progress, not a notification. Unknown notices and completion
-  // messages must not become input requests merely because they use OSC.
+  // OSC 9;4 is progress, not a notification. Completion is a distinct kind.
   const text = value.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 8192);
   const agent = /claude(?: code)?/i.test(text) ? "claude" : /\bcodex\b/i.test(text) ? "codex" : knownAgent;
-  if (!agent || /(?:turn|task|agent)[ -]?(?:complete|completed)|任务完成/i.test(text)) return null;
+  if (!agent) return null;
+  if (/(?:turn|task|agent)[ _-]?(?:complete|completed)|任务完成/i.test(text)) return { agent, kind: "completion" };
   if (/permission[_ -]prompt|approval[_ -]requested|requires? (?:your )?(?:permission|approval)|需要.*(?:批准|授权)/i.test(text)) return { agent, kind: "approval" };
   if (/elicitation[_ -](?:dialog|url_dialog)|agent[_ -]needs[_ -]input|user[_ -]input[_ -]requested|needs? (?:your )?input|waiting for (?:your |user )?(?:input|answer)|需要.*(?:输入|回答|选择)/i.test(text)) return { agent, kind: "question" };
   return null;
@@ -34,6 +35,22 @@ function isClaudeQuestionPanel(screen: string): boolean {
 export function agentScreenIdentity(screen: string): AgentKind | null {
   return latestAgentHeader(screen)?.agent ?? (isClaudeQuestionPanel(screen) ? "claude" : null);
 }
+
+/** Claude 2.1.357's completed-turn footer plus its empty, framed composer.
+ * This is a current-screen adapter for PTYs where status negotiation fails;
+ * a word such as "done", a timer, or an idle prompt alone is not sufficient. */
+export function claudeScreenCompletion(screen: string, knownAgent: AgentKind | null = null): string | null {
+  screen = screen.replace(/\r\n/g, "\n");
+  if ((agentScreenIdentity(screen) ?? knownAgent) !== "claude") return null;
+  const lines = screen.trimEnd().split("\n");
+  const tail = lines.slice(-14).join("\n");
+  if (/esc to interrupt/i.test(tail)) return null;
+  const composer = /(?:^|\n)[ \t]*[─━-]{8,}[ \t]*\n[ \t]*[❯›>][^\S\r\n]*\n[ \t]*[─━-]{8,}[ \t]*\n[\s\S]*shift\+tab to cycle[^\n]*(?:\n[^\n]*)?$/i.exec(tail);
+  if (!composer) return null;
+  const before = tail.slice(0, composer.index).trimEnd();
+  const summary = /(?:^|\n)[ \t]*[✢✳✶✻✽*][ \t]+([A-Za-z][A-Za-z -]{1,40} for (?:\d+(?:\.\d+)?[hms][ \t]*)+)[ \t]*·[ \t]*done[ \t]+(\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*[AP]M)?)[ \t]*$/i.exec(before);
+  return summary ? `${summary[1]}|${summary[2]}` : null;
+}
 export function classifyAgentScreen(screen: string, knownAgent: AgentKind | null = null): AgentPrompt | null {
   // Ignore controls from an older UI above the newest CLI header. We inspect
   // only the current viewport, never scrollback or a bare tool name.
@@ -54,13 +71,16 @@ export function classifyAgentScreen(screen: string, knownAgent: AgentKind | null
 
 /** A bounded streaming control-string decoder, independent of xterm rendering. */
 export class AgentNoticeParser {
+  private readonly statuses = new AgentProgramStatusRecords();
   private mode: "text" | "escape" | "osc" | "oscEscape" | "discard" | "discardEscape" = "text";
   private body = "";
   private readonly notice: (prompt: AgentPrompt) => void;
   private readonly identity: () => AgentKind | null;
   private readonly ended: () => void;
   private readonly shellPrompt: () => void;
-  constructor(notice: (prompt: AgentPrompt) => void, identity: () => AgentKind | null = () => null, ended: () => void = () => {}, shellPrompt: () => void = () => {}) { this.notice = notice; this.identity = identity; this.ended = ended; this.shellPrompt = shellPrompt; }
+  private readonly query: (terminator: string) => void;
+  private readonly status: (value: AgentProgramStatus) => void;
+  constructor(notice: (prompt: AgentPrompt) => void, identity: () => AgentKind | null = () => null, ended: () => void = () => {}, shellPrompt: () => void = () => {}, query: (terminator: string) => void = () => {}, status: (value: AgentProgramStatus) => void = () => {}) { this.notice = notice; this.identity = identity; this.ended = ended; this.shellPrompt = shellPrompt; this.query = query; this.status = status; }
   reset() { this.mode = "text"; this.body = ""; }
   write(data: string) {
     let offset = 0;
@@ -77,18 +97,25 @@ export class AgentNoticeParser {
         offset = next;
       }
       const char = data[offset++];
-      if (this.mode === "escape") { this.mode = char === "]" ? "osc" : "text"; this.body = ""; continue; }
+      if (this.mode === "escape") { if (char === "c") { this.statuses.clear(); this.status({ state: "clear", agent: null }); } this.mode = char === "]" ? "osc" : "text"; this.body = ""; continue; }
       if (this.mode === "discard" || this.mode === "discardEscape") {
         if (char === "\x07" || (this.mode === "discardEscape" && char === "\\")) this.reset();
         else this.mode = char === "\x1b" ? "discardEscape" : "discard";
         continue;
       }
       if (char === "\x07" || (this.mode === "oscEscape" && char === "\\")) {
-        if (this.body === "133;A") { this.reset(); this.shellPrompt(); continue; }
+        if (this.body === "133;A") { this.statuses.clear(); this.reset(); this.shellPrompt(); continue; }
+        if (this.body.startsWith("7501;")) {
+          const body = this.body.slice(5);
+          this.reset();
+          if (body === "?") this.query(char === "\x07" ? "\x07" : "\x1b\\");
+          else { const status = this.statuses.report(body); if (status) this.status(status); }
+          continue;
+        }
         const match = /^(?:9;(?![0-9]+;)|777;notify;)([\s\S]*)$/.exec(this.body);
         this.reset();
-        if (match && this.identity() && /(?:turn|task|agent)[ -]?(?:complete|completed)|任务完成/i.test(match[1])) this.ended();
         const prompt = match ? classifyAgentNotice(match[1], this.identity()) : null;
+        if (prompt?.kind === "completion") this.ended();
         if (prompt) this.notice(prompt);
       } else if (char === "\x1b") this.mode = "oscEscape";
       else {

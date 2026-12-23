@@ -1,5 +1,11 @@
 # 本地 Agent 后端验证
 
+## Harness 模型下拉选择
+
+在会话 Agent 设置和本地 Agent 配置增加共享可搜索模型菜单，从所选 Profile 的本机 pi-ai 显式模型配置读取服务商及显示名称。Rust 仅返回 value/label，不返回地址、请求头或凭据；模型 ID 中的斜线保留，未知已保存模型仍可手填。动态插件目录不在离线列表范围。
+
+验证：新增两项 Rust 回归覆盖 Magpie 模型投影、重复项、路径拒绝、缺文件、无效 YAML、配置大小上限和 patch 模型覆盖；全量 Rust 测试 500 passed、23 ignored。类型检查、生产构建、AI 配置 15 项回归通过；原助手浏览器全量 31 项通过，随后增加全局配置场景，最终 Harness 专项 4 项通过。深浅与自定义配色、420px 窄窗口、搜索/键盘焦点、默认/手填、跨重开保留和 Profile 传递通过浏览器模拟检查，菜单截图已人工复核。截图位于本机 `test-results/harness-model-menu-light.png` / `harness-model-menu-dark.png`，不入库。尚未在新原生应用版本中调用真实 Magpie 模型，本记录不代替安装包和跨平台验收。
+
 
 日期：2026-12-15。环境：macOS arm64、Rust 1.100.1、Node.js 24.18.0。此记录区分源码/协议测试、真实 CLI 联调和安装包验收，不代替[变更任务](../../openspec/changes/add-local-agent-backends/tasks.md)的进度。
 

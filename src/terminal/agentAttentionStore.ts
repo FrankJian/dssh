@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { attachAgentAttention, updateAgentAttention, type AgentAttentionTarget } from "../services/agentAttentionService";
+import { attachAgentAttention, updateAgentAttention, replyAgentStatus, type AgentAttentionTarget } from "../services/agentAttentionService";
 import { getAgentAttentionPreferences, subscribeAgentAttentionPreferences } from "../settings/agentAttentionStore";
 import type { AgentAttentionDetector } from "./agentAttentionDetector";
 interface Entry {
@@ -45,20 +45,23 @@ export async function attachAttentionDetector(sessionId: string, data: string, s
     ]);
     if (attaching.get(sessionId) !== token) return;
     if (token.overflow) { attaching.delete(sessionId); return; }
-    const detector = new AgentAttentionDetector(() => {
+    const detector = new AgentAttentionDetector(prompt => {
       const entry = entries.get(sessionId);
       const prefs = getAgentAttentionPreferences();
       if (!entry || entry.detector !== detector || !prefs.enabled) return;
-      entry.target = { sessionId, generation: entry.target.generation, requestId: crypto.randomUUID(), pending: true, clicked: false };
+      entry.target = { sessionId, generation: entry.target.generation, requestId: crypto.randomUUID(), pending: true, clicked: false, kind: prompt.kind === "completion" ? "completion" : "interaction" };
       publish(); sync(entry, prefs.desktop);
-    }, () => {
+    }, (clearCompletion = false) => {
       const entry = entries.get(sessionId);
-      if (!entry || entry.detector !== detector || !entry.target.requestId) return;
+      if (!entry || entry.detector !== detector || !entry.target.requestId || (!clearCompletion && entry.target.kind === "completion")) return;
       entry.target = { ...entry.target, pending: false, clicked: false, requestId: "" };
       publish(); sync(entry);
+    }, reply => {
+      const entry = entries.get(sessionId);
+      if (isTauri() && entry?.detector === detector) void replyAgentStatus(entry.target, reply.endsWith("\x07") ? "bell" : "st").catch(() => {});
     });
     if (size) detector.resize(size.cols, size.rows);
-    await detector.restore(data, target.requestId !== "");
+    await detector.restore(data, target.requestId !== "", target.requestId !== "" && "kind" in target && target.kind === "completion");
     if (attaching.get(sessionId) !== token) { detector.dispose(); return; }
     attaching.delete(sessionId);
     const click = token.click;

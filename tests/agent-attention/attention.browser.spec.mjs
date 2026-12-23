@@ -1,5 +1,7 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
-import { claudeQuestionPanel } from './samples.ts';
+import { claudeQuestionPanel, claudeCompletedTurn } from './samples.ts';
 async function ready(page, query='') {
   await page.goto('/tests/agent-attention/index.html'+query);
   await page.waitForFunction(()=>Boolean(window.attentionQA));
@@ -30,11 +32,11 @@ test('dismiss retains pending mark; lock hides content; close invalidates target
 });
 test('settings persist independently and disable pending marks',async({page})=>{
   await ready(page);await page.evaluate(()=>window.attentionQA.prompt('b'));
-  await page.getByRole('switch',{name:'编程智能体交互提醒',exact:true}).uncheck();
+  await page.getByRole('switch',{name:'编程智能体通知',exact:true}).uncheck();
   await expect(page.getByRole('tab',{name:'需要处理，终端 b'})).toHaveCount(0);
   await expect(page.getByRole('switch',{name:'智能体后台桌面通知'})).toBeDisabled();
   await page.reload();await page.waitForFunction(()=>Boolean(window.attentionQA));
-  await expect(page.getByRole('switch',{name:'编程智能体交互提醒',exact:true})).not.toBeChecked();
+  await expect(page.getByRole('switch',{name:'编程智能体通知',exact:true})).not.toBeChecked();
 });
 for(const [theme,width,color] of [['dark',1100,null],['light',640,null],['dark',640,'#6b7eb8'],['light',1100,'#b57f69']]){
   test(`visual and keyboard ${theme} ${width} ${color??'default'}`,async({page})=>{
@@ -184,7 +186,7 @@ test('screenshot panel in a minimized active terminal requests a generic native 
   await expect(page.getByRole('tab',{name:'需要处理，终端 a'})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>window.nativeQA.updates.filter(u=>u.pending&&u.desktop).length)).toBe(1);
   const request=await page.evaluate(()=>window.nativeQA.updates.find(u=>u.pending&&u.desktop));
-  expect(Object.keys(request).sort()).toEqual(['desktop','generation','pending','requestId','sessionId']);
+  expect(Object.keys(request).sort()).toEqual(['desktop','generation','kind','pending','requestId','sessionId']);
   expect(JSON.stringify(request)).not.toContain('中午');
   await expect(page.getByRole('button',{name:'需要你处理，前往终端 终端 a'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.attentionQA.errors)).toEqual([]);
@@ -221,4 +223,90 @@ test('Windows notification diagnostics retain stage and HRESULT in the settings 
   await expect(page.getByRole('alert')).toHaveText(message);
   await expect(page.getByRole('switch',{name:'智能体后台桌面通知'})).not.toBeChecked();
   await expect(page.getByRole('button',{name:'打开系统通知设置',exact:true})).toBeEnabled();
+});
+
+for (const [theme, width, color] of [['dark', 1100, null], ['light', 640, null], ['dark', 640, '#6b7eb8'], ['light', 1100, '#b57f69']]) {
+  test(`completion navigation and deduplication ${theme} ${width}`, async ({page}) => {
+    await page.setViewportSize({width, height:720});
+    await ready(page, `?theme=${theme}${color ? '&color='+encodeURIComponent(color) : ''}`);
+    const complete = () => page.evaluate(() => window.attentionQA.screen('b', '\x1b]9;Codex: agent-turn-complete\x07'));
+    await complete();
+    const open = page.getByRole('button', {name:'任务已完成，前往终端 终端 b'});
+    await expect(open).toBeVisible();
+    await page.screenshot({path:join(tmpdir(), `dssh-agent-completion-${theme}-${width}.png`), animations:'disabled'});
+    await expect(page.getByRole('tab', {name:'需要处理，终端 b'})).toHaveCount(0);
+    const box = await open.boundingBox(); expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x+box.width).toBeLessThanOrEqual(width);
+    await open.focus(); await page.keyboard.press('Enter');
+    await expect(page.getByRole('tab', {name:'终端 b', exact:true})).toHaveAttribute('aria-selected','true');
+    await page.getByRole('tab', {name:'终端 a', exact:true}).click(); await complete(); await expect(open).toHaveCount(0);
+    await page.evaluate(() => window.attentionQA.submit('b')); await complete(); await expect(open).toBeVisible();
+    await page.getByRole('switch', {name:'编程智能体通知', exact:true}).uncheck(); await expect(open).toHaveCount(0);
+  });
+}
+test('minimized completion uses typed private payload and native click navigation', async ({page}) => {
+  await ready(page, '?native=1');
+  await page.evaluate(() => { window.permissionQA.state='granted'; });
+  await page.getByRole('switch', {name:'智能体后台桌面通知'}).check();
+  await page.evaluate(() => window.attentionQA.nativeFocus(false, true));
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]9;Codex: agent-turn-complete\x07'));
+  await expect.poll(() => page.evaluate(() => window.nativeQA.updates.filter(u => u.pending && u.kind==='completion' && u.desktop).length)).toBe(1);
+  await page.evaluate(() => window.attentionQA.nativeClick('b'));
+  await expect(page.getByRole('tab', {name:'终端 b', exact:true})).toHaveAttribute('aria-selected','true');
+});
+
+test('completion remains deduplicated after handoff, and lock defers native navigation', async ({page}) => {
+  await ready(page, '?native=1');
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]9;Codex: agent-turn-complete\x07'));
+  const before = await page.evaluate(() => window.attentionQA.reattach('b'));
+  expect(before.after).toBe(before.before);
+  const count = await page.evaluate(() => window.nativeQA.updates.filter(u => u.pending && u.kind==='completion').length);
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]9;Codex: agent-turn-complete\x07'));
+  expect(await page.evaluate(() => window.nativeQA.updates.filter(u => u.pending && u.kind==='completion').length)).toBe(count);
+  await page.evaluate(() => window.attentionQA.submit('b'));
+  await page.evaluate(() => window.attentionQA.reattach('b'));
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]9;Codex: agent-turn-complete\x07'));
+  await expect.poll(() => page.evaluate(() => window.nativeQA.updates.filter(u => u.pending && u.kind==='completion').length)).toBe(count + 1);
+  await page.evaluate(() => window.attentionQA.lock(true));
+  await page.evaluate(() => window.attentionQA.nativeClick('b'));
+  await expect(page.getByRole('status').filter({hasText:'当前终端 a'})).toBeVisible();
+  await expect(page.getByRole('button', {name:'任务已完成，前往终端 终端 b'})).toHaveCount(0);
+  await page.evaluate(() => window.attentionQA.lock(false));
+  await expect(page.getByRole('tab', {name:'终端 b', exact:true})).toHaveAttribute('aria-selected','true');
+});
+
+test('Claude program status is enabled without hooks and root done announces completion', async ({page}) => {
+  await ready(page, '?native=1');
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;?\x07'));
+  await expect.poll(() => page.evaluate(() => window.nativeQA.replies.length)).toBe(1);
+  expect(await page.evaluate(() => window.nativeQA.replies[0])).toEqual({sessionId:'b',generation:1,terminator:'bell'});
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;state=working:app=claude-code\x07'));
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;state=done:app=claude-code:id=task/one\x07'));
+  const open=page.getByRole('button',{name:'任务已完成，前往终端 终端 b'});
+  await expect(open).toHaveCount(0);
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;state=done:app=claude-code\x07'));
+  await expect(open).toBeVisible();
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;state=working:app=claude-code\x07'));
+  await expect(open).toHaveCount(0);
+  await page.evaluate(() => window.attentionQA.screen('b', '\x1b]7501;state=done:app=claude-code\x07'));
+  await expect(open).toBeVisible(); await open.click();
+  await expect(page.getByRole('tab',{name:'终端 b',exact:true})).toHaveAttribute('aria-selected','true');
+  expect(await page.evaluate(() => window.attentionQA.errors)).toEqual([]);
+});
+
+for(const minimized of [false,true])test('Claude 2.1.357 completion screen notifies without OSC; minimized='+minimized,async({page})=>{
+  await ready(page,'?native=1');
+  if(minimized){
+    await page.evaluate(()=>{window.permissionQA.state='granted';});
+    await page.getByRole('switch',{name:'智能体后台桌面通知'}).check();
+    await page.evaluate(()=>window.attentionQA.nativeFocus(false,true));
+  }
+  await page.evaluate(text=>window.attentionQA.screen('b','\x1b[2J\x1b[H'+text),claudeCompletedTurn);
+  await expect.poll(()=>page.evaluate(()=>window.nativeQA.updates.filter(u=>u.pending&&u.kind==='completion').length)).toBe(1);
+  if(minimized)expect(await page.evaluate(()=>window.nativeQA.updates.find(u=>u.pending&&u.kind==='completion').desktop)).toBe(true);
+  else await expect(page.getByRole('button',{name:'任务已完成，前往终端 终端 b'})).toBeVisible();
+  await page.evaluate(text=>window.attentionQA.screen('b','\x1b[2J\x1b[H'+text),claudeCompletedTurn);
+  await page.waitForTimeout(380);
+  expect(await page.evaluate(()=>window.nativeQA.updates.filter(u=>u.pending&&u.kind==='completion').length)).toBe(1);
+  await page.evaluate(()=>window.attentionQA.nativeClick('b'));
+  await expect(page.getByRole('tab',{name:'终端 b',exact:true})).toHaveAttribute('aria-selected','true');
 });

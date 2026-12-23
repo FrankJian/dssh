@@ -95,3 +95,10 @@ Chromium/WebKit 针对性 4 项通过：在普通/分组模式、1280px 深色�
 ## 原生验证边界
 
 尚未用真实 SSH、macOS/Windows 原生工作台、独立窗口及跨 DPI 环境验收。浏览器 fixture 不建立 SSH、不执行原生标题栏拖动，也不能证明原生文件拖放与标签拖动无冲突。
+## 关闭按钮常显复验
+
+针对关闭角标难以显露的问题，移除了显露动画和悬浮显示条件，使用现有正文语义颜色提高可辨识度；位置、尺寸和 28×28px 热区保持。完整滚动裁剪判断仍生效。
+
+Windows 上 `pnpm exec playwright test --config playwright.editor.config.ts workspace-tabs.browser.spec.mjs` 31/31 通过；新增无悬浮、移出图标后持续可见及 Tab / Enter 关闭检查，保留原拖动、关闭确认、窄窗、组背景与滚动边缘回归。已查看深色 1280 宽和浅色自定义色 490 宽的截图，叉号完整清晰，未挤压 IPv4 标签文字。类型检查、生产构建及变更严格校验通过。
+
+上述为 Chromium fixture 验证；macOS / Windows 正式安装包、独立窗口及减少透明度的原生观察仍未完成。

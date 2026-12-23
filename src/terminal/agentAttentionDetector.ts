@@ -1,5 +1,6 @@
 import * as headless from "@xterm/headless";
-import { AgentAttentionLatch, AgentNoticeParser, agentScreenIdentity, classifyAgentScreen, type AgentKind, type AgentPrompt } from "./agentAttention.ts";
+import { AgentAttentionLatch, AgentNoticeParser, agentScreenIdentity, classifyAgentScreen, claudeScreenCompletion, type AgentKind, type AgentPrompt } from "./agentAttention.ts";
+import { programStatusReply, type AgentProgramStatus } from "./agentProgramStatus.ts";
 const Terminal = headless.Terminal ?? (headless as unknown as { default: typeof headless }).default.Terminal;
 const stripControls = (text: string) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, " ");
 
@@ -18,32 +19,66 @@ export class AgentAttentionDetector {
   private identityTail = "";
   private agent: AgentKind | null = null;
   private hadScreenPrompt = false;
+  private completed = false;
+  private lastQueryReply = -Infinity;
+  private screenCompletion: string | null = null;
+  private screenWasWorking = false;
   private readonly notify: (prompt: AgentPrompt) => void;
-  private readonly ended: () => void;
-  constructor(notify: (prompt: AgentPrompt) => void, ended: () => void = () => {}) {
+  private readonly ended: (clearCompletion?: boolean) => void;
+  constructor(notify: (prompt: AgentPrompt) => void, ended: (clearCompletion?: boolean) => void = () => {}, reply: (data: string) => void = () => {}) {
     this.notify = notify;
     this.ended = ended;
     this.parser = new AgentNoticeParser(prompt => {
       if (this.replay) return;
       this.agent = prompt.agent;
       this.atShellPrompt = false;
+      if (prompt.kind === "completion") {
+        this.screenWasWorking = true;
+        if (!this.completed) { this.completed = true; this.latch.end(); this.hadScreenPrompt = false; this.notify(prompt); }
+      } else {
+        this.completed = false;
+        if (this.latch.notice(prompt)) this.notify(prompt);
+      }
+    }, () => this.agent, () => this.end(), () => this.shellPrompt(), terminator => {
+      if (this.replay || this.disposed || Date.now() - this.lastQueryReply < 1000) return;
+      this.lastQueryReply = Date.now();
+      reply(programStatusReply(terminator));
+    }, status => this.programStatus(status));
+  }
+  private programStatus(status: AgentProgramStatus) {
+    if (this.replay || this.disposed) return;
+    if (status.state === "clear") { this.agent = null; this.completed = false; this.end(true); return; }
+    if (!status.agent) return;
+    this.agent = status.agent;
+    this.atShellPrompt = false;
+    if (status.state === "done") {
+      this.screenWasWorking = true;
+      if (!this.completed) { this.completed = true; this.latch.end(); this.hadScreenPrompt = false; this.notify({ agent: status.agent, kind: "completion" }); }
+    } else if (status.state === "blocked") {
+      if (!["permission", "question", "auth"].includes(status.kind ?? "")) return;
+      this.completed = false;
+      const prompt: AgentPrompt = { agent: status.agent, kind: status.kind === "permission" ? "approval" : "question" };
       if (this.latch.notice(prompt)) this.notify(prompt);
-    }, () => this.agent, () => this.end(), () => this.shellPrompt());
+    } else {
+      this.completed = false; this.hadScreenPrompt = false; this.end(true);
+    }
   }
   private shellPrompt() {
     this.agent = null;
     this.atShellPrompt = true;
     this.identityTail = "";
     this.hadScreenPrompt = false;
+    this.screenCompletion = null;
+    this.screenWasWorking = false;
     this.end();
   }
-  private end() { if (!this.replay) { this.latch.end(); this.ended(); } }
+  private end(clearCompletion = false) { if (!this.replay) { this.latch.end(); this.ended(clearCompletion); } }
   private candidate(prompt: AgentPrompt) {
-    if (!this.replay && this.latch.observe(prompt)) this.notify(prompt);
+    if (!this.replay && !this.completed && this.latch.observe(prompt)) this.notify(prompt);
   }
   resize(cols: number, rows: number) { this.screen.resize(Math.max(2, Math.min(240, cols)), Math.max(2, Math.min(100, rows))); }
-  input(data: string) { this.latch.input(data); }
-  async restore(data: string, waiting: boolean) {
+  input(data: string) { this.latch.input(data); if (/[\r\n\x03]/.test(data)) this.completed = false; }
+  async restore(data: string, waiting: boolean, completed = false) {
     this.replay = true;
     await new Promise<void>(resolve => this.screen.write(data, resolve));
     this.replay = false;
@@ -56,6 +91,14 @@ export class AgentAttentionDetector {
     this.atShellPrompt = afterBoundary !== undefined && this.agent === null;
     this.hadScreenPrompt = !this.atShellPrompt && classifyAgentScreen(this.text(), this.agent) !== null;
     this.latch.restore(waiting || this.hadScreenPrompt);
+    const baseline = new AgentNoticeParser(prompt => { this.completed = prompt.kind === "completion"; }, () => this.agent, () => {}, () => { this.completed = false; }, () => {}, status => {
+      if (status.agent) this.agent = status.agent;
+      if (status.agent || status.state === "clear") this.completed = status.state === "done";
+    });
+    baseline.write(data);
+    this.screenCompletion = this.atShellPrompt ? null : claudeScreenCompletion(this.text(), this.agent);
+    if (this.screenCompletion) this.completed = true;
+    if (completed) this.completed = true;
   }
   private text() {
     const buffer = this.screen.buffer.active;
@@ -87,7 +130,23 @@ export class AgentAttentionDetector {
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => {
         if (this.disposed || this.invalid) return;
-        const current = this.atShellPrompt ? null : classifyAgentScreen(this.text(), this.agent);
+        const text = this.text();
+        if (!this.atShellPrompt && this.agent === "claude" && !this.screenWasWorking && /esc to interrupt/i.test(text.trimEnd().split("\n").slice(-5).join("\n"))) {
+          this.screenWasWorking = true;
+          this.completed = false;
+          this.end(true);
+        }
+        const completion = this.atShellPrompt ? null : claudeScreenCompletion(text, this.agent);
+        if (completion) {
+          const fresh = completion !== this.screenCompletion || this.screenWasWorking;
+          this.screenCompletion = completion;
+          this.screenWasWorking = false;
+          if (fresh && !this.completed) {
+            this.completed = true; this.latch.end(); this.hadScreenPrompt = false;
+            this.notify({ agent: "claude", kind: "completion" });
+          }
+        }
+        const current = this.atShellPrompt ? null : classifyAgentScreen(text, this.agent);
         if (current) { this.hadScreenPrompt = true; this.candidate(current); }
         else if (this.hadScreenPrompt) { this.hadScreenPrompt = false; this.end(); }
       }, 300);

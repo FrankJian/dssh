@@ -50,6 +50,8 @@ Claude SDK 宿主采用固定版本 0.3.347 的 Node helper，Rust 管理其进�
 
 DSH 的普通 headless 输出不是可交互批准通道。须验证已安装版本的 SDK runtime/profile 及插件实际存在，按用户明确配置的 profile 启动；缺组件显示“需要配置”。不能仅凭网上最新协议推定本机安装包已支持，不自动修改用户 profile 或安装插件。
 
+DSH 模型选择使用共享可搜索菜单。后端在阻塞工作线程读取 `$DSH_HOME`（未设置时为 `~/.dsh`）中所选 Profile 的 `cordis.yml` / `cordis.patch.yml`，只投影显式 `llm-pi-ai` 服务商的模型 ID 与显示名称；单文件限制 2 MiB，列表最多 2000 项。读取不执行 CLI、不初始化 Profile、不查询在线模型及认证文件。动态插件内置目录和其他配置组合不在离线读取范围，保留默认与手动输入，已有未知模型不被自动清除。会话与全局设置复用同一控件，选择值为完整 provider/model；模型 ID 内可含斜线。更换模型继续通过现有会话切换和历史传递边界。
+
 通用层仅统一事件与生命周期，协议字段及版本差异留在适配器中。首个实施阶段先形成三引擎兼容矩阵及本地握手证据，再锁定最低版本、helper 依赖和参数。
 
 技术依据为 [Codex app-server](https://developers.openai.com/codex/app-server)、[Claude SDK 会话输入](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)、[Claude SDK 批准和提问](https://code.claude.com/docs/en/agent-sdk/user-input)、[DSH SDK server](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/server/README.md) 和 [DSH protocol](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/protocol/README.md)。这些是调研依据，尚非三端联调证据。

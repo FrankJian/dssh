@@ -1,4 +1,8 @@
 export type AiLocalAgentEngine = "claude" | "codex" | "dsh";
+export interface AiLocalAgentModel {
+  value: string;
+  label: string;
+}
 export interface AiLocalAgentConfig {
   engine: AiLocalAgentEngine;
   executable: string;

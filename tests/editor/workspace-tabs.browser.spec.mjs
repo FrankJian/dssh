@@ -727,3 +727,22 @@ test('connection close uses the shared running-task confirmation and keeps cance
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
 });
+
+test('close controls stay visible without hovering and do not disappear when leaving the glyph', async ({page}) => {
+  await open(page);
+  for (const [theme, width, color] of [['dark',1280,null],['light',490,'#db923d']]) {
+    await page.setViewportSize({width,height:300});
+    await page.evaluate(([theme,color])=>{document.documentElement.dataset.theme=theme;window.tabFixture.palette(color)},[theme,color]);
+    await tab(page,'A1').focus(); await page.mouse.move(200,200);
+    const close=tab(page,'A1').getByRole('button',{name:'关闭',exact:true});
+    await expect(close).toBeVisible();
+    await tab(page,'B1').focus(); await expect(close).toBeVisible();
+    await close.hover(); await page.mouse.move(200,200); await expect(close).toBeVisible();
+    expect(await close.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
+    await page.screenshot({path:'/tmp/duo-workspace-tabs-close-always-'+theme+'.png',animations:'disabled'});
+  }
+  await tab(page,'A1').focus(); await page.keyboard.press('Tab');
+  const close=tab(page,'A1').getByRole('button',{name:'关闭',exact:true});
+  await expect(close).toBeFocused(); await page.keyboard.press('Enter');
+  await expect(tab(page,'A1')).toHaveCount(0);
+});
