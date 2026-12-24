@@ -47,8 +47,26 @@ pub fn run() {
             .plugin(tauri_plugin_process::init());
     }
 
+    let context = application_context();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            main.visible = false;
+        }
+        context
+    };
+
     builder
         .setup(|app| {
+            #[cfg(windows)]
+            reveal_main_when_ready(app);
             let state = app::AppState::initialize(app.handle()).map_err(|error| {
                 Box::<dyn std::error::Error>::from(std::io::Error::other(error.message))
             })?;
@@ -349,7 +367,7 @@ pub fn run() {
             commands::ai::ai_generate_conversation_title,
             commands::ai::ai_reset_conversation,
         ]))
-        .build(application_context())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { api, code, .. }
@@ -407,4 +425,26 @@ pub fn run() {
 /// Shared by the desktop entry point and the native browser regression harness.
 pub fn application_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+/// WebView2 can expose a transparent frame before the workspace has painted.
+#[cfg(windows)]
+fn reveal_main_when_ready(app: &tauri::App) {
+    use tauri::Listener;
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let (ready, received) = tokio::sync::oneshot::channel();
+    let listener = app.once("main-window-ready", move |_| {
+        let _ = ready.send(());
+    });
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        // A missing entry script or failed render must not strand an invisible process.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), received).await;
+        handle.unlisten(listener);
+        if window.show().is_ok() {
+            let _ = window.set_focus();
+        }
+    });
 }

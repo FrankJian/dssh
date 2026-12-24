@@ -4,7 +4,12 @@ import { writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 const reportPath = process.argv[2];
-const forbidden = [/\/node_modules\/.*\/(@xterm|monaco-editor)\//, /\/src\/(editor\/EditorWorkbench|settings\/SettingsDialog|sftp\/FileBrowser|sftp\/RemoteFileTree|s3\/S3ObjectBrowser|ai\/AiChat)\.tsx$/];
+const forbidden = [
+  /\/node_modules\/.*\/(@xterm|monaco-editor)\//,
+  /\/src\/(editor\/EditorWorkbench|settings\/SettingsDialog|sftp\/FileBrowser|sftp\/RemoteFileTree|s3\/S3ObjectBrowser|ai\/AiChat)\.tsx$/,
+  /\/src\/(ssh\/SessionManager|tools\/ToolsWorkspace|sftp\/SftpConnectionSidebar|s3\/S3ProfileSidebar|terminal\/PortForwardDialog)\.tsx$/,
+  /\/src\/(s3\/S3|rdp\/Rdp|smb\/Smb|jumpserver\/JumpServer)ProfileEditor\.tsx$/,
+];
 let measured = false;
 await build({ logLevel: 'error', build: { write: false }, plugins: [{ name: 'check-startup-boundary', async generateBundle(_, bundle) {
   const entry = Object.values(bundle).find(item => item.type === 'chunk' && item.isEntry && item.facadeModuleId?.endsWith('/index.html'));

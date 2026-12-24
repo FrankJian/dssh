@@ -11427,6 +11427,29 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   flex: 1;
 }
 
+.startup-screen:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: 100%;
+  background: var(--bg-base);
+  color: var(--text-muted);
+}
+
+.startup-spinner {
+  width: 32px;
+  height: 32px;
+  border: 3px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .startup-spinner { animation: ui-spin 850ms linear infinite; }
+}
+
 .detached-unavailable {
   display: grid;
   width: 100vw;

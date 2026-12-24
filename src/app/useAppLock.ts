@@ -29,20 +29,30 @@ export function useAppLock() {
     setStatus(next);
   }, []);
 
+  const [readFailed, setReadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    const fail = () => {
+      if (!cancelled && !statusRef.current) setReadFailed(true);
+    };
+    const timeout = window.setTimeout(fail, 4000);
     void getAppLockStatus()
       .then((next) => {
-        if (!cancelled) applyStatus(next);
+        // A newer lock event may already have arrived while the read was pending.
+        if (!cancelled && !statusRef.current) applyStatus(next);
       })
-      .catch(() => {
-        // Keep the application usable if state cannot be read during startup.
-      });
-    const unlistenPromise = onAppLockState((next) => applyStatus(next));
+      .catch(fail)
+      .finally(() => window.clearTimeout(timeout));
     return () => {
       cancelled = true;
-      void unlistenPromise.then((unlisten) => unlisten());
+      window.clearTimeout(timeout);
     };
+  }, [applyStatus, attempt]);
+
+  useEffect(() => {
+    const unlistenPromise = onAppLockState(applyStatus);
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
   }, [applyStatus]);
 
   const reportActivity = useCallback(() => {
@@ -91,5 +101,10 @@ export function useAppLock() {
     applyStatus(next);
   }, [applyStatus]);
 
-  return { lock, status, unlock, updateSettings };
+  const retryRead = useCallback(() => {
+    setReadFailed(false);
+    setAttempt(value => value + 1);
+  }, []);
+
+  return { lock, status, unlock, updateSettings, readFailed, retryRead };
 }

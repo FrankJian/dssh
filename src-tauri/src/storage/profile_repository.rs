@@ -568,30 +568,33 @@ impl ProfileRepository {
 
     fn migrate(&self) -> AppResult<()> {
         let mut connection = self.connection()?;
-        connection.execute_batch(INIT_MIGRATION)?;
-        connection.execute_batch(S3_MIGRATION)?;
-        connection.execute_batch(S3_BOOKMARKS_MIGRATION)?;
-        connection.execute_batch(AI_CHAT_HISTORY_MIGRATION)?;
-        connection.execute_batch(SSH_PROXY_MIGRATION)?;
-        connection.execute_batch(DROP_KUBERNETES_MIGRATION)?;
-        connection.execute_batch(APP_LOCK_MIGRATION)?;
-        connection.execute_batch(SSH_PROFILE_ICONS_MIGRATION)?;
-        connection.execute_batch(
+        // Batch schema writes into one disk commit. Migration 016 owns its transaction.
+        let schema = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema.execute_batch(INIT_MIGRATION)?;
+        schema.execute_batch(S3_MIGRATION)?;
+        schema.execute_batch(S3_BOOKMARKS_MIGRATION)?;
+        schema.execute_batch(AI_CHAT_HISTORY_MIGRATION)?;
+        schema.execute_batch(SSH_PROXY_MIGRATION)?;
+        schema.execute_batch(DROP_KUBERNETES_MIGRATION)?;
+        schema.execute_batch(APP_LOCK_MIGRATION)?;
+        schema.execute_batch(SSH_PROFILE_ICONS_MIGRATION)?;
+        schema.execute_batch(
             "CREATE TABLE IF NOT EXISTS app_secrets (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );",
         )?;
-        connection.execute_batch(include_str!("../../migrations/009_ai_providers.sql"))?;
-        connection.execute_batch(include_str!("../../migrations/010_rdp_profiles.sql"))?;
-        connection.execute_batch(include_str!("../../migrations/011_jumpserver_profiles.sql"))?;
-        connection.execute_batch(include_str!("../../migrations/012_connection_folders.sql"))?;
-        connection.execute_batch(include_str!("../../migrations/013_sftp_profiles.sql"))?;
-        connection.execute_batch(include_str!(
+        schema.execute_batch(include_str!("../../migrations/009_ai_providers.sql"))?;
+        schema.execute_batch(include_str!("../../migrations/010_rdp_profiles.sql"))?;
+        schema.execute_batch(include_str!("../../migrations/011_jumpserver_profiles.sql"))?;
+        schema.execute_batch(include_str!("../../migrations/012_connection_folders.sql"))?;
+        schema.execute_batch(include_str!("../../migrations/013_sftp_profiles.sql"))?;
+        schema.execute_batch(include_str!(
             "../../migrations/014_artifactory_profiles.sql"
         ))?;
-        connection.execute_batch(include_str!("../../migrations/015_smb_profiles.sql"))?;
+        schema.execute_batch(include_str!("../../migrations/015_smb_profiles.sql"))?;
+        schema.commit()?;
         connection.execute_batch(include_str!("../../migrations/016_ai_conversations.sql"))?;
         let has_ai_title = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_conversations') WHERE name = 'title')",

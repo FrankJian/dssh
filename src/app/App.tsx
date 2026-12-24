@@ -3,6 +3,7 @@ import { useAgentAttention } from "../terminal/useAgentAttention";
 import { AgentAttentionNotices } from "../terminal/AgentAttentionNotices";
 import type {DatabaseWorkspaceHandle} from "../database/workspaceBridge";
 import { switchWorkspaceRoot } from "../editor/switchWorkspaceRoot";
+import { emit } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import { reuseEmptyEditorWorkspace } from "../editor/reuseEmptyWorkspace";
 import { useSidebarDetails } from "./useSidebarDetails";
@@ -20,27 +21,22 @@ import { chooseLocalEditorPath } from "../editor/localEntry";
 import { exportCommandOutputs, importCommandOutputs } from "../terminal/commandOutputStore";
 import { takeTerminalCommandOutputs } from "../services/workspaceService";
 import { TOOL_CATALOG, type ToolId } from "../tools/catalog";
-import { ToolsWorkspace } from "../tools/ToolsWorkspace";
 import { navigationActivityFallback } from "./navigationPreferences";
 import { useNavigationIcons } from "./useNavigationIcons";
-import { SftpConnectionSidebar } from "../sftp/SftpConnectionSidebar";
 import { connectionActionPaletteItems, connectionGroupPaletteItems, connectionSearchKeywords, type ConnectionGroupRequest } from "./connectionPalette";
 import { renameConnectionFolder } from "../services/sshProfileService";
 import { findSftpTerminal, isOpenSshTerminal } from "./sftpTerminal";
 import { isJumpServerSource, type JumpServerProfile } from "../models/jumpserver";
 import { useJumpServerProfiles } from "../jumpserver/useJumpServerProfiles";
-import { JumpServerProfileEditor } from "../jumpserver/JumpServerProfileEditor";
 import { JumpServerDeleteDialog } from "../jumpserver/JumpServerDeleteDialog";
 import { deleteJumpServerProfile } from "../services/jumpserverService";
 import { reconcileWorkspaceTabFocus } from "./workspaceTabFocus";
 import { useRdp } from "../rdp/useRdp";
-import { RdpProfileEditor } from "../rdp/RdpProfileEditor";
 import { RdpConnectDialog } from "../rdp/RdpConnectDialog";
 import { RdpSessionList } from "../rdp/RdpSessionList";
 import type { RdpProfile } from "../models/rdp";
 import type { SmbProfile } from "../models/smb";
 import { smbConnectionProfile, supportsSmb } from "../models/smb";
-import { SmbProfileEditor } from "../smb/SmbProfileEditor";
 import { SmbDeleteDialog } from "../smb/SmbDeleteDialog";
 import { listSmbProfiles, saveSmbProfile, deleteSmbProfile, mapSmbProfile, unmapSmbProfile } from "../services/smbService";
 import { isRdpProfile, isJumpServerProfile, isSmbProfile, jumpServerConnectionProfile, type ConnectionProfile } from "../ssh/connectionTypes";
@@ -71,8 +67,6 @@ import {
 } from "../services/sshSessionService";
 import type { S3Profile, SshProfile, TerminalSession, TerminalSize } from "../models";
 import { DeleteS3ProfileDialog } from "../s3/DeleteS3ProfileDialog";
-import { S3ProfileEditor } from "../s3/S3ProfileEditor";
-import { S3ProfileSidebar } from "../s3/S3ProfileSidebar";
 import type { S3ProfileDraft, S3ProfileEditorMode } from "../s3/profileTypes";
 import { useS3Profiles } from "../s3/useS3Profiles";
 import { SETTINGS_CATEGORIES, type SettingsCategory } from "../settings/settingsCategories";
@@ -81,7 +75,6 @@ import { useTerminalSettings } from "../settings/useTerminalSettings";
 import { checkForStartupUpdate } from "../services/appUpdateService";
 import { profileIconName, sftpConnectionIconName } from "../ssh/profileIcons";
 import { DeleteSshProfileDialog } from "../ssh/DeleteSshProfileDialog";
-import { SessionManager } from "../ssh/SessionManager";
 import { SessionTree, type SessionNode } from "../ssh/SessionTree";
 import { HostKeyPrompt } from "../ssh/HostKeyPrompt";
 import { HostKeyChangedDialog } from "../ssh/HostKeyChangedDialog";
@@ -89,7 +82,6 @@ import { SshAuthPrompt } from "../ssh/SshAuthPrompt";
 import { useProfiles } from "../ssh/useProfiles";
 import { useRecentConnections } from "../ssh/useRecentConnections";
 import { PaneGrid } from "../terminal/PaneGrid";
-import { PortForwardDialog } from "../terminal/PortForwardDialog";
 import { TerminalFileLayout } from "../terminal/TerminalFileLayout";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { TerminalSessionMenu } from "../terminal/TerminalSessionMenu";
@@ -109,7 +101,7 @@ import { useAppPalette } from "../theme/useAppPalette";
 import { Icon } from "../ui/Icon";
 import { ToastHost, toast } from "../ui/ToastHost";
 import { WindowControls } from "../ui/WindowControls";
-import { isMacOS } from "../platform";
+import { isMacOS, isWindows } from "../platform";
 import {
   ActivityBar,
   type ActivityId,
@@ -151,8 +143,18 @@ import {
   openDetachedTerminalWorkspace,
 } from "../services/workspaceService";
 
+import { Button } from "../ui/Button";
 import { lazyFeature } from "../ui/lazyFeature";
 
+const SessionManager = lazyFeature("连接管理", async () => ({ default: (await import("../ssh/SessionManager")).SessionManager }));
+const ToolsWorkspace = lazyFeature("工具", async () => ({ default: (await import("../tools/ToolsWorkspace")).ToolsWorkspace }));
+const SftpConnectionSidebar = lazyFeature("SFTP 连接", async () => ({ default: (await import("../sftp/SftpConnectionSidebar")).SftpConnectionSidebar }));
+const S3ProfileSidebar = lazyFeature("S3 连接", async () => ({ default: (await import("../s3/S3ProfileSidebar")).S3ProfileSidebar }));
+const S3ProfileEditor = lazyFeature("S3 配置", async () => ({ default: (await import("../s3/S3ProfileEditor")).S3ProfileEditor }));
+const JumpServerProfileEditor = lazyFeature("JumpServer 配置", async () => ({ default: (await import("../jumpserver/JumpServerProfileEditor")).JumpServerProfileEditor }));
+const RdpProfileEditor = lazyFeature("RDP 配置", async () => ({ default: (await import("../rdp/RdpProfileEditor")).RdpProfileEditor }));
+const SmbProfileEditor = lazyFeature("SMB 配置", async () => ({ default: (await import("../smb/SmbProfileEditor")).SmbProfileEditor }));
+const PortForwardDialog = lazyFeature("端口转发", async () => ({ default: (await import("../terminal/PortForwardDialog")).PortForwardDialog }));
 const EditorWorkbench = lazyFeature("编辑器", async () => ({ default: (await import("../editor/EditorWorkbench")).EditorWorkbench }));
 const SettingsDialog = lazyFeature("设置", async () => ({ default: (await import("../settings/SettingsDialog")).SettingsDialog }));
 const FileBrowser = lazyFeature("文件管理", async () => ({ default: (await import("../sftp/FileBrowser")).FileBrowser }));
@@ -387,6 +389,20 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const { setThemeMode, themeMode } = useTheme();
   const { paletteColor, setPaletteColor, palettePreset, setPalettePreset } = useAppPalette();
   const appLock = useAppLock();
+  const windowsMain = isWindows && windowLabel === "main" && isTauri();
+  const canReveal = appLock.status !== null || appLock.readFailed;
+  const revealed = useRef(document.documentElement.dataset.startupShown === "true");
+  useEffect(() => {
+    if (!windowsMain || revealed.current) return;
+    const reveal = () => {
+      revealed.current = true;
+      void emit("main-window-ready").catch(() => { /* Native timeout handles lost IPC. */ });
+    };
+    if (canReveal) return afterFirstFrame(reveal);
+    // Include time spent loading the entry. Fast launches skip the progress screen.
+    const timer = window.setTimeout(reveal, Math.max(0, 350 - performance.now()));
+    return () => window.clearTimeout(timer);
+  }, [windowsMain, canReveal]);
   useEffect(()=>{
     const id=databaseHandoffId;
     if(!id)return;
@@ -2728,6 +2744,18 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       : item);
   }
 
+  if (windowsMain && !appLock.status) {
+    return <div className="startup-screen" role="status">
+      {appLock.readFailed ? <>
+        无法读取应用锁状态
+        <Button onClick={appLock.retryRead}>重试</Button>
+      </> : <>
+        <span className="startup-spinner" aria-hidden="true" />
+        正在启动 Duo SSH…
+      </>}
+    </div>;
+  }
+
   return (
     <div
       className={`app-root${isMacOS && (zenMode || terminalFullscreenPaneId) ? " app-root--mac-chrome-hidden" : ""}`}
@@ -3082,22 +3110,36 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   );
 }
 
+// Give WebView2 a paint opportunity. Hidden views may suspend animation frames.
+function afterFirstFrame(show: () => void) {
+  function cancel() {
+    window.cancelAnimationFrame(frame);
+    window.clearTimeout(timeout);
+  }
+  function reveal() {
+    cancel();
+    show();
+  }
+  let frame = window.requestAnimationFrame(() => {
+    frame = window.requestAnimationFrame(reveal);
+  });
+  const timeout = window.setTimeout(reveal, 150);
+  return cancel;
+}
+
 function App() {
   useWindowMaterial();
   return getCurrentWindow().label.startsWith("browser-ui-") ? <BrowserWindow /> : <WorkspaceApp />;
 }
 
 function WorkspaceApp() {
-  const [isCheckingWindow, setIsCheckingWindow] = useState(true);
+  const [isCheckingWindow, setIsCheckingWindow] = useState(() => getCurrentWindow().label.startsWith("detached-"));
   const [detachedWorkspace, setDetachedWorkspace] = useState<DetachedWorkspace | null>(null);
 
   useEffect(() => {
     let mounted = true;
     const label = getCurrentWindow().label;
-    if (!label.startsWith("detached-")) {
-      setIsCheckingWindow(false);
-      return;
-    }
+    if (!label.startsWith("detached-")) return;
     void getDetachedWorkspace(label)
       .then(async (workspace) => {
         if (workspace) importCommandOutputs(await takeTerminalCommandOutputs());

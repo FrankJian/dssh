@@ -8,7 +8,31 @@
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="startup" class="startup-screen" role="status" hidden>
+        <span class="startup-spinner" aria-hidden="true"></span>
+        正在启动 Duo SSH…
+      </div>
+    </div>
+    <script>
+      // The module graph may still be downloading. Only the Windows main window starts hidden.
+      const bridge = window.__TAURI_INTERNALS__;
+      if (/Windows/.test(navigator.userAgent) && bridge?.metadata?.currentWindow?.label === "main") {
+        const startup = document.getElementById("startup");
+        startup.hidden = false;
+        let mode;
+        try { mode = localStorage.getItem("dssh.theme"); } catch {}
+        document.documentElement.dataset.theme = mode === "light" || mode === "dark"
+          ? mode : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        setTimeout(() => {
+          if (!startup.isConnected) return;
+          // Until the module entry loads, the Tauri event helper is unavailable.
+          bridge.invoke("plugin:event|emit", { event: "main-window-ready" })
+            .then(() => { document.documentElement.dataset.startupShown = "true"; })
+            .catch(() => {});
+        }, Math.max(0, 350 - performance.now()));
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
