@@ -22,6 +22,14 @@ const dependencies = join(cache, "dependencies");
 const installedRuntime = join(root, "src-tauri", "rdp-runtime");
 const runtime = join(cache, "runtime-stage");
 const nativePrefix = process.env.DSSH_RDP_PREFIX || (existsSync("/opt/homebrew") ? "/opt/homebrew" : "/usr/local");
+const macTarget = JSON.parse(readFileSync(join(root, "src-tauri/tauri.rdp.conf.json"), "utf8")).bundle.macOS.minimumSystemVersion;
+const deployment = `-DCMAKE_OSX_DEPLOYMENT_TARGET=${macTarget}`;
+const openssl = join(nativePrefix, "opt/openssl@3");
+if (process.platform === "darwin") {
+  for (const file of ["include/openssl/ssl.h", "lib/libcrypto.a", "lib/libssl.a", "LICENSE.txt"]) {
+    if (!existsSync(join(openssl, file))) throw new Error(`Missing ${file} in ${openssl}. Install openssl@3.`);
+  }
+}
 if (!windows && process.platform !== "darwin") throw new Error("The RDP worker currently targets Windows and macOS.");
 mkdirSync(cache, { recursive: true });
 rmSync(runtime, { recursive: true, force: true }); mkdirSync(runtime, { recursive: true });
@@ -272,9 +280,21 @@ if (!windows) {
   if (!existsSync(ttfArchive)) run("curl", ["-L", "--fail", "--retry", "3", "https://github.com/libsdl-org/SDL_ttf/archive/refs/tags/release-3.2.2.tar.gz", "-o", ttfArchive]);
   if (createHash("sha256").update(readFileSync(ttfArchive)).digest("hex") !== "ff6b81d3dc39d843cc3ead6dedd68043a79513d266792ea89445547ef4e9b073") throw new Error("SDL_ttf checksum mismatch");
   extractArchive(ttfArchive, cache);
+  // The deprecated typedef aliases this same struct in WinPR's non-Windows layout.
+  adapt(join(source, "winpr/include/winpr/interlocked.h"), "WINPR_SLIST_ENTRY Next;",
+    "struct S_WINPR_SINGLE_LIST_ENTRY Next;");
+  // Apple ld rejects undefined symbols by default. The explicit flag is deprecated.
+  adapt(join(cache, "SDL_ttf-release-3.2.2/cmake/PrivateSdlFunctions.cmake"),
+    'target_link_options(${TARGET} PRIVATE "-Wl,-undefined,error")', "# Use the Apple linker default.");
+  const resources = join(source, "client/SDL/common/res/CMakeLists.txt");
+  adapt(resources, 'write_file(${FINIT} "#include <sdl_resource_manager.hpp>")',
+    'file(WRITE ${FINIT} "#include <sdl_resource_manager.hpp>\\n")');
+  adapt(resources, 'write_file(${FINIT} "', 'file(APPEND ${FINIT} "', 4);
+  adapt(resources, '" APPEND)', '\\n")', 4);
   const prefix = nativePrefix;
-  run("cmake", ["-S", join(cache, "SDL_ttf-release-3.2.2"), "-B", join(cache, "ttf-build"), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-    `-DCMAKE_INSTALL_PREFIX=${dependencies}`, `-DCMAKE_PREFIX_PATH=${prefix}`, "-DSDLTTF_VENDORED=OFF", "-DSDLTTF_HARFBUZZ=OFF", "-DSDLTTF_PLUTOSVG=OFF", "-DSDLTTF_SAMPLES=OFF"]);
+  run("cmake", ["-U", "CMAKE_MAKE_PROGRAM", "-S", join(cache, "SDL_ttf-release-3.2.2"), "-B", join(cache, "ttf-build"), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", deployment,
+    `-DCMAKE_INSTALL_PREFIX=${dependencies}`, `-DCMAKE_PREFIX_PATH=${prefix}`, "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+    "-DSDLTTF_VENDORED=OFF", "-DSDLTTF_HARFBUZZ=OFF", "-DSDLTTF_PLUTOSVG=OFF", "-DSDLTTF_SAMPLES=OFF"]);
   run("cmake", ["--build", join(cache, "ttf-build"), "--parallel", "4"]);
   run("cmake", ["--install", join(cache, "ttf-build")]);
 }
@@ -297,7 +317,15 @@ if (windows) {
   args.push(...windowsCmakeArguments(process.env.VCPKG_ROOT));
 } else {
   const prefix = nativePrefix;
-  args.push(`-DCMAKE_PREFIX_PATH=${dependencies};${prefix}/opt/sdl3;${prefix}/opt/openssl@4;${prefix}/opt/openssl@3`, "-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0");
+  // Override cached FindOpenSSL results too, including on hosts with both majors installed.
+  args.push("-U", "CMAKE_MAKE_PROGRAM", deployment, `-DCMAKE_PREFIX_PATH=${dependencies};${prefix}/opt/sdl3;${openssl}`,
+    `-DOPENSSL_ROOT_DIR=${openssl}`, `-DOPENSSL_INCLUDE_DIR:PATH=${openssl}/include`,
+    `-DOPENSSL_SSL_LIBRARY:FILEPATH=${openssl}/lib/libssl.a`,
+    `-DOPENSSL_CRYPTO_LIBRARY:FILEPATH=${openssl}/lib/libcrypto.a`,
+    // FreeRDP expands SDL2_FOUND as a required positional argument even with SDL2 off.
+    "-DCMAKE_DISABLE_FIND_PACKAGE_SDL2=ON", "-DSDL2_FOUND:BOOL=OFF",
+    "-DCMAKE_DISABLE_FIND_PACKAGE_uriparser=ON", "-DWITH_URIPARSER=OFF",
+    "-DWITH_CLANG_FORMAT=OFF", "-DCMAKE_POLICY_DEFAULT_CMP0156=NEW", "-DCMAKE_POLICY_DEFAULT_CMP0179=NEW");
 }
 run("cmake", args);
 if (windows) validateWindowsRuntime(readFileSync(join(build, "CMakeCache.txt"), "utf8"));
@@ -328,6 +356,8 @@ if (!windows) {
       const target = join(runtime, basename(dependency));
       if (!seen.has(target)) {
         copyFileSync(located, target); run("chmod", ["u+w", target]);
+        // Only the staged copy is rewritten and signed again below.
+        run("codesign", ["--remove-signature", target]);
         run("install_name_tool", ["-id", `@loader_path/${basename(target)}`, target]); bundle(located, target);
       }
       run("install_name_tool", ["-change", dependency, `@loader_path/${basename(target)}`, destination]);
@@ -348,7 +378,7 @@ if (windows) {
   }
 } else {
   const prefix = nativePrefix;
-  for (const [dependency, files] of Object.entries({ sdl3: ["LICENSE.txt"], "openssl@4": ["LICENSE.txt"], "openssl@3": ["LICENSE.txt"],
+  for (const [dependency, files] of Object.entries({ sdl3: ["LICENSE.txt"], "openssl@3": ["LICENSE.txt"],
     freetype: ["LICENSE.TXT"], brotli: ["LICENSE"], libpng: ["LICENSE"], "json-c": ["COPYING"] })) {
     for (const file of files) {
       const license = join(prefix, "opt", dependency, file);

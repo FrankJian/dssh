@@ -146,6 +146,7 @@ import {
   getDetachedWorkspace,
   discardDetachedWorkspace,
   updateDetachedWorkbench,
+  openDetachedDatabaseWorkspace,
   openDetachedSftpWorkspace,
   openDetachedTerminalWorkspace,
 } from "../services/workspaceService";
@@ -393,7 +394,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     if(!databaseWorkspaceReady||appLock.status?.locked!==false||databaseHandoffStarted.current===id)return;
     databaseHandoffStarted.current=id;
     const workspace=databaseWorkspace.current!;
-    void Promise.all([import("../database/handoffTarget"),import("../services/database")]).then(([{acceptDatabaseHandoff},api])=>acceptDatabaseHandoff(id,api,snapshot=>workspace.stageHandoff(snapshot))).then(session=>{
+    void import("../database/handoffTarget").then(({acceptDatabaseHandoff})=>acceptDatabaseHandoff(id,databaseApi,snapshot=>workspace.stageHandoff(snapshot))).then(session=>{
       workspace.completeHandoff(session);
       setDatabaseHandoffId(null);setDatabaseHandoffError("");
     }).catch(error=>{
@@ -1990,15 +1991,15 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       const sessionId=databaseSessionId(tab.id);
       if(!sessionId)return;
       try{
-        const [database,service,{detachDatabaseTab}]=await Promise.all([import("../services/database"),import("../services/workspaceService"),import("../database/detachSource")]);
+        const { detachDatabaseTab } = await import("../database/detachSource");
         const snapshot=databaseWorkspace.current?.beginDetach(tab.id);
         if(!snapshot)throw new Error("数据库页面尚未准备好，原标签保留。");
         const result=await detachDatabaseTab(sessionId,tab.title,Boolean(tab.running),{
-          listSessions:database.listDatabaseSessions,
-          prepare:target=>database.prepareDatabaseHandoff(target,snapshot),
-          abort:database.abortDatabaseHandoff,
-          status:database.getDatabaseHandoffStatus,
-          open:request=>service.openDetachedDatabaseWorkspace({parentLabel:windowLabel,...request}),
+          listSessions:databaseApi.listDatabaseSessions,
+          prepare:target=>databaseApi.prepareDatabaseHandoff(target,snapshot),
+          abort:databaseApi.abortDatabaseHandoff,
+          status:databaseApi.getDatabaseHandoffStatus,
+          open:request=>openDetachedDatabaseWorkspace({parentLabel:windowLabel,...request}),
         });
         if(!result.ok){databaseWorkspace.current?.abortDetach(tab.id);throw new Error(result.message);}
         addWorkspace(result.workspace);

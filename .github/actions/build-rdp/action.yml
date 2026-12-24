@@ -9,7 +9,15 @@ runs:
     - name: Install macOS native build dependencies
       if: runner.os == 'macOS'
       shell: bash
-      run: brew install cmake ninja sdl3 openssl@3 freetype json-c
+      run: |
+        missing=()
+        installed=$(brew list --formula -1)
+        for formula in cmake ninja sdl3 openssl@3 freetype json-c; do
+          grep -Fxq "$formula" <<< "$installed" || missing+=("$formula")
+        done
+        if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
+        target=$(node -p "require('./src-tauri/tauri.rdp.conf.json').bundle.macOS.minimumSystemVersion")
+        echo "MACOSX_DEPLOYMENT_TARGET=$target" >> "$GITHUB_ENV"
     - name: Enable MSVC build tools
       if: runner.os == 'Windows'
       uses: ilammy/msvc-dev-cmd@v1

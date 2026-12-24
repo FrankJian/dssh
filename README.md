@@ -154,6 +154,8 @@ pnpm tauri build
 > $env:HTTP_PROXY='http://<proxy-host>:<port>'; $env:HTTPS_PROXY='http://<proxy-host>:<port>'; pnpm tauri build
 > ```
 
+含 RDP 的 Apple Silicon 完整安装包要求 macOS 26.0 或更高版本。本地构建完整包前运行 `brew install cmake ninja sdl3 openssl@3 freetype json-c`，再运行 `pnpm rdp:package`。
+
 ### macOS 访问内网
 
 首次连接内网 SSH / SFTP / RDP 时，如系统询问本地网络访问权限，请选择允许。若 `tauri dev` 可连接，而安装包提示 `No route to host (os error 65)` 或 RDP 无法连接，请先检查 **系统设置 → 隐私与安全性 → 本地网络 → Duo SSH（或 dssh）**，允许后完全退出并重新打开应用，再重连。仍失败时检查当前网络、VPN、目标主机及端口。

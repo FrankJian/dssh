@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { invokeCommand } from "./tauri.ts";
 import type { DatabaseProfile, DatabaseSession, DatabaseQueryTarget, SaveDatabaseProfileRequest, SaveDatabaseProfileResult, TestDatabaseConnectionRequest, DatabaseConnectionTestResult, OpenDatabaseSessionRequest } from "../models/database.ts";
 
@@ -12,7 +13,6 @@ export const getDatabaseSession = (target: DatabaseQueryTarget) => invokeCommand
 export const closeDatabaseSession = (target: DatabaseQueryTarget) => invokeCommand<void>("database_close_session", { target });
 
 export async function executeDatabaseQuery(request: import("../models/database.ts").ExecuteDatabaseQueryRequest, onEvent: (event: import("../models/database.ts").DatabaseQueryEvent) => void) {
-  const { Channel } = await import("@tauri-apps/api/core");
   const events = new Channel<import("../models/database.ts").DatabaseQueryEvent>(onEvent);
   return invokeCommand<import("../models/database.ts").DatabaseQuerySubscription>("database_execute_query", { request, events });
 }
@@ -68,7 +68,6 @@ export const getDatabaseHandoffSnapshot=(handoffId:string)=>invokeCommand<string
 
 export const prepareDatabaseGridEdit=(request:import('../models/databaseEdit').GridEditRequest)=>invokeCommand<string>('database_prepare_grid_edit',{request});
 export async function executeDatabaseGridEdit(request:import('../models/databaseEdit').GridEditRequest,onEvent:(event:import('../models/database').DatabaseQueryEvent)=>void){
- const {Channel}=await import('@tauri-apps/api/core');
  const events=new Channel<import('../models/database').DatabaseQueryEvent>(onEvent);
  return invokeCommand<import('../models/database').DatabaseQuerySubscription>('database_execute_grid_edit',{request,events});
 }

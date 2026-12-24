@@ -62,12 +62,12 @@ int main(int argc, char** argv)
     if (dssh_is_system_close(closeEvent, true)) return 28;
     auto settings = freerdp_settings_new(0);
     if (!settings) return 13;
-    freerdp_settings_set_bool(settings, FreeRDP_Fullscreen, TRUE);
-    freerdp_settings_set_bool(settings, FreeRDP_UseMultimon, TRUE);
-    freerdp_settings_set_bool(settings, FreeRDP_ForceMultimon, TRUE);
-    freerdp_settings_set_bool(settings, FreeRDP_SpanMonitors, TRUE);
-    freerdp_settings_set_bool(settings, FreeRDP_Decorations, FALSE);
-    freerdp_settings_set_bool(settings, FreeRDP_SmartSizing, FALSE);
+    if (!freerdp_settings_set_bool(settings, FreeRDP_Fullscreen, TRUE)) return 74;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_UseMultimon, TRUE)) return 74;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_ForceMultimon, TRUE)) return 74;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_SpanMonitors, TRUE)) return 74;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_Decorations, FALSE)) return 74;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_SmartSizing, FALSE)) return 74;
     const bool policy = dssh_apply_window_policy(settings) &&
         !freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) &&
         !freerdp_settings_get_bool(settings, FreeRDP_UseMultimon) &&
@@ -76,8 +76,8 @@ int main(int argc, char** argv)
         freerdp_settings_get_bool(settings, FreeRDP_Decorations) &&
         freerdp_settings_get_bool(settings, FreeRDP_SmartSizing);
     for (const bool adaptive : {true, false, true}) {
-        freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, adaptive);
-        freerdp_settings_set_bool(settings, FreeRDP_SmartSizing, adaptive);
+        if (!freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, adaptive)) return 74;
+        if (!freerdp_settings_set_bool(settings, FreeRDP_SmartSizing, adaptive)) return 74;
         if (!dssh_apply_window_policy(settings) ||
             bool(freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate)) != adaptive ||
             bool(freerdp_settings_get_bool(settings, FreeRDP_SmartSizing)) == adaptive) return 66;

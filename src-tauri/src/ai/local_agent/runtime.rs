@@ -1,10 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::atomic::Ordering,
-    time::Duration,
+    collections::HashSet, path::PathBuf, process::Stdio, sync::atomic::Ordering, time::Duration,
 };
 use tauri::{Emitter, Manager, WebviewWindow};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -38,7 +34,8 @@ fn emit(window: &WebviewWindow, event: AiEvent) {
 fn host_path(window: &WebviewWindow) -> AppResult<PathBuf> {
     #[cfg(debug_assertions)]
     {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/local-agent/host.mjs");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../scripts/local-agent/host.mjs");
         if path.is_file() {
             return Ok(path);
         }

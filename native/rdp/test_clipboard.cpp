@@ -16,14 +16,14 @@ int main()
 {
     auto settings = freerdp_settings_new(0);
     if (!settings) return 1;
-    freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, FALSE);
-    freerdp_settings_set_uint32(settings, FreeRDP_ClipboardFeatureMask, CLIPRDR_FLAG_DEFAULT_MASK);
+    if (!freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, FALSE)) return 74;
+    if (!freerdp_settings_set_uint32(settings, FreeRDP_ClipboardFeatureMask, CLIPRDR_FLAG_DEFAULT_MASK)) return 74;
     if (dssh_clipboard_format(settings, 13, nullptr) || dssh_clipboard_files(settings)) return 2;
-    freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+    if (!freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE)) return 74;
     for (bool files : {false, true}) {
-        freerdp_settings_set_uint32(settings, FreeRDP_ClipboardFeatureMask,
+        if (!freerdp_settings_set_uint32(settings, FreeRDP_ClipboardFeatureMask,
             CLIPRDR_FLAG_LOCAL_TO_REMOTE | CLIPRDR_FLAG_REMOTE_TO_LOCAL |
-            (files ? CLIPRDR_FLAG_LOCAL_TO_REMOTE_FILES | CLIPRDR_FLAG_REMOTE_TO_LOCAL_FILES : 0));
+            (files ? CLIPRDR_FLAG_LOCAL_TO_REMOTE_FILES | CLIPRDR_FLAG_REMOTE_TO_LOCAL_FILES : 0))) return 74;
         if (!dssh_clipboard_format(settings, 13, nullptr) ||
             !dssh_clipboard_format(settings, 13, "CF_UNICODETEXT") ||
             !dssh_clipboard_format(settings, 1, "CF_TEXT") ||
