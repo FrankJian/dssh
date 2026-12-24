@@ -1,24 +1,11 @@
 //! Encrypted, in-memory SSH peers; no real hosts, credentials or host-key bypass.
 use super::open_session_on_transport;
-use russh::{Channel, client, keys::PublicKeyOrCertificate, server};
+use russh::{Channel, client, server};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, RwLock};
-
-struct PinnedClient(russh::keys::PublicKey);
-
-impl client::Handler for PinnedClient {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        Ok(key.public_key() == self.0)
-    }
-}
 
 struct DelayedServer {
     first_seen: Arc<Notify>,
@@ -64,19 +51,23 @@ async fn cancelling_channel_open_releases_transport_replacement_guard() {
     exercise_delayed_channel(true).await;
 }
 
-async fn exercise_delayed_channel(cancel_first: bool) {
+async fn connected_peer(
+    first_seen: Arc<Notify>,
+    release_first: Arc<Notify>,
+) -> (
+    client::Handle<super::SshClient>,
+    tokio::task::JoinHandle<Result<(), russh::Error>>,
+) {
     let key =
         russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
-    let pinned = PinnedClient(key.public_key().clone());
+    let pinned = super::SshClient::test_pinned(key.public_key().clone());
     let config = Arc::new(server::Config {
         keys: vec![key],
         ..Default::default()
     });
-    let first_seen = Arc::new(Notify::new());
-    let release_first = Arc::new(Notify::new());
     let handler = DelayedServer {
-        first_seen: first_seen.clone(),
-        release_first: release_first.clone(),
+        first_seen,
+        release_first,
         channels: vec![],
     };
     let (client_io, server_io) = tokio::io::duplex(256 * 1024);
@@ -90,6 +81,54 @@ async fn exercise_delayed_channel(cancel_first: bool) {
         .await
         .unwrap();
     assert!(client.authenticate_none("fixture").await.unwrap().success());
+    (client, server)
+}
+
+#[tokio::test]
+async fn closed_idle_transport_is_removed_before_reuse() {
+    let (client, server) = connected_peer(Arc::default(), Arc::default()).await;
+    let profile = super::tests::profile();
+    let pool = super::SshConnectionPool::test_authenticated(profile.clone(), client);
+    let lease = pool
+        .acquire(profile.clone(), super::ChannelOwner::Terminal)
+        .await
+        .unwrap();
+    drop(lease);
+    let lease = pool
+        .acquire(profile, super::ChannelOwner::Terminal)
+        .await
+        .unwrap();
+    assert!(!lease.is_closed().await);
+    lease
+        .entry
+        .handle
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .disconnect(russh::Disconnect::ByApplication, "", "English")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !lease.is_closed().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pool.evict_idle().await;
+    assert_eq!(pool.inner.entries.lock().await.len(), 1);
+    drop(lease);
+    pool.evict_idle().await;
+    assert!(pool.inner.entries.lock().await.is_empty());
+    assert_eq!(pool.diagnostics().snapshot().transports_closed, 1);
+    let _ = server.await.unwrap();
+}
+
+async fn exercise_delayed_channel(cancel_first: bool) {
+    let first_seen = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let (client, server) = connected_peer(first_seen.clone(), release_first.clone()).await;
     let transport = Arc::new(RwLock::new(Some(client)));
     let first_transport = transport.clone();
     let first = tokio::spawn(async move { open_session_on_transport(&first_transport).await });

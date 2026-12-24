@@ -109,7 +109,8 @@ test("DOM glyphs stay on the cell grid across zoom and remount", async ({ page }
   }
 });
 
-test("DPI changes without a pane resize keep the last row inside the viewport", async ({ page }) => {
+test("DPI changes without a pane resize keep the last row inside the viewport", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Requires Chrome DevTools Protocol");
   await mount(page, true);
   const session = await page.context().newCDPSession(page);
   for (const deviceScaleFactor of [1.1, 1.25, 1.5, 1.75, 2, 1]) {
@@ -149,7 +150,8 @@ test("zoom respects limits, ignores horizontal motion and releases ordinary scro
   expect(await page.evaluate(() => fonts)).toEqual([31, 9]);
 });
 
-test("IME preedit replaces history suggestions and commits once after zoom", async ({ page }) => {
+test("IME preedit replaces history suggestions and commits once after zoom", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Requires Chrome DevTools Protocol");
   await mount(page);
   await page.evaluate(async () => {
     const completion = await import("/src/terminal/commandCompletion.ts");
@@ -241,7 +243,8 @@ test("large histories keep input work bounded and stay out of scrollback", async
   expect(result.measurements).toBeLessThan(100);
 });
 
-test("preedit stays inside a narrow pane at the last column", async ({ page }) => {
+test("preedit stays inside a narrow pane at the last column", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Requires Chrome DevTools Protocol");
   await mount(page);
   await page.evaluate(async () => { pane.style.width = "330px"; });
   await expect.poll(() => page.evaluate(() => term.cols < initial)).toBe(true);
@@ -415,3 +418,53 @@ for (const gpu of [false, true]) {
     expect((await backgrounds()).slice(0, 3)).toEqual([status, base, base]);
   });
 }
+
+test("long composition shows the newest characters and cancellation sends no input", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => { pane.style.width = "260px"; });
+  await expect.poll(() => page.evaluate(() => term.cols < initial)).toBe(true);
+  const view = page.locator(".composition-view");
+  await page.evaluate(() => {
+    term.textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    term.textarea.dispatchEvent(new CompositionEvent("compositionupdate", {
+      bubbles: true, data: "zhongwen".repeat(15) + "末尾",
+    }));
+  });
+  await expect(view).toBeVisible();
+  await expect.poll(() => view.evaluate(el => el.scrollWidth - el.clientWidth - el.scrollLeft),
+    { timeout: 1200 }).toBeLessThan(2);
+  await page.evaluate(() => {
+    term.textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  });
+  await expect(view).toBeHidden();
+  await page.keyboard.type("a");
+  expect(await page.evaluate(() => data)).toEqual(["a"]);
+});
+
+test("window events skip unchanged panes and still fit real size changes", async ({ page }) => {
+  await mount(page);
+  const result = await page.evaluate(async () => {
+    const { getTerminalAddons } = await import("/src/terminal/terminalAddonLoader.ts");
+    const proto = getTerminalAddons().FitAddon.prototype;
+    const fit = proto.fit;
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await settle();
+    let fits = 0;
+    proto.fit = function () { fits++; return fit.call(this); };
+    try {
+      for (let i = 0; i < 5; i++) {
+        window.dispatchEvent(new Event("resize"));
+        await settle();
+      }
+      const unchanged = fits;
+      pane.style.width = "420px";
+      window.dispatchEvent(new Event("resize"));
+      await settle();
+      await settle();
+      return [unchanged, fits, term.cols < initial];
+    } finally {
+      proto.fit = fit;
+    }
+  });
+  expect(result).toEqual([0, 1, true]);
+});

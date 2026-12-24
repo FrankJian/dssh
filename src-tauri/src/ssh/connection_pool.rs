@@ -493,9 +493,10 @@ impl SshConnectionPool {
         match result {
             Ok(handle) => {
                 *entry.handle.write().await = Some(handle);
+                let lease = self.lease(key.clone(), entry.clone(), owner);
                 entry.set_state(EntryState::Ready).await;
                 self.emit_state(&key, ConnectionState::Ready, None);
-                Ok(self.lease(key, entry, owner))
+                Ok(lease)
             }
             Err(error) => {
                 entry
@@ -657,21 +658,13 @@ impl SshConnectionPool {
     async fn evict_idle(&self) {
         let now = Instant::now();
         let mut entries = self.inner.entries.lock().await;
-        let expired = entries
-            .iter()
-            .filter_map(|(key, entry)| {
-                let idle_since = entry.last_released.lock().ok().map(|value| *value)?;
-                (entry.leases.load(Ordering::Acquire) == 0
-                    && entry.channels.load(Ordering::Acquire) == 0
-                    && now.duration_since(idle_since) >= self.inner.idle_timeout)
-                    .then(|| key.clone())
-            })
-            .collect::<Vec<_>>();
-        for key in expired {
-            if let Some(entry) = entries.remove(&key) {
+        entries.retain(|_, entry| {
+            if entry.should_evict(now, self.inner.idle_timeout) {
                 entry.record_transport_closed(&self.inner.diagnostics);
+                return false;
             }
-        }
+            true
+        });
     }
 }
 
@@ -689,6 +682,32 @@ impl PoolEntry {
             last_released: StdMutex::new(Instant::now()),
             remote_forwards: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    // Called under the pool map lock. Never wait for in-flight authentication
+    // or transport replacement, and don't count prompt time as idle time.
+    fn should_evict(&self, now: Instant, idle_timeout: Duration) -> bool {
+        if self.leases.load(Ordering::Acquire) != 0 || self.channels.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        let Ok(state) = self.state.try_lock() else {
+            return false;
+        };
+        match &*state {
+            EntryState::Connecting | EntryState::Reconnecting => return false,
+            EntryState::Ready => {
+                let Ok(handle) = self.handle.try_read() else {
+                    return false;
+                };
+                if handle.as_ref().is_none_or(client::Handle::is_closed) {
+                    return true;
+                }
+            }
+            EntryState::Failed(_) => {}
+        }
+        self.last_released
+            .lock()
+            .is_ok_and(|last| now.duration_since(*last) >= idle_timeout)
     }
 
     async fn set_state(&self, state: EntryState) {
@@ -1126,7 +1145,7 @@ mod tests {
     use crate::models::ssh_profile::{AuthMethod, SshProfile, SshProxy};
     use std::sync::{Arc, atomic::Ordering};
 
-    fn profile() -> SshProfile {
+    pub(super) fn profile() -> SshProfile {
         SshProfile {
             credential_id: None,
             credential_revision: None,
@@ -1148,6 +1167,28 @@ mod tests {
             created_at: "1".to_string(),
             updated_at: "1".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn idle_cleanup_protects_pending_and_in_use_transports() {
+        use super::{Duration, EntryState, Instant};
+        let entry = PoolEntry::new(profile());
+        let limit = Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS);
+        let now = Instant::now();
+        assert!(!entry.should_evict(now + limit, limit));
+        entry.set_state(EntryState::Reconnecting).await;
+        assert!(!entry.should_evict(now + limit, limit));
+        entry.set_state(EntryState::Ready).await;
+        let replacing = entry.handle.write().await;
+        assert!(!entry.should_evict(now + limit, limit));
+        drop(replacing);
+        entry.leases.store(1, Ordering::Release);
+        assert!(!entry.should_evict(now, limit));
+        entry.leases.store(0, Ordering::Release);
+        entry.channels.store(1, Ordering::Release);
+        assert!(!entry.should_evict(now, limit));
+        entry.channels.store(0, Ordering::Release);
+        assert!(entry.should_evict(now, limit));
     }
 
     #[test]

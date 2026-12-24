@@ -595,7 +595,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     if (event.target !== suggestionMenu) positionSuggestions();
   };
   window.addEventListener("scroll", onWindowScroll, true);
-  window.addEventListener("resize", scheduleFit);
+  window.addEventListener("resize", onWindowResize);
 
   const onCompletionSettingChange = () => {
     if (!commandCompletionEnabled()) {
@@ -613,6 +613,8 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   window.addEventListener(commandHistoryClearedEvent, onHistoryCleared);
 
   function handleTerminalData(data: string) {
+    // Some IMEs complete a cancelled composition with an empty data event.
+    if (!data) return;
     // Parser-generated query replies must stay suppressed during history
     // replay; an actual Ctrl+C must remain available even while it catches up.
     if ((replaying && data !== "\x03") || (suppressFocusReports && FOCUS_REPORTS.has(data))) {
@@ -809,9 +811,18 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   // Moving between displays can change xterm's cell metrics without changing
   // the CSS size of the host. Re-arm the query for the new pixel ratio.
   let resolution: MediaQueryList | undefined;
+  let pixelRatio = window.devicePixelRatio;
+  function onWindowResize() {
+    // ResizeObserver handles actual pane dimensions. A window event can
+    // otherwise trigger an extra synchronous measurement on every split.
+    if (!container) return;
+    if (pixelRatio !== window.devicePixelRatio) onResolutionChange();
+    else if (!suggestionMenu.hidden) scheduleFit();
+  }
   function watchResolution() {
+    pixelRatio = window.devicePixelRatio;
     resolution?.removeEventListener("change", onResolutionChange);
-    resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    resolution = window.matchMedia(`(resolution: ${pixelRatio}dppx)`);
     resolution.addEventListener("change", onResolutionChange);
   }
   function onResolutionChange() {
@@ -854,7 +865,11 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
   host.addEventListener("wheel", handleWheel, { capture: true, passive: false });
   let preeditRender: ReturnType<Terminal["onRender"]> | undefined;
+  let preeditView: HTMLElement | null = null;
+  let preeditScreen: HTMLElement | null = null;
   function startPreedit() {
+    preeditScreen = host.querySelector(".xterm-screen");
+    preeditView = host.querySelector(".composition-view");
     hideSuggestions();
     preeditRender ??= terminal.onRender(alignPreedit);
   }
@@ -864,14 +879,23 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   // native textarea. Shift both together only when the run crosses the edge.
   function alignPreedit() {
     const input = terminal.textarea;
-    const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
-    if (!input || !screen) return;
-    const room = parseFloat(screen.style.width) - parseFloat(input.style.left);
-    if (Number.isFinite(room)) host.style.setProperty("--terminal-ime-room", `${Math.max(0, room)}px`);
+    if (!input || !preeditScreen || !preeditView) return;
+    const width = parseFloat(preeditScreen.style.width);
+    const room = width - parseFloat(input.style.left);
+    if (!Number.isFinite(room)) return;
+    // Only a run spanning the entire grid can overflow. Keep its typed end
+    // visible on narrow splits without forcing layout for short compositions.
+    if (parseFloat(input.style.width) >= width) preeditView.scrollLeft = preeditView.scrollWidth;
+    const value = `${Math.max(0, room)}px`;
+    if (host.style.getPropertyValue("--terminal-ime-room") !== value) {
+      host.style.setProperty("--terminal-ime-room", value);
+    }
   }
   function clearPreedit() {
     preeditRender?.dispose();
     preeditRender = undefined;
+    preeditScreen = null;
+    preeditView = null;
     host.style.removeProperty("--terminal-ime-room");
   }
   host.addEventListener("compositionupdate", alignPreedit);
@@ -1119,7 +1143,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     suggestionMenu.removeEventListener("scroll", renderSuggestionItems);
     suggestionMenu.remove();
     window.removeEventListener("scroll", onWindowScroll, true);
-    window.removeEventListener("resize", scheduleFit);
+    window.removeEventListener("resize", onWindowResize);
     window.removeEventListener("dssh:command-completion-settings", onCompletionSettingChange);
     window.removeEventListener("storage", onCompletionSettingChange);
     window.removeEventListener(commandHistoryClearedEvent, onHistoryCleared);

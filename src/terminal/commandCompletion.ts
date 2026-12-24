@@ -1,3 +1,5 @@
+import { dropLastCodePoint } from "./terminalText.ts";
+
 export const commandCompletionEnabledKey = "dssh.terminal.commandCompletion.enabled";
 const historyKey = "dssh.terminal.commandCompletion.history.v2";
 // Old entries have no echo/provenance information: an arbitrary password is
@@ -121,6 +123,7 @@ export class CommandInputTracker {
   line = "";
   atPrompt = false;
   private reliable = true;
+  private oversized = false;
 
   get canSuggest(): boolean {
     return this.atPrompt && this.reliable;
@@ -134,6 +137,7 @@ export class CommandInputTracker {
     this.line = "";
     this.atPrompt = false;
     this.reliable = true;
+    this.oversized = false;
   }
 
   observe(data: string, visibleLine: string, renderedCommand?: string): string | null {
@@ -152,6 +156,10 @@ export class CommandInputTracker {
         this.reset();
         return null;
       }
+    }
+    if (this.oversized) {
+      if (/[\r\n\x03]/.test(data)) this.reset();
+      return null;
     }
     if (!this.line && data && !this.atPrompt) {
       // Prompt formats vary; don't require a particular shell prompt suffix.
@@ -178,10 +186,17 @@ export class CommandInputTracker {
       }
       if (!this.reliable) continue;
       if (char === "\x7f" || char === "\b") {
-        this.line = this.line.slice(0, -1);
+        this.line = dropLastCodePoint(this.line);
       } else if (char >= " " && char !== "\x7f") {
         this.line += char;
-        if (this.line.length > commandLimit) this.reset();
+        if (this.line.length > commandLimit) {
+          // Don't treat the tail of a large paste as a fresh command.
+          this.line = "";
+          this.oversized = true;
+          this.invalidateLine();
+          if (/[\r\n\x03]/.test(data)) this.reset();
+          return null;
+        }
       }
     }
     return null;

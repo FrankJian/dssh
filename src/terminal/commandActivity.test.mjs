@@ -180,3 +180,11 @@ test("control sequences and Unicode retain the same final activity across packet
     assert.equal(tracker.restoreFromOutput(""), "idle");
   }
 });
+
+test("mixed paste and supplementary Han backspace keep shell detection intact", () => {
+  const tracker = new TerminalCommandActivityTracker();
+  tracker.observeInput("bash𠀀");
+  assert.equal(tracker.observeInput("\x7f\r"), null);
+  tracker.observeInput("中文".repeat(50000));
+  assert.equal(tracker.observeInput("\r"), "running");
+});

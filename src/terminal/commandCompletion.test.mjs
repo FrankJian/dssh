@@ -247,3 +247,22 @@ test("cached suggestions reflect another window's history and limit changes", ()
   values.delete(key);
   assert.deepEqual(matchingCommands("echo"), []);
 });
+
+test("editing supplementary Han characters preserves the English prefix", () => {
+  const tracker = new CommandInputTracker();
+  tracker.observe("echo 中文𠀀", "$ ");
+  tracker.observe("\x7f", "$ echo 中文𠀀");
+  assert.equal(tracker.line, "echo 中文");
+  tracker.observe("OK", "$ echo 中文");
+  assert.equal(tracker.observe("\r", "$ echo 中文OK", "echo 中文OK"), "echo 中文OK");
+});
+
+test("oversized pasted lines cannot suggest a command derived from the tail", () => {
+  const tracker = new CommandInputTracker();
+  tracker.observe("输入".repeat(400) + "echo", "$ ");
+  tracker.observe(" abc", "$ ");
+  assert.equal(tracker.canSuggest, false);
+  assert.equal(tracker.observe("\r", "$ ", "echo abc"), null);
+  tracker.observe("echo ok", "$ ");
+  assert.equal(tracker.canSuggest, true);
+});

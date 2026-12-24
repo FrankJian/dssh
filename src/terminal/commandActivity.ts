@@ -1,3 +1,5 @@
+import { appendTail, dropLastCodePoint } from "./terminalText.ts";
+
 export type CommandActivity = "idle" | "running";
 
 type ParserState = "text" | "escape" | "csi" | "osc" | "oscEscape" | "charset";
@@ -94,9 +96,7 @@ export class TerminalCommandActivityTracker {
         controls.lastIndex = offset;
         const end = controls.exec(data)?.index ?? data.length;
         if (end > offset) {
-          const tail = data.slice(Math.max(offset, end - MAX_LINE_LENGTH), end);
-          this.currentLine = end - offset >= MAX_LINE_LENGTH
-            ? tail : (this.currentLine + tail).slice(-MAX_LINE_LENGTH);
+          this.currentLine = appendTail(this.currentLine, data.slice(offset, end), MAX_LINE_LENGTH);
           sawVisibleOutput = true;
           offset = end;
           if (offset === data.length) break;
@@ -143,9 +143,9 @@ export class TerminalCommandActivityTracker {
             this.currentLine = "";
             if (this.activity === "running") this.sawLineBreakSinceCommand = true;
           } else if (char === "\b") {
-            this.currentLine = this.currentLine.slice(0, -1);
+            this.currentLine = dropLastCodePoint(this.currentLine);
           } else if (char === "\t") {
-            this.currentLine = (this.currentLine + " ").slice(-MAX_LINE_LENGTH);
+            this.currentLine = appendTail(this.currentLine, " ", MAX_LINE_LENGTH);
             sawVisibleOutput = true;
           }
           break;
@@ -181,18 +181,15 @@ export class TerminalCommandActivityTracker {
   private recordInput(data: string): { submittedInteractiveShell: boolean; submittedCommand: boolean } {
     let submittedInteractiveShell = false;
     let submittedCommand = false;
-    for (const char of data) {
+    for (const [char] of data.matchAll(/[^\x00-\x1f\x7f]+|[\s\S]/g)) {
       if (char === "\r" || char === "\n") {
         submittedInteractiveShell ||= isInteractiveShellInvocation(this.inputLine);
         submittedCommand ||= this.inputLine.trim().length > 0;
         this.inputLine = "";
       } else if (char === "\x7f" || char === "\b") {
-        this.inputLine = this.inputLine.slice(0, -1);
+        this.inputLine = dropLastCodePoint(this.inputLine);
       } else if (char >= " ") {
-        this.inputLine += char;
-        if (this.inputLine.length > MAX_LINE_LENGTH) {
-          this.inputLine = this.inputLine.slice(-MAX_LINE_LENGTH);
-        }
+        this.inputLine = appendTail(this.inputLine, char, MAX_LINE_LENGTH);
       }
     }
     return { submittedInteractiveShell, submittedCommand };

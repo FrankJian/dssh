@@ -8,6 +8,7 @@ mod output_delivery;
 mod retained_output;
 pub mod session_manager;
 mod shell_integration;
+mod tcp_connect;
 pub(crate) mod zmodem;
 mod zmodem_io;
 

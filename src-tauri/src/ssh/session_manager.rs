@@ -3631,31 +3631,49 @@ pub(crate) async fn connect_ssh_with_client(
     profile: &SshProfile,
     client: SshClient,
 ) -> AppResult<client::Handle<SshClient>> {
-    let address = (profile.host.as_str(), profile.port);
-
-    match &profile.proxy {
-        None => client::connect(config, address, client)
+    let stream = if let Some(proxy) = &profile.proxy {
+        let mut stream = super::tcp_connect::connect(&proxy.host, proxy.port)
             .await
-            .map_err(ssh_error),
-        Some(proxy) => {
-            let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
-                .await
-                .map_err(proxy_error)?;
-            stream.set_nodelay(true).map_err(proxy_error)?;
-            match proxy.proxy_type.as_str() {
-                "socks5" => {
-                    establish_socks5_tunnel(&mut stream, proxy, &profile.host, profile.port).await?
-                }
-                "http" => {
-                    establish_http_tunnel(&mut stream, proxy, &profile.host, profile.port).await?
-                }
-                _ => return Err(AppError::new("proxy_error", "不支持的代理类型。")),
-            }
-            client::connect_stream(config, stream, client)
-                .await
-                .map_err(ssh_error)
+            .map_err(proxy_error)?;
+        stream.set_nodelay(true).map_err(proxy_error)?;
+        negotiate_proxy(
+            &mut stream,
+            proxy,
+            (&profile.host, profile.port),
+            Duration::from_secs(10),
+        )
+        .await?;
+        stream
+    } else {
+        let stream = super::tcp_connect::connect(&profile.host, profile.port)
+            .await
+            .map_err(ssh_error)?;
+        if config.nodelay {
+            // Match russh's best-effort socket option on direct connections.
+            let _ = stream.set_nodelay(true);
         }
-    }
+        stream
+    };
+    client::connect_stream(config, stream, client)
+        .await
+        .map_err(ssh_error)
+}
+
+async fn negotiate_proxy(
+    stream: &mut TcpStream,
+    proxy: &SshProxy,
+    (host, port): (&str, u16),
+    limit: Duration,
+) -> AppResult<()> {
+    tokio::time::timeout(limit, async {
+        match proxy.proxy_type.as_str() {
+            "socks5" => establish_socks5_tunnel(stream, proxy, host, port).await,
+            "http" => establish_http_tunnel(stream, proxy, host, port).await,
+            _ => Err(AppError::new("proxy_error", "不支持的代理类型。")),
+        }
+    })
+    .await
+    .map_err(|_| AppError::new("proxy_error", "代理协商超时，请检查代理连接。"))?
 }
 
 async fn pipe_forwarded_channel(
@@ -4538,6 +4556,36 @@ impl SshClient {
 mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn silent_proxy_negotiation_times_out() {
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for kind in ["http", "socks5"] {
+            let proxy = super::SshProxy {
+                proxy_type: kind.into(),
+                host: "127.0.0.1".into(),
+                port,
+                username: None,
+                password: None,
+            };
+            let mut stream = crate::ssh::tcp_connect::connect(&proxy.host, port)
+                .await
+                .unwrap();
+            let _peer = listener.accept().await.unwrap();
+            let error = super::negotiate_proxy(
+                &mut stream,
+                &proxy,
+                ("example.test", 22),
+                std::time::Duration::from_millis(30),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "proxy_error");
+            assert!(error.message.contains("超时"));
+        }
+    }
 
     #[test]
     fn ssh_session_diagnostic_does_not_serialize_raw_error() {

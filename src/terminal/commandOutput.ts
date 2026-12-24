@@ -1,3 +1,5 @@
+import { dropLastCodePoint } from "./terminalText.ts";
+
 /** Session-only execution records. Never import persistence or transport here. */
 export const COMMAND_OUTPUT_LIMIT = 1024 * 1024;
 export const COMMAND_OUTPUT_COUNT = 20;
@@ -159,7 +161,7 @@ export class CommandOutputTracker {
   input(data: string) {
     if (this.phase === 'running' || this.phase === 'ended' || data.includes('\x03')) { this.invalidate(); return; }
     if (this.phase !== 'input') return;
-    if ((data.match(/[\r\n]/g)?.length ?? 0) > 1 || /[\r\n].+/.test(data)) { this.invalidate(); return; }
+    if (/[\r\n][\s\S]/.test(data)) { this.invalidate(); return; }
     if (/[\r\n]/.test(data)) this.submitted = true;
   }
 
@@ -175,18 +177,28 @@ export class CommandOutputTracker {
   }
 
   output(data: string) {
+    // Without an OSC boundary an untracked stream cannot start a record.
+    // A partial escape at the previous chunk boundary must still be consumed.
+    if (this.phase === 'unknown' && this.parser === 'text' && !data.includes('\x1b')) return;
     // Batch ordinary runs; parsing is independent of xterm rendering/ACK timing.
     const tokens = /[^\x00-\x1f\x7f]+|[\s\S]/gu;
     for (const match of data.matchAll(tokens)) {
       const token = match[0];
-      if (this.parser === 'text') {
+      if (this.inTextMode()) {
         if (token === '\x1b') { this.parser = 'escape'; continue; }
         if (token === '\x07') continue;
         if (token.length === 1 && token < ' ' && !['\r', '\n', '\t', '\b'].includes(token)) { this.invalidate(); continue; }
         this.text(token);
       } else {
-        // Runs may contain an entire control string and subsequent normal text.
-        for (const char of token) this.controlChar(char);
+        // CSI may end mid-token (e.g. "32m中文..."). Resume bulk capture
+        // immediately so colored logs don't re-encode the line one glyph at a time.
+        let offset = 0;
+        while (offset < token.length && !this.inTextMode()) {
+          const char = String.fromCodePoint(token.codePointAt(offset)!);
+          this.controlChar(char);
+          offset += char.length;
+        }
+        if (offset < token.length) this.text(token.slice(offset));
       }
     }
   }
@@ -197,7 +209,7 @@ export class CommandOutputTracker {
     if (this.phase === 'input') {
       // The echoed Enter precedes OSC C. Do not include it in the command.
       if (text === '\r' || text === '\n') return;
-      if (text === '\b') { this.echo = this.echo.slice(0, -1); return; }
+      if (text === '\b') { this.echo = dropLastCodePoint(this.echo); return; }
       if (this.echo.length + text.length > 4096 || interaction.test(this.echo + text)) this.echoValid = false;
       else this.echo += text;
     } else if (this.phase === 'running' && this.candidate) {
@@ -205,12 +217,9 @@ export class CommandOutputTracker {
     }
   }
 
+  private inTextMode() { return this.parser === 'text'; }
+
   private controlChar(char: string) {
-    if (this.parser === 'text') {
-      if (char === '\x1b') this.parser = 'escape';
-      else this.text(char);
-      return;
-    }
     if (this.parser === 'escape') {
       this.control = '';
       if (char === '[') this.parser = 'csi';

@@ -1,3 +1,5 @@
+import { dropLastCodePoint } from "./terminalText.ts";
+
 /**
  * Only promote an address to a tab title when the terminal stream identifies
  * the connected machine. An arbitrary IP printed by a command or an asset
@@ -95,7 +97,7 @@ export class TerminalTargetTracker {
         }
         this.input = "";
       } else if (char === "\x7f" || char === "\b") {
-        this.input = this.input.slice(0, -1);
+        this.input = dropLastCodePoint(this.input);
       } else if (char >= " " && this.input.length < 80) {
         this.input += char;
       }
@@ -147,7 +149,7 @@ export class TerminalTargetTracker {
           else if (char === "\r" || char === "\n") {
             this.finishLine();
             this.line = "";
-          } else if (char === "\b") this.line = this.line.slice(0, -1);
+          } else if (char === "\b") this.line = dropLastCodePoint(this.line);
           break;
       }
     }

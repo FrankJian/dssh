@@ -102,3 +102,23 @@ test('readline bracketed-paste toggles and clear-to-end echo do not break comple
   t.output('\r\n\x1b[?2004l'+osc('C')+'result\r\n'+osc('D;0'));
   assert.equal(t.snapshot()[0].output,'result\n');
 });
+
+test("colored text after CSI is independent of packet boundaries and preserves UTF-8 limits", () => {
+  const payload = [...'\x1b[32m中A𠀀文\x1b[0m\r\n'];
+  for (let i = 0; i <= payload.length; i++) {
+    const tracker = new CommandOutputTracker('one', 9);
+    start(tracker);
+    tracker.output(payload.slice(0, i).join(''));
+    finish(tracker, payload.slice(i).join(''));
+    assert.equal(tracker.snapshot()[0].output, '中A𠀀');
+    assert.equal(tracker.snapshot()[0].truncated, true);
+  }
+});
+
+test("split interaction prompts still suppress records after color changes", () => {
+  const tracker = new CommandOutputTracker('one');
+  start(tracker);
+  tracker.output('\x1b[31m验证');
+  finish(tracker, '\x1b[0m码：');
+  assert.equal(tracker.snapshot().length, 0);
+});
