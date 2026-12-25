@@ -404,17 +404,7 @@ impl SshConnectionPool {
         self.evict_idle().await;
         let key = ConnectionKey::from_profile(&profile);
 
-        let (entry, should_connect) = {
-            let mut entries = self.inner.entries.lock().await;
-            if let Some(entry) = entries.get(&key) {
-                (entry.clone(), false)
-            } else {
-                let entry = Arc::new(PoolEntry::new(profile.clone()));
-                entries.insert(key.clone(), entry.clone());
-                self.emit_state(&key, ConnectionState::Connecting, None);
-                (entry, true)
-            }
-        };
+        let (entry, lease, should_connect) = self.reserve_entry(&key, &profile, owner).await;
 
         if should_connect {
             let Some(services) = self.inner.services.as_ref() else {
@@ -431,18 +421,47 @@ impl SshConnectionPool {
                 entry: entry.clone(),
                 armed: true,
             };
-            let result = self.connect_entry(key, entry, profile, owner).await;
+            let result = self.connect_entry(key, entry, profile, lease).await;
             pending.armed = false;
             return result;
         }
 
         match entry.wait_until_ready().await {
-            Ok(()) => Ok(self.lease(key, entry, owner)),
+            Ok(()) => Ok(lease),
             Err(error) => {
                 self.remove_if_same(&key, &entry).await;
                 Err(error.into_error())
             }
         }
+    }
+
+    // Selection and ownership must be atomic with respect to idle eviction.
+    // Retain the lease while waiting for authentication or transport recovery.
+    async fn reserve_entry(
+        &self,
+        key: &ConnectionKey,
+        profile: &SshProfile,
+        owner: ChannelOwner,
+    ) -> (Arc<PoolEntry>, ConnectionLease, bool) {
+        let mut entries = self.inner.entries.lock().await;
+        if entries
+            .get(key)
+            .is_some_and(|entry| entry.should_evict(Instant::now(), self.inner.idle_timeout))
+            && let Some(entry) = entries.remove(key)
+        {
+            entry.record_transport_closed(&self.inner.diagnostics);
+        }
+        let (entry, should_connect) = match entries.get(key) {
+            Some(entry) => (entry.clone(), false),
+            None => {
+                let entry = Arc::new(PoolEntry::new(profile.clone()));
+                entries.insert(key.clone(), entry.clone());
+                self.emit_state(key, ConnectionState::Connecting, None);
+                (entry, true)
+            }
+        };
+        let lease = self.lease(key.clone(), entry.clone(), owner);
+        (entry, lease, should_connect)
     }
 
     pub fn diagnostics(&self) -> Arc<SshConnectionDiagnostics> {
@@ -486,14 +505,13 @@ impl SshConnectionPool {
         key: ConnectionKey,
         entry: Arc<PoolEntry>,
         profile: SshProfile,
-        owner: ChannelOwner,
+        lease: ConnectionLease,
     ) -> AppResult<ConnectionLease> {
         let result = self.open_authenticated_transport(&entry, &profile).await;
 
         match result {
             Ok(handle) => {
                 *entry.handle.write().await = Some(handle);
-                let lease = self.lease(key.clone(), entry.clone(), owner);
                 entry.set_state(EntryState::Ready).await;
                 self.emit_state(&key, ConnectionState::Ready, None);
                 Ok(lease)

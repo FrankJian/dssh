@@ -191,6 +191,15 @@ pub struct DatabaseBrowsePage {
     pub note: Option<String>,
 }
 
+/// Actual generated, parameterized statements. Returned only to their owner;
+/// never written to the layout store, ordinary logs or query history.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseBrowseStatement {
+    pub sql: String,
+    pub parameters: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,13 +261,4 @@ mod tests {
         extra["sql"] = "synthetic".into();
         assert!(serde_json::from_value::<DatabaseBrowseRequest>(extra).is_err());
     }
-}
-
-/// Actual generated, parameterized statements. Returned only to their owner;
-/// never written to the layout store, ordinary logs or query history.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DatabaseBrowseStatement {
-    pub sql: String,
-    pub parameters: Vec<String>,
 }

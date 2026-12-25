@@ -210,3 +210,76 @@ async fn exercise_delayed_channel(cancel_first: bool) {
         );
     }
 }
+
+#[tokio::test]
+async fn selected_transport_survives_cleanup_before_ready_wait() {
+    let (client, server) = connected_peer(Arc::default(), Arc::default()).await;
+    let profile = super::tests::profile();
+    let pool = super::SshConnectionPool::test_authenticated(profile.clone(), client);
+    let key = super::ConnectionKey::from_profile(&profile);
+    let (entry, lease, fresh) = pool
+        .reserve_entry(&key, &profile, super::ChannelOwner::Terminal)
+        .await;
+    assert!(!fresh);
+    // Cross the idle deadline after selection, before the caller polls readiness.
+    *entry.last_released.lock().unwrap() = Instant::now() - Duration::from_secs(120);
+    pool.evict_idle().await;
+    assert!(Arc::ptr_eq(
+        pool.inner.entries.lock().await.get(&key).unwrap(),
+        &entry
+    ));
+    assert!(entry.wait_until_ready().await.is_ok());
+    assert!(!lease.is_closed().await);
+    assert_eq!(pool.diagnostics().snapshot().transports_closed, 0);
+    drop(lease);
+    // Cancellation / release must still allow subsequent idle eviction.
+    *entry.last_released.lock().unwrap() = Instant::now() - Duration::from_secs(120);
+    pool.evict_idle().await;
+    assert!(pool.inner.entries.lock().await.is_empty());
+    entry
+        .handle
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .disconnect(russh::Disconnect::ByApplication, "", "English")
+        .await
+        .unwrap();
+    let _ = server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_acquire_releases_its_pending_reservation() {
+    let (client, server) = connected_peer(Arc::default(), Arc::default()).await;
+    let profile = super::tests::profile();
+    let pool = super::SshConnectionPool::test_authenticated(profile.clone(), client);
+    let key = super::ConnectionKey::from_profile(&profile);
+    let entry = pool.inner.entries.lock().await.get(&key).unwrap().clone();
+    entry.set_state(super::EntryState::Reconnecting).await;
+    let waiting_pool = pool.clone();
+    let pending = tokio::spawn(async move {
+        waiting_pool
+            .acquire(profile, super::ChannelOwner::Terminal)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while entry.leases.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pending.abort();
+    assert!(matches!(pending.await, Err(error) if error.is_cancelled()));
+    assert_eq!(entry.leases.load(std::sync::atomic::Ordering::Acquire), 0);
+    entry
+        .handle
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .disconnect(russh::Disconnect::ByApplication, "", "English")
+        .await
+        .unwrap();
+    let _ = server.await.unwrap();
+}
