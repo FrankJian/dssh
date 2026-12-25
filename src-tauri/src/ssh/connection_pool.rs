@@ -290,6 +290,7 @@ struct PoolEntry {
     channels: AtomicUsize,
     transport_closed: AtomicBool,
     reconnect_started: AtomicBool,
+    retired: AtomicBool,
     last_released: StdMutex<Instant>,
     remote_forwards: RemoteForwardTargets,
 }
@@ -697,6 +698,7 @@ impl PoolEntry {
             channels: AtomicUsize::new(0),
             transport_closed: AtomicBool::new(true),
             reconnect_started: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             last_released: StdMutex::new(Instant::now()),
             remote_forwards: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -742,6 +744,15 @@ impl PoolEntry {
                 EntryState::Failed(error) => return Err(error),
                 EntryState::Connecting | EntryState::Reconnecting => notified.await,
             }
+        }
+    }
+
+    fn record_retired_if_unused(&self, diagnostics: &SshConnectionDiagnostics) {
+        if self.retired.load(Ordering::Acquire)
+            && self.leases.load(Ordering::Acquire) == 0
+            && self.channels.load(Ordering::Acquire) == 0
+        {
+            self.record_transport_closed(diagnostics);
         }
     }
 
@@ -793,6 +804,59 @@ impl ConnectionLease {
                 Err(error)
             }
         }
+    }
+
+    /// Retry only a rejected channel open, before any PTY, shell or input.
+    /// Keep existing channel owners alive on the saturated transport.
+    pub(crate) async fn open_terminal_channel(
+        self,
+    ) -> AppResult<(Self, russh::Channel<client::Msg>, ChannelLease)> {
+        let pool = self.pool.clone();
+        let profile = self.entry.profile.clone();
+        self.open_terminal_channel_with(|| pool.acquire(profile, ChannelOwner::Terminal))
+            .await
+    }
+
+    async fn open_terminal_channel_with<F, Fut>(
+        self,
+        acquire: F,
+    ) -> AppResult<(Self, russh::Channel<client::Msg>, ChannelLease)>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<Self>>,
+    {
+        match self.open_session_channel().await {
+            Ok((channel, guard)) => Ok((self, channel, guard)),
+            Err(error) if self.can_replace_rejected_channel(&error) => {
+                self.retire_saturated_transport().await;
+                let replacement = acquire().await?;
+                let (channel, guard) = replacement.open_session_channel().await?;
+                Ok((replacement, channel, guard))
+            }
+            Err(error) => {
+                if self.is_closed().await {
+                    self.invalidate_terminal().await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn can_replace_rejected_channel(&self, error: &AppError) -> bool {
+        self.owner == ChannelOwner::Terminal
+            && !crate::jumpserver::is_target(&self.entry.profile.id)
+            && matches!(
+                error.code.as_str(),
+                "ssh_channel_open_rejected" | "ssh_channel_limit"
+            )
+            && self.entry.channels.load(Ordering::Acquire) > 0
+    }
+
+    async fn retire_saturated_transport(&self) {
+        // Pointer comparison ensures concurrent refusals cannot remove a newer
+        // connection already installed for this profile.
+        self.entry.retired.store(true, Ordering::Release);
+        self.pool.remove_if_same(&self.key, &self.entry).await;
     }
 
     /// Open a client-initiated `direct-tcpip` channel for local or dynamic
@@ -986,7 +1050,7 @@ impl ConnectionLease {
 }
 
 // Cancellation can happen during TOFU, authentication or a socket handshake.
-// Such an attempt has no lease yet, so ConnectionLease::drop cannot clean it.
+// Dropping a lease does not remove a pending entry or wake its waiters.
 struct PendingConnection {
     pool: SshConnectionPool,
     key: ConnectionKey,
@@ -1043,6 +1107,7 @@ impl Drop for ConnectionLease {
         {
             *last_released = Instant::now();
         }
+        self.entry.record_retired_if_unused(&self.diagnostics);
     }
 }
 
@@ -1088,6 +1153,7 @@ impl ChannelLease {
             if self.opened.swap(false, Ordering::AcqRel) {
                 self.diagnostics.record_channel_closed(self.owner);
             }
+            self.entry.record_retired_if_unused(&self.diagnostics);
         }
     }
 

@@ -283,3 +283,173 @@ async fn cancelled_acquire_releases_its_pending_reservation() {
         .unwrap();
     let _ = server.await.unwrap();
 }
+
+struct SessionLimitServer {
+    limit: usize,
+    channels: Vec<Channel<server::Msg>>,
+}
+
+impl server::Handler for SessionLimitServer {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if self.channels.len() >= self.limit {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+        } else {
+            reply.accept().await;
+            self.channels.push(channel);
+        }
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: russh::ChannelId,
+        data: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, data.to_vec())?;
+        Ok(())
+    }
+}
+
+async fn limited_pool(limit: usize, profile: super::SshProfile) -> super::SshConnectionPool {
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let pinned = super::SshClient::test_pinned(key.public_key().clone());
+    let config = Arc::new(server::Config {
+        keys: vec![key],
+        ..Default::default()
+    });
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(async move {
+        let _ = server::run_stream(
+            config,
+            server_io,
+            SessionLimitServer {
+                limit,
+                channels: vec![],
+            },
+        )
+        .await
+        .unwrap()
+        .await;
+    });
+    let mut client = client::connect_stream(Arc::new(client::Config::default()), client_io, pinned)
+        .await
+        .unwrap();
+    assert!(client.authenticate_none("fixture").await.unwrap().success());
+    super::SshConnectionPool::test_authenticated(profile, client)
+}
+
+#[tokio::test]
+async fn eleventh_terminal_uses_new_transport_and_keeps_ten_existing_channels() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let profile = super::tests::profile();
+    let pool = limited_pool(10, profile.clone()).await;
+    let mut existing = vec![];
+    for _ in 0..10 {
+        let lease = pool
+            .acquire(profile.clone(), super::ChannelOwner::Terminal)
+            .await
+            .unwrap();
+        let (channel, guard) = lease.open_session_channel().await.unwrap();
+        existing.push((lease, channel.into_stream(), guard));
+    }
+    let lease = pool
+        .acquire(profile.clone(), super::ChannelOwner::Terminal)
+        .await
+        .unwrap();
+    let replacement_pool = limited_pool(10, profile.clone()).await;
+    let (replacement, channel, guard) = lease
+        .open_terminal_channel_with(|| {
+            replacement_pool.acquire(profile, super::ChannelOwner::Terminal)
+        })
+        .await
+        .unwrap();
+    assert!(pool.inner.entries.lock().await.is_empty());
+    assert!(!replacement.is_closed().await);
+    let mut stream = channel.into_stream();
+    for (_, stream, _) in &mut existing {
+        stream.write_all(b"ok").await.unwrap();
+        let mut reply = [0; 2];
+        tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&reply, b"ok");
+    }
+    stream.write_all(b"new").await.unwrap();
+    let mut reply = [0; 3];
+    tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&reply, b"new");
+    drop(existing);
+    assert_eq!(pool.diagnostics().snapshot().transports_closed, 1);
+    drop((guard, stream, replacement));
+}
+
+#[tokio::test]
+async fn first_channel_refusal_does_not_start_another_login() {
+    let profile = super::tests::profile();
+    let pool = limited_pool(0, profile.clone()).await;
+    let lease = pool
+        .acquire(profile, super::ChannelOwner::Terminal)
+        .await
+        .unwrap();
+    let result = lease
+        .open_terminal_channel_with(|| async { panic!("must not retry an empty transport") })
+        .await;
+    assert!(matches!(result, Err(error) if error.code == "ssh_channel_open_rejected"));
+    assert_eq!(pool.inner.entries.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn jumpserver_and_replacement_refusals_do_not_loop() {
+    for jumpserver in [false, true] {
+        let mut profile = super::tests::profile();
+        if jumpserver {
+            profile.id = "jms:synthetic".into();
+        }
+        let pool = limited_pool(1, profile.clone()).await;
+        let first = pool
+            .acquire(profile.clone(), super::ChannelOwner::Terminal)
+            .await
+            .unwrap();
+        let (channel, guard) = first.open_session_channel().await.unwrap();
+        let next = pool
+            .acquire(profile.clone(), super::ChannelOwner::Terminal)
+            .await
+            .unwrap();
+        let fallback = limited_pool(0, profile.clone()).await;
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let result = next
+            .open_terminal_channel_with(|| async {
+                called.store(true, std::sync::atomic::Ordering::Release);
+                fallback
+                    .acquire(profile, super::ChannelOwner::Terminal)
+                    .await
+            })
+            .await;
+        assert!(matches!(result, Err(error) if error.code == "ssh_channel_open_rejected"));
+        assert_eq!(
+            called.load(std::sync::atomic::Ordering::Acquire),
+            !jumpserver
+        );
+        assert!(!first.is_closed().await);
+        drop((channel, guard, first));
+    }
+}

@@ -1595,28 +1595,32 @@ async fn connect_and_run(
     // Resolve a fresh, asset-bound grant for every attempt. The retained source
     // profile contains no credentials and cannot be used for SFTP or exec.
     let acquire = async {
-        if crate::jumpserver::is_target(&profile.id) {
-            let state = app_handle.state::<crate::app::AppState>();
-            if state.app_lock.status()?.locked {
-                return Err(AppError::new("jumpserver_locked", "请先解锁 Duo SSH。"));
+        let transport = async {
+            if crate::jumpserver::is_target(&profile.id) {
+                let state = app_handle.state::<crate::app::AppState>();
+                if state.app_lock.status()?.locked {
+                    return Err(AppError::new("jumpserver_locked", "请先解锁 Duo SSH。"));
+                }
+                let grant = state.jumpserver.prepare(&profile.id).await?;
+                let transport = pool.acquire(grant, ChannelOwner::Terminal).await?;
+                state.jumpserver.source(&profile.id)?;
+                if state.app_lock.status()?.locked {
+                    return Err(AppError::new(
+                        "jumpserver_locked",
+                        "应用已锁定，资产连接已取消。",
+                    ));
+                }
+                Ok(transport)
+            } else {
+                pool.acquire(profile.clone(), ChannelOwner::Terminal).await
             }
-            let grant = state.jumpserver.prepare(&profile.id).await?;
-            let transport = pool.acquire(grant, ChannelOwner::Terminal).await?;
-            state.jumpserver.source(&profile.id)?;
-            if state.app_lock.status()?.locked {
-                return Err(AppError::new(
-                    "jumpserver_locked",
-                    "应用已锁定，资产连接已取消。",
-                ));
-            }
-            Ok(transport)
-        } else {
-            pool.acquire(profile.clone(), ChannelOwner::Terminal).await
         }
+        .await?;
+        transport.open_terminal_channel().await
     };
     tokio::pin!(acquire);
     let accept_early_input = !crate::jumpserver::is_target(&profile.id);
-    let transport = loop {
+    let (transport, channel, _channel_lease) = loop {
         tokio::select! {
             result = &mut acquire => break result?,
             command = rx.recv() => {
@@ -1635,15 +1639,6 @@ async fn connect_and_run(
         mut exit_intent,
         ..
     } = startup;
-    let (channel, _channel_lease) = match transport.open_session_channel().await {
-        Ok(channel) => channel,
-        Err(error) => {
-            if transport.is_closed().await {
-                transport.invalidate_terminal().await;
-            }
-            return Err(error);
-        }
-    };
     channel
         .request_pty(
             true,
@@ -4172,6 +4167,10 @@ fn ssh_session_failure(error: &AppError) -> SshSessionFailure {
         "auth_error" => (
             Authentication,
             "SSH 认证失败，请检查用户名、凭据和服务器允许的认证方式。",
+        ),
+        "ssh_channel_open_rejected" | "ssh_channel_limit" => (
+            Session,
+            "服务器拒绝新的终端通道，可能已达到会话数量限制，请关闭部分会话后重试。",
         ),
         "proxy_error" => (Proxy, "无法通过代理连接 SSH，请检查代理地址、端口及认证。"),
         _ if message.contains("connection refused") => (
