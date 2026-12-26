@@ -90,29 +90,130 @@ test('connection grouping only appears while a connection has multiple terminal 
   await expect(page.getByRole('textbox', { name: '保留的工作区内容' })).toHaveValue('grouping keeps this content');
 });
 
-test('default tab width fits a full IPv4 address beside its icon across themes and viewports', async ({ page }) => {
+test('close control keeps a right gutter so long labels truncate before the icon', async ({ page }) => {
   await open(page);
   await tab(page, 'A1').click({ button: 'right' });
   await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
-  await page.getByRole('textbox', { name: '标签名称' }).fill('118.31.169.169');
+  await page.getByRole('textbox', { name: '标签名称' }).fill('staging-observability-archive-01.example.test');
   await page.getByRole('textbox', { name: '标签名称' }).press('Enter');
   for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
     await page.setViewportSize({ width, height: 300 });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.tabFixture.palette(theme === 'light' ? '#db923d' : null); }, theme);
     await tab(page, 'A1').hover();
-    await expect(tab(page, 'A1').locator('.tab__title')).not.toHaveClass(/is-overflowing/);
+    await expect(tab(page, 'A1').locator('.tab__title')).toHaveClass(/is-overflowing/);
     const layout = await tab(page, 'A1').evaluate(el => {
       const title = el.querySelector('.tab__title');
       const icon = el.querySelector('.tab__kind-icon').getBoundingClientRect();
-      const range = document.createRange();
-      range.selectNodeContents(title.querySelector('.tab__title-text'));
-      const label = range.getBoundingClientRect();
+      const label = title.getBoundingClientRect();
       const close = el.querySelector('.tab__close').getBoundingClientRect();
-      return { width: el.getBoundingClientRect().width, fits: title.scrollWidth <= title.clientWidth,
-        separated: icon.right <= label.left && label.right <= close.left };
+      const tabBounds = el.getBoundingClientRect();
+      return { width: tabBounds.width, clipped: title.scrollWidth > title.clientWidth,
+        separated: icon.right <= label.left && label.right <= close.left,
+        closeSize: [close.width, close.height], insideTab: close.right <= tabBounds.right };
     });
-    expect(layout).toEqual({ width: 150, fits: true, separated: true });
-    await page.screenshot({ path: `/tmp/duo-workspace-tabs-ip-${theme}.png` });
+    expect(layout).toEqual({ width: 150, clipped: true, separated: true, closeSize: [28, 28], insideTab: true });
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-overflow-${theme}.png` });
+  }
+});
+
+test('IP address labels show the complete address while ordinary tabs keep the configured width', async ({ page }) => {
+  await open(page);
+  const rename = async (id, title) => {
+    await tab(page, id).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
+    const input = page.getByRole('textbox', { name: '标签名称' });
+    await input.fill(title);
+    await input.press('Enter');
+    await expect(page.getByRole('textbox', { name: '标签名称' })).toHaveCount(0);
+  };
+  const measure = id => tab(page, id).evaluate(el => {
+    const title = el.querySelector('.tab__title');
+    const text = el.querySelector('.tab__title-text');
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const glyph = range.getBoundingClientRect();
+    const label = title.getBoundingClientRect();
+    const icon = el.querySelector('.tab__kind-icon').getBoundingClientRect();
+    const close = el.querySelector('.tab__close').getBoundingClientRect();
+    const bounds = el.getBoundingClientRect();
+    return {
+      width: bounds.width,
+      glyphWidth: glyph.width,
+      glyphFits: glyph.left >= label.left - 0.5 && glyph.right <= label.right + 0.5,
+      overflowing: title.classList.contains('is-overflowing'),
+      separated: icon.right <= label.left && label.right <= close.left,
+      closeSize: [close.width, close.height],
+      closeRight: bounds.right - close.right,
+    };
+  });
+
+  for (const title of ['118.31.169.7', '255.255.255.255', 'SFTP · 118.31.169.7', '2001:db8:85a3::8a2e:370:7334']) {
+    await rename('A1', title);
+    await expect(tab(page, 'A1')).toHaveClass(/tab--address/);
+    const expanded = await measure('A1');
+    expect(expanded.glyphFits).toBe(true);
+    expect(expanded.glyphWidth).toBeGreaterThan(68);
+    expect(expanded.overflowing).toBe(false);
+    expect(expanded.separated).toBe(true);
+    expect(expanded.closeSize).toEqual([28, 28]);
+    expect(expanded.closeRight).toBeCloseTo(5, 2);
+    expect(expanded.width).toBeGreaterThan(150);
+    for (const id of ['B1', 'editor', 'browser']) expect((await tab(page, id).boundingBox()).width).toBe(150);
+  }
+
+  await rename('A1', '118.31.169.169');
+  const naturalWidth = (await measure('A1')).width;
+  expect(naturalWidth).toBeGreaterThan(175);
+
+  // Editing keeps the expanded width so the input does not resize the strip.
+  await tab(page, 'A1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '修改标签名称', exact: true }).click();
+  expect((await tab(page, 'A1').boundingBox()).width).toBeCloseTo(naturalWidth, 1);
+  expect(await tab(page, 'A1').locator('.tab__rename').evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(68);
+  await page.getByRole('textbox', { name: '标签名称' }).press('Escape');
+  expect((await tab(page, 'A1').boundingBox()).width).toBeCloseTo(naturalWidth, 1);
+
+  // Variable widths still reorder normally and retain the expanded label afterwards.
+  await move(page, 'A1', 'browser', 'after');
+  await expect.poll(() => order(page)).toEqual(['B1', 'editor', 'browser', 'A1']);
+  expect((await measure('A1')).width).toBeCloseTo(naturalWidth, 1);
+  await move(page, 'A1', 'B1', 'before');
+  await expect.poll(() => order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
+
+  // The configured width remains a floor: larger settings widen every tab,
+  // and smaller settings keep the complete address intact.
+  await page.evaluate(async () => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(240));
+  await expect.poll(() => tabs(page).evaluateAll(items => items.map(el => el.getBoundingClientRect().width))).toEqual([240, 240, 240, 240]);
+  await page.evaluate(async () => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(120));
+  await expect.poll(() => tab(page, 'B1').evaluate(el => el.getBoundingClientRect().width)).toBe(120);
+  await expect.poll(async () => (await measure('A1')).width).toBeCloseTo(naturalWidth, 1);
+  await page.evaluate(async () => (await import('/src/settings/workspaceTabWidthStore.ts')).setWorkspaceTabWidth(150));
+
+  // A grouped connection background still encloses an expanded address tab.
+  await page.evaluate(() => window.tabFixture.add('A'));
+  await expect(tabs(page)).toHaveCount(5);
+  await expect.poll(async () => {
+    const [first, second, background] = await Promise.all([
+      tab(page, 'A1').boundingBox(),
+      tab(page, 'A2').boundingBox(),
+      page.locator('[data-connection-group="ssh:A"]').boundingBox(),
+    ]);
+    return Math.max(Math.abs(background.x - first.x + 2), Math.abs(background.x + background.width - second.x - second.width - 2));
+  }).toBeLessThan(1);
+
+  for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+    await page.setViewportSize({ width, height: 300 });
+    await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      window.tabFixture.palette(theme === 'light' ? '#db923d' : null);
+    }, theme);
+    await page.mouse.move(200, 200);
+    const before = await measure('A1');
+    await tab(page, 'A1').hover();
+    await expect(tab(page, 'A1').locator('.tab__close')).toHaveCSS('opacity', '1');
+    expect(await measure('A1')).toEqual(before);
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-ip-full-${theme}.png`, animations: 'disabled' });
+    await page.mouse.move(200, 200);
   }
 });
 
@@ -235,6 +336,23 @@ test('real browser mouse drag reorders a tab', async ({ page }) => {
   await expect.poll(() => order(page)).toEqual(['B1', 'editor', 'browser', 'A1']);
 });
 
+test('release coordinates determine the drop when the final pointer move is missing', async ({ page }) => {
+  await open(page);
+  const source = await tab(page, 'A1').boundingBox();
+  await start(page, 'A1');
+  await page.mouse.move(source.x + 52, source.y + source.height / 2);
+  await expect(tab(page, 'A1')).toHaveClass(/is-dragging/);
+  const destination = await tab(page, 'browser').boundingBox();
+  await tab(page, 'A1').evaluate((element, destination) => {
+    element.dispatchEvent(new PointerEvent('pointerup', {
+      bubbles: true, pointerId: window.tabPointerId,
+      clientX: destination.x + 110, clientY: destination.y + destination.height / 2,
+    }));
+  }, destination);
+  await page.mouse.up();
+  await expect.poll(() => order(page)).toEqual(['B1', 'editor', 'browser', 'A1']);
+});
+
 test('cancel, outside drop, deleted source and foreign data clean up without reordering', async ({ page }) => {
   await open(page);
   await start(page, 'A1'); await hover(page, 'B1', 'after'); await page.keyboard.press('Escape');
@@ -324,7 +442,7 @@ test('visual matrix keeps shared group surfaces, focus, scroll and action space 
       expect(layout.actionGap).toBeGreaterThanOrEqual(23);
       expect(layout.overflow).toBe(false); expect(layout.reduced).toBe(true);
       expect(layout.group[0]).toBe('10px'); expect(layout.group[1]).not.toBe('rgba(0, 0, 0, 0)');
-      expect(layout.group[2]).not.toBe('none'); expect(layout.group[3]).toBe('none');
+      expect(layout.group[2]).toBe('none'); expect(layout.group[3]).toBe('none');
       if (width === 490) await expect(page.getByRole('button', { name: '向右滚动标签', exact: true })).toBeVisible();
       await expect(page.locator('header.titlebar')).toHaveCount(1);
       await expect.poll(() => tabs(page).evaluateAll(items => items.flatMap(el => el.getAnimations()).length)).toBe(0);
@@ -350,7 +468,7 @@ test('pressing the close control cannot start a parent-tab reorder', async ({ pa
   await expect(page.locator('.is-dragging, .is-drop-target')).toHaveCount(0);
 });
 
-test('the enlarged close target accepts clicks outside its glyph without selecting or dragging a tab', async ({ page }) => {
+test('the full close target accepts clicks outside its glyph without selecting or dragging a tab', async ({ page }) => {
   await open(page);
   for (const [theme, width, grouped] of [['dark', 1280, false], ['light', 490, true]]) {
     await page.setViewportSize({ width, height: 300 });
@@ -359,20 +477,22 @@ test('the enlarged close target accepts clicks outside its glyph without selecti
       window.tabFixture.palette(theme === 'light' ? '#db923d' : null);
       if (grouped) window.tabFixture.add('A');
     }, { theme, grouped });
+    // A freshly added tab enters with a short translate; measure the hit point
+    // only after it settles so the close target cannot move before the click.
+    await expect.poll(() => tabs(page).evaluateAll(items => items.flatMap(el => el.getAnimations()).filter(a => a.playState === "running").length)).toBe(0);
     const target = tab(page, grouped ? 'A2' : 'B1');
     await target.hover();
     const hit = await target.locator('.tab__close').evaluate(el => {
       const badge = el.getBoundingClientRect();
       const glyph = el.querySelector('svg').getBoundingClientRect();
-      const style = getComputedStyle(el, '::after');
-      const x = badge.right - parseFloat(style.width) + 2;
-      const y = badge.top + parseFloat(style.height) - 2;
-      return { x, y, hitWidth: parseFloat(style.width), hitHeight: parseFloat(style.height),
+      const x = badge.right - 2;
+      const y = badge.bottom - 2;
+      return { x, y, hitWidth: badge.width, hitHeight: badge.height,
         glyphWidth: glyph.width, glyphHeight: glyph.height,
-        outsideBadge: x < badge.left && y > badge.bottom,
+        outsideGlyph: x > glyph.right && y > glyph.bottom,
         ownsPoint: document.elementFromPoint(x, y)?.closest('.tab__close') === el };
     });
-    expect(hit).toMatchObject({ hitWidth: 28, hitHeight: 28, outsideBadge: true, ownsPoint: true });
+    expect(hit).toMatchObject({ hitWidth: 28, hitHeight: 28, outsideGlyph: true, ownsPoint: true });
     expect(hit.glyphWidth).toBeCloseTo(16, 3);
     expect(hit.glyphHeight).toBeCloseTo(16, 3);
     await page.mouse.move(hit.x, hit.y);
@@ -728,21 +848,127 @@ test('connection close uses the shared running-task confirmation and keeps cance
   await expect.poll(() => order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
 });
 
-test('close controls stay visible without hovering and do not disappear when leaving the glyph', async ({page}) => {
+test('all tabs hide close controls by default and reveal them on hover without shifting the label', async ({ page }) => {
   await open(page);
-  for (const [theme, width, color] of [['dark',1280,null],['light',490,'#db923d']]) {
-    await page.setViewportSize({width,height:300});
-    await page.evaluate(([theme,color])=>{document.documentElement.dataset.theme=theme;window.tabFixture.palette(color)},[theme,color]);
-    await tab(page,'A1').focus(); await page.mouse.move(200,200);
-    const close=tab(page,'A1').getByRole('button',{name:'关闭',exact:true});
-    await expect(close).toBeVisible();
-    await tab(page,'B1').focus(); await expect(close).toBeVisible();
-    await close.hover(); await page.mouse.move(200,200); await expect(close).toBeVisible();
-    expect(await close.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
-    await page.screenshot({path:'/tmp/duo-workspace-tabs-close-always-'+theme+'.png',animations:'disabled'});
+  const expectShown = locator => expect.poll(() => locator.evaluate(el => getComputedStyle(el).opacity)).toBe('1');
+  const expectHidden = locator => expect.poll(() => locator.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
+  await tab(page, 'B1').click();
+  await page.mouse.move(200, 200);
+  await expect(tab(page, 'B1')).toHaveAttribute('aria-selected', 'true');
+  await expectHidden(tab(page, 'B1').locator('.tab__close'));
+  await tab(page, 'A1').click();
+  await page.mouse.move(200, 200);
+  const titleLayout = () => page.evaluate(() => Object.fromEntries(['A1', 'B1'].map(id => {
+    const el = document.querySelector(`[data-tab-id="${id}"]`);
+    const tabBounds = el.getBoundingClientRect();
+    const title = el.querySelector('.tab__title').getBoundingClientRect();
+    const close = el.querySelector('.tab__close').getBoundingClientRect();
+    return [id, {
+      titleLeft: title.left - tabBounds.left, titleWidth: title.width,
+      titleGap: close.left - title.right, closeWidth: close.width,
+      closeRight: tabBounds.right - close.right,
+      centered: Math.abs((close.top + close.bottom - title.top - title.bottom) / 2) < 1,
+    }];
+  })));
+  for (const [theme, width, color] of [['dark', 1280, null], ['light', 490, '#db923d']]) {
+    await page.setViewportSize({ width, height: 300 });
+    await page.evaluate(([theme, color]) => { document.documentElement.dataset.theme = theme; window.tabFixture.palette(color); }, [theme, color]);
+    await page.mouse.move(200, 200);
+    const activeClose = tab(page, 'A1').locator('.tab__close');
+    const hoverClose = tab(page, 'B1').locator('.tab__close');
+    await expectHidden(activeClose);
+    await expectHidden(hoverClose);
+    const before = await titleLayout();
+    expect(before.A1).toEqual(before.B1);
+    expect(before.A1).toMatchObject({ titleGap: 8, closeWidth: 28, closeRight: 5, centered: true });
+    await tab(page, 'B1').hover();
+    await expectShown(hoverClose);
+    await expectHidden(activeClose);
+    expect(await titleLayout()).toEqual(before);
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-close-hover-${theme}.png`, animations: 'disabled' });
+    await page.mouse.move(200, 200);
+    await expectHidden(hoverClose);
+    await expectHidden(activeClose);
+    await tab(page, 'A1').hover();
+    await expectShown(activeClose);
+    await page.mouse.move(200, 200);
+    await expectHidden(activeClose);
   }
-  await tab(page,'A1').focus(); await page.keyboard.press('Tab');
-  const close=tab(page,'A1').getByRole('button',{name:'关闭',exact:true});
-  await expect(close).toBeFocused(); await page.keyboard.press('Enter');
-  await expect(tab(page,'A1')).toHaveCount(0);
+  await tab(page, 'A1').focus();
+  await page.keyboard.press('Home');
+  await expect(tab(page, 'A1')).toBeFocused();
+  const close = tab(page, 'A1').getByRole('button', { name: '关闭', exact: true });
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await expectShown(close);
+  await page.keyboard.press('Enter');
+  await expect(tab(page, 'A1')).toHaveCount(0);
+});
+
+test('terminal running tasks use a subtle border with a stationary icon and reduced-motion fallback', async ({ page }) => {
+  await page.setViewportSize({ width: 490, height: 300 });
+  await open(page);
+  await page.evaluate(() => window.tabFixture.running(['A1']));
+  const terminal = tab(page, 'A1');
+  const border = terminal.locator('.tab__running-border');
+  await expect(border).toHaveCount(1);
+  await expect(terminal).toHaveAttribute('aria-label', /命令正在运行/);
+  await expect(terminal.locator('.tab__kind-icon svg')).not.toHaveClass(/is-running/);
+  const before = await terminal.boundingBox();
+  await page.waitForTimeout(550);
+  const styles = await border.evaluate(el => {
+    const c = getComputedStyle(el);
+    return { background: c.backgroundImage, events: c.pointerEvents, padding: c.padding, animations: el.getAnimations().map(a => a.animationName) };
+  });
+  expect(styles.background).toContain('conic-gradient');
+  expect(styles.events).toBe('none');
+  expect(styles.padding).toBe('1.5px');
+  expect(styles.animations).toContain('tab-running-border');
+  expect(await terminal.locator('.tab__kind-icon svg').evaluate(el => getComputedStyle(el).animationName)).toBe('none');
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.tabFixture.palette('#628eaf'); }, theme);
+    await terminal.hover();
+    await expect(terminal.getByRole('button', { name: '关闭', exact: true })).toBeVisible();
+    await page.screenshot({ path: '/tmp/duo-terminal-running-' + theme + '.png' });
+  }
+  const after = await terminal.boundingBox();
+  expect(after.width).toBe(before.width);
+  expect(after.height).toBe(before.height);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await border.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
+  await terminal.click();
+  await expect(terminal).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(() => window.tabFixture.running([]));
+  await expect(border).toHaveCount(0);
+  await expect(terminal).not.toHaveAttribute('aria-label', /命令正在运行/);
+});
+
+test('background terminal completion shows a green dot until selected and never treats disconnect as completion', async ({ page }) => {
+  await open(page);
+  const a = tab(page, 'A1'), b = tab(page, 'B1');
+  const dot = b.locator('.tab__completion-dot');
+  await expect(dot).toHaveCount(0);
+  await page.evaluate(() => window.tabFixture.running(['A1', 'B1']));
+  await expect(b.locator('.tab__running-border')).toHaveCount(1);
+  await page.evaluate(() => window.tabFixture.running([]));
+  await expect(dot).toHaveCount(1);
+  await expect(a.locator('.tab__completion-dot')).toHaveCount(0);
+  await expect(b).toHaveAttribute('aria-label', /任务已完成/);
+  await expect(b.locator('.tab__running-border')).toHaveCount(0);
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.screenshot({ path: '/tmp/duo-terminal-completed-' + theme + '.png' });
+  }
+  await b.click();
+  await expect(dot).toHaveCount(0);
+  await a.click();
+  await expect(dot).toHaveCount(0);
+  await page.evaluate(() => window.tabFixture.running(['B1']));
+  await expect(b.locator('.tab__running-border')).toHaveCount(1);
+  await page.evaluate(() => window.tabFixture.running([]));
+  await expect(dot).toHaveCount(1);
+  await page.evaluate(() => window.tabFixture.running(['B1']));
+  await expect(dot).toHaveCount(0);
+  await page.evaluate(() => { window.tabFixture.disconnected(['B1']); window.tabFixture.running([]); });
+  await expect(dot).toHaveCount(0);
 });

@@ -257,9 +257,25 @@ pub struct AiConversation {
     pub selection: Option<AiModelSelection>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
+pub struct AiImage {
+    pub mime: String,
+    pub data: String,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSendMessageRequest {
+    pub inspection_server: Option<String>,
+    pub image: Option<AiImage>,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub preference: String,
+    #[serde(default)]
+    pub plan_only: bool,
+    #[serde(default)]
+    pub mcp: Vec<crate::storage::mcp::Reference>,
     pub run_id: String,
     #[serde(default)]
     pub local_agent: bool,
@@ -318,6 +334,13 @@ impl AiAnswerQuestionRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AiEvent {
+    #[serde(rename_all = "camelCase")]
+    Preview {
+        run_id: String,
+        text: String,
+        step: u32,
+        tokens: usize,
+    },
     #[serde(rename_all = "camelCase")]
     LocalText {
         run_id: String,

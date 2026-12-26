@@ -1,7 +1,7 @@
 mod catalog;
 pub mod discovery;
 mod entrypoint;
-mod process_tree;
+pub(super) mod process_tree;
 mod runtime;
 pub mod types;
 mod workspace;

@@ -12,7 +12,7 @@ export const SETTINGS_CATEGORIES: Array<{
   { icon: "command", id: "shortcuts", label: "快捷键", keywords: "shortcut keybinding hotkey 按键 组合键 自定义 重置" },
   { icon: "shield", id: "security", label: "安全与锁屏", keywords: "security lock 锁定 密码 自动锁屏 超时" },
   { icon: "bucket", id: "s3", label: "对象存储", keywords: "s3 object storage 上传 下载 传输并发" },
-  { icon: "bot", id: "ai", label: "AI", keywords: "ai api 模型 助手 停靠 位置 左侧 右侧 底部 布局" },
+  { icon: "bot", id: "ai", label: "AI", keywords: "ai api mcp 服务 请求头 模型 助手 停靠 位置 左侧 右侧 底部 布局" },
   { icon: "file", id: "config", label: "配置文件", keywords: "config profile import export 导入 加密导出 备份" },
   { icon: "info", id: "about", label: "关于", keywords: "about version 版本 更新" },
 ];

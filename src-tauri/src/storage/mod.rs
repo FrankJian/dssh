@@ -30,3 +30,4 @@ mod connection_folders;
 mod ssh_credentials;
 
 mod local_agents;
+pub(crate) mod mcp;

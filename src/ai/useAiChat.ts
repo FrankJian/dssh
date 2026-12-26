@@ -35,6 +35,9 @@ type AppAction = { conversationId: string; itemId: string };
 type AppActionHandler = (event: Extract<AiEvent, { kind: "appAction" }>, run: Run) => void;
 
 interface SendArgs {
+  extras?: import("../models/ai").AiTurnExtras;
+  planOnly?: boolean;
+  mcp?: import("../models/ai").McpSelection[];
   provider: AiProvider | null;
   reasoningLevel: string | null;
   options: AiOptions;
@@ -61,6 +64,7 @@ export function useAiChat(windowLabel: string) {
   const conversationsRef = useRef<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isHistoryReady, setHistoryReady] = useState(false);
+  const [previews, setPreviews] = useState<Record<string, Extract<AiEvent,{kind:"preview"}> | undefined>>({});
   const [eventsReady, setEventsReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -191,6 +195,11 @@ export function useAiChat(windowLabel: string) {
       const run = runs.current.get(event.runId);
       if (disposed || !run) return;
       const id = run.conversationId;
+      if (event.kind === "preview") {
+        setPreviews(all => ({...all,[id]:event}));
+        return;
+      }
+      if (event.kind !== "localText") setPreviews(all => all[id] ? {...all,[id]:undefined} : all);
       switch (event.kind) {
         case "localText": {
           const messageId = `local-${event.runId}-${event.messageId}`;
@@ -292,7 +301,7 @@ export function useAiChat(windowLabel: string) {
       });
   };
 
-  const send = async ({ provider, reasoningLevel, options, message, currentServer }: SendArgs) => {
+  const send = async ({ provider, reasoningLevel, options, message, currentServer, planOnly, mcp, extras }: SendArgs) => {
     const trimmed = message.trim();
     const conversation = conversationsRef.current.find((item) => item.id === activeId);
     if (!trimmed || !isHistoryReady || !eventsReady || !conversation || closingRef.current ||
@@ -312,7 +321,7 @@ export function useAiChat(windowLabel: string) {
       items: [...current.items, { id: crypto.randomUUID(), type: "user", text: trimmed }],
     }));
     try {
-      await sendAiMessage({ runId, conversationId: id, localAgent: Boolean(conversation.localAgent), providerId: provider?.id ?? "", model: provider?.model ?? "", reasoningLevel, options, history, message: trimmed, currentServer });
+      await sendAiMessage({ ...extras, planOnly, mcp, runId, conversationId: id, localAgent: Boolean(conversation.localAgent), providerId: provider?.id ?? "", model: provider?.model ?? "", reasoningLevel, options, history, message: trimmed, currentServer });
     } catch (cause) {
       runs.current.delete(runId);
       setRunning((ids) => ids.filter((item) => item !== id));
@@ -453,7 +462,7 @@ export function useAiChat(windowLabel: string) {
   return {
     activeId, conversation, conversations, loading, creating, resetting,
     error: (activeId ? conversationErrors[activeId] : null) ?? error, running, stopping,
-    isHistoryReady, eventsReady, create, select: setActiveId, retryLoad: () => reload((n) => n + 1),
+    isHistoryReady, eventsReady, preview: previews[activeId ?? ""], create, select: setActiveId, retryLoad: () => reload((n) => n + 1),
     send, approve, answerQuestion, cancel, reset, flush, setSelection, configureLocalAgent, setDraft, rename, setAppActionHandler, completeAppAction,
   };
 }

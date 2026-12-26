@@ -15,6 +15,7 @@ if (query.has("color")) localStorage.setItem("dssh.app.paletteColor", query.get(
 if (query.has("reset")) { localStorage.removeItem("dssh.sidebar.collapsed"); localStorage.removeItem("dssh.editor.workspaces.v1"); }
 const connectionList = query.has("connectionList");
 const sessionSidebar = query.has("sessionSidebar");
+if (sessionSidebar) localStorage.setItem("dssh.recentConnections", JSON.stringify(["ssh-dev"]));
 const shortcutFixture = { writes: [] as unknown[] };
 if (query.has("shortcutQA")) Object.assign(window, { shortcutFixture });
 const sidebarSessions = [
@@ -40,7 +41,12 @@ mockWindows("main");
 const materialFixture = { reduced: false, unsupported: false, fail: false, expanded: false, calls: [] as unknown[] };
 Object.assign(window, { materialFixture });
 mockIPC((command, args) => {
-  if (command === "ai_local_agents") return [];
+  if (command === "ai_local_agents" || command === "ai_mcp_list") return [];
+  if (command === "plugin:window|is_focused") return true;
+  if (command === "plugin:window|is_minimized") return false;
+  if (sessionSidebar && command === "agent_attention_attach") {
+    return { sessionId: args?.sessionId, generation: 1, requestId: "", pending: false, clicked: false };
+  }
   if (query.has("shortcutQA")) {
     if (command === "write_ssh_session") { shortcutFixture.writes.push(args?.request); return; }
     if (command === "sftp_home" || command === "sftp_local_home") return "/fixture";

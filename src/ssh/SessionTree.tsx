@@ -476,45 +476,47 @@ export function SessionTree({
           </div>
         </div>
       )}
-      {hasSessions && recentProfiles.length > 0 ? (
-        <section aria-label="最近连接" className="session-recent">
-          <div className="session-tree__section-head">
-            <span className="session-tree__eyebrow">最近连接</span>
-          </div>
-          <ul className="session-recent__list">
-            {recentProfiles.map((profile) => {
-              const type = connectionTypeForProfile(profile);
-              const option = CONNECTION_TYPE_OPTIONS.find((item) => item.id === type);
-              const icon = type === "ssh" && "icon" in profile ? profileIconName(profile.icon) : option?.icon ?? "connections";
-              const action = type === "jumpserver" ? "打开资产" : type === "sftp" ? "打开 SFTP" : "连接";
-              return (
-                <li key={profile.id}>
-                  <button
-                    aria-label={`${action} ${profile.name}（${option?.label ?? type}，${profile.host}）`}
-                    className="session-child session-recent__action"
-                    onClick={() => onConnectRecent(profile)}
-                    title={`${profile.name} · ${option?.label ?? type}\n${profile.host}`}
-                    type="button"
-                  >
-                    <Icon name={icon} height="16" width="16" />
-                    <span className="session-recent__name">{profile.name}</span>
-                    <Icon name="arrowRight" height="13" width="13" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+      {hasSessions ? (
+        <nav aria-label="连接导航" className="session-sidebar__navigation">
+          {recentProfiles.length > 0 ? (
+            <section aria-label="最近连接" className="session-recent">
+              <div className="session-tree__section-head">
+                <span className="session-tree__eyebrow">最近连接</span>
+                <span className="session-tree__section-count">{recentProfiles.length}</span>
+              </div>
+              <ul className="session-recent__list">
+                {recentProfiles.map((profile) => {
+                  const type = connectionTypeForProfile(profile);
+                  const option = CONNECTION_TYPE_OPTIONS.find((item) => item.id === type);
+                  const icon = type === "ssh" && "icon" in profile ? profileIconName(profile.icon) : option?.icon ?? "connections";
+                  const action = type === "jumpserver" ? "打开资产" : type === "sftp" ? "打开 SFTP" : "连接";
+                  return (
+                    <li key={profile.id}>
+                      <button
+                        aria-label={`${action} ${profile.name}（${option?.label ?? type}，${profile.host}）`}
+                        className="session-child session-sidebar__nav-action session-recent__action"
+                        onClick={() => onConnectRecent(profile)}
+                        title={`${profile.name} · ${option?.label ?? type}\n${profile.host}`}
+                        type="button"
+                      >
+                        <span className="session-sidebar__nav-icon"><Icon name={icon} height="16" width="16" /></span>
+                        <span className="session-recent__name">{profile.name}</span>
+                        <Icon className="session-sidebar__nav-arrow" name="arrowRight" height="13" width="13" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
+          <button className="session-sidebar__nav-action session-sidebar__all" onClick={onOpenConnections} type="button">
+            <span className="session-sidebar__nav-icon"><Icon name="connections" height="16" width="16" /></span>
+            <span>全部连接</span>
+            <Icon className="session-sidebar__nav-arrow" name="arrowRight" height="13" width="13" />
+          </button>
+        </nav>
       ) : null}
       </div>
-
-      {hasSessions ? <div className="session-sidebar__footer">
-        <button className="session-sidebar__all" onClick={onOpenConnections} type="button">
-          <Icon name="connections" height="14" width="14" />
-          <span>全部连接</span>
-          <Icon name="arrowRight" height="13" width="13" />
-        </button>
-      </div> : null}
     </aside>
   );
 }

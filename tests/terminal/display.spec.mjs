@@ -468,3 +468,47 @@ test("window events skip unchanged panes and still fit real size changes", async
   });
   expect(result).toEqual([0, 1, true]);
 });
+
+test("reconnected SSH screen clears stale TUI and login text", async ({ page }, testInfo) => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../../src-tauri/src/ssh/session_manager.rs", import.meta.url), "utf8");
+  const encoded = source.match(/const TERMINAL_CONNECTION_SCREEN: &str =\s*"([^"]+)"/)[1];
+  const boundary = encoded.replace(/\\x([0-9a-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  await mount(page);
+  await page.evaluate(async boundary => {
+    const { OFFLINE_TERMINAL_MODES } = await import("/src/terminal/terminalRecovery.ts");
+    await write("\r\nold-login\r\nold-prompt\x1b[?1049hvim\x1b[2;4r\x1b[?6h\x1b[?25l");
+    await write(OFFLINE_TERMINAL_MODES + "\r\n正在重新连接…\r\n");
+    await write(boundary + "Last login\r\n[root@host ~]# ");
+  }, boundary);
+  const screen = () => page.evaluate(() => {
+    const b = term.buffer.active;
+    return Array.from({ length: term.rows }, (_, i) => b.getLine(b.baseY + i)?.translateToString(true).trimEnd() ?? "");
+  });
+  await expect.poll(screen).toEqual(expect.arrayContaining(["Last login", "[root@host ~]#"]));
+  const lines = await screen();
+  expect(lines[0]).toBe("Last login");
+  expect(lines[1]).toBe("[root@host ~]#");
+  expect(lines.slice(2).every(line => !line)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("reconnected-screen.png") });
+});
+
+test("held Backspace accelerates, releases cleanly and leaves TUI input unchanged", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => { data.length = 0; term.focus(); });
+  await page.keyboard.down("Backspace");
+  await page.waitForTimeout(1050);
+  await page.keyboard.down("Backspace");
+  await page.waitForTimeout(1050);
+  await page.keyboard.down("Backspace");
+  await page.keyboard.up("Backspace");
+  expect(await page.evaluate(() => data)).toEqual(["\x7f", "\x7f".repeat(3), "\x7f".repeat(10)]);
+  await page.keyboard.press("Backspace");
+  expect(await page.evaluate(() => data.at(-1))).toBe("\x7f");
+  await page.evaluate(async () => { await write("\x1b[?1049h"); data.length = 0; });
+  await page.keyboard.down("Backspace");
+  await page.waitForTimeout(2100);
+  await page.keyboard.down("Backspace");
+  await page.keyboard.up("Backspace");
+  expect(await page.evaluate(() => data)).toEqual(["\x7f", "\x7f"]);
+});

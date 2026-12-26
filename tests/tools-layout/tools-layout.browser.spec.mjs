@@ -6,7 +6,9 @@ for (const theme of ['light', 'dark']) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(`/tests/sidebar/index.html?reset&theme=${theme}`);
     await page.getByRole('button', { name: '工具箱', exact: true }).click();
-    const labels = await page.locator('.tools-workspace__item').allTextContents();
+    const items = page.locator('.tools-workspace__item');
+    await expect(items.nth(30)).toBeAttached();
+    const labels = await items.allTextContents();
     expect(labels.length).toBeGreaterThan(30);
     const active = page.locator('.tools-workspace__page:not([hidden])');
     for (const label of labels) {

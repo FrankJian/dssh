@@ -275,7 +275,7 @@ for (const dock of ["left", "right", "bottom"]) {
       const modelBounds = await model.boundingBox();
       const engineBounds = await engine.boundingBox();
       const sendBounds = await send.boundingBox();
-      expect(modelBounds.y + modelBounds.height).toBeLessThanOrEqual(engineBounds.y);
+      expect(Math.abs(modelBounds.y - engineBounds.y)).toBeLessThanOrEqual(1);
       expect(engineBounds.x + engineBounds.width).toBeLessThanOrEqual(sendBounds.x);
       expect(Math.abs(engineBounds.y - sendBounds.y)).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -295,3 +295,276 @@ for (const dock of ["left", "right", "bottom"]) {
     });
   }
 }
+
+for (const width of [300, 340, 350, 365, 380]) {
+  test("compact composer uses one row with icon actions at " + width, async ({page}) => {
+    await page.setViewportSize({width,height:640});
+    await page.goto("/tests/local-agents/index.html?api=1&mcp=1&theme=light");
+    const toolbar = page.locator(".ai-chat__toolbar");
+    const plan = toolbar.getByRole("button",{name:"仅规划"});
+    const mcp = toolbar.getByRole("button",{name:"MCP"});
+    await expect(plan).toHaveAttribute("title",/仅规划.*不调用工具/);
+    await expect(mcp).toHaveAttribute("title",/MCP.*选择/);
+    await expect(plan).toHaveText("");
+    await expect(mcp).toHaveText("");
+    await plan.click();
+    await expect(plan).toHaveAttribute("aria-pressed","true");
+    await expect(mcp).toBeDisabled();
+    await expect(mcp).toHaveAttribute("title",/暂停/);
+    await plan.click();
+    await mcp.click();
+    await page.getByRole("switch",{name:"监控"}).check();
+    await page.getByRole("button",{name:"确定"}).click();
+    await expect(mcp).toHaveAttribute("title",/已启用 1/);
+    await expect(mcp).toHaveAttribute("aria-pressed","true");
+    await page.mouse.move(0,0);
+    const centers = await toolbar.getByRole("button").evaluateAll(buttons=>buttons.map(button=>{
+      const rect=button.getBoundingClientRect();
+      return rect.y+rect.height/2;
+    }));
+    expect(Math.max(...centers)-Math.min(...centers)).toBeLessThanOrEqual(1);
+    expect(await toolbar.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+    expect((await toolbar.getByRole("button",{name:"切换厂商与模型"}).boundingBox()).width).toBeGreaterThanOrEqual(50);
+    await page.locator(".ai-chat__composer").screenshot({path:"/tmp/duo-toolbar-"+width+".png",animations:"disabled"});
+  });
+}
+
+test("compact model path stays searchable and shares the toolbar on wide panels",async ({page})=>{
+  await page.setViewportSize({width:500,height:600});
+  await page.goto("/tests/local-agents/index.html?api=1&pathModel=1&theme=light");
+  const model=page.getByRole("button",{name:"切换厂商与模型"});
+  const send=page.getByRole("button",{name:"发送",exact:true});
+  await expect(model).toHaveText("deepseek-v4.1-flash-fast");
+  await expect(model).toHaveAttribute("title",/commandcode\/deepseek\/deepseek-v4/);
+  const box=await model.boundingBox();
+  expect(box.width).toBeLessThanOrEqual(138);
+  expect(Math.abs(box.y-(await send.boundingBox()).y)).toBeLessThanOrEqual(1);
+  await page.locator(".ai-chat__composer").screenshot({path:"/tmp/duo-compact-wide.png"});
+  await model.click();
+  await page.getByPlaceholder("搜索厂商或模型…").fill("commandcode");
+  await expect(page.getByRole("option",{name:/commandcode/})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({width:300,height:600});
+  await expect.poll(()=>page.locator(".ai-chat__toolbar").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test("planning keeps a quick task editable and sends no MCP selection", async ({page}) => {
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px&theme=light");
+  await page.getByRole("button", { name: "仅规划" }).click();
+  await expect(page.getByRole("button", { name: "MCP" })).toBeDisabled();
+  await page.screenshot({path:"/tmp/duo-plan.png"});
+  await page.getByRole("button", { name: "规划磁盘排查" }).click();
+  const input = page.getByLabel("向 AI 提问");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(/磁盘/);
+  expect(await page.evaluate(() => window.agentQA.run())).toBeNull();
+  await input.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.agentQA.run()?.planOnly)).toBe(true);
+  expect(await page.evaluate(() => window.agentQA.run().mcp)).toBeUndefined();
+});
+
+test("chat selects only saved MCP references and approval shows the destination", async ({page}) => {
+  await page.goto("/tests/local-agents/index.html?api=1&mcp=1&width=380px");
+  await page.getByRole("button", {name:"MCP"}).click();
+  await expect(page.getByLabel("服务地址")).toHaveCount(0);
+  await page.getByRole("switch",{name:"监控"}).check();
+  await page.getByRole("switch",{name:"日志"}).check();
+  await page.screenshot({path:"/tmp/duo-mcp-picker.png",animations:"disabled"});
+  await page.getByRole("button",{name:"确定"}).click();
+  await page.getByLabel("向 AI 提问").fill("查询工单");
+  await page.getByLabel("向 AI 提问").press("Enter");
+  await expect.poll(() => page.evaluate(() => window.agentQA.run()?.mcp)).toEqual([{id:"first",revision:"v1"},{id:"second",revision:"v2"}]);
+  const url="https://example.invalid/mcp";
+  await page.evaluate(service => window.agentQA.sendEvent({kind:"toolCall",callId:"a",toolName:"mcp__0_lookup",args:{service,tool:"lookup",arguments:{id:7}},needsApproval:true}), url);
+  await expect(page.locator(".ai-tool__command")).toContainText(url);
+  await page.getByRole("button",{name:"拒绝"}).click();
+  await expect.poll(() => page.evaluate(() => window.agentQA.calls.some(c => c.command==="ai_approve_tool" && c.args.request.approved===false))).toBe(true);
+});
+
+test("new conversations do not inherit MCP services or planning mode", async ({page}) => {
+  await page.goto("/tests/local-agents/index.html?api=1&mcp=1&theme=light");
+  await page.getByRole("button", {name:"MCP"}).click();
+  await page.getByRole("switch",{name:"监控"}).check();
+  await page.getByRole("button",{name:"确定"}).click();
+  await expect(page.getByRole("button", {name:"MCP · 1"})).toBeVisible();
+  await page.getByRole("button", {name:"仅规划"}).click();
+  await page.getByRole("button", {name:"新建会话", exact:true}).click();
+  await expect(page.getByRole("button", {name:"仅规划"})).toHaveAttribute("aria-pressed","false");
+  await page.getByRole("button", {name:"MCP",exact:true}).click();
+  await expect(page.getByRole("switch",{name:"监控"})).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", {name:"MCP"})).toBeFocused();
+});
+
+test("settings manage MCP headers without returning saved values",async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px&theme=light&color=%233b7e83");
+  await page.getByRole("button",{name:"MCP"}).click();
+  await page.getByText("管理服务").click();
+  await page.getByRole("button",{name:"添加 MCP 服务"}).click();
+  await page.getByLabel("服务名称",{exact:true}).fill("指标");
+  await page.getByLabel("服务地址").fill("https://example.invalid/mcp");
+  await page.getByRole("dialog").getByText("添加请求头",{exact:true}).click();
+  await page.getByLabel("请求头 1 名称").fill("X-Route");
+  await page.getByLabel("请求头 1 值").fill("fixture-route");
+  await page.getByText("检测工具",{exact:true}).click();
+  await page.getByLabel("lookup").check();
+  await page.getByText("保存服务").click();
+  await page.getByRole("region",{name:"MCP 服务管理"}).getByText("编辑").click();
+  await expect(page.getByLabel("请求头 1 值")).toHaveValue("");
+  await expect(page.getByLabel("请求头 1 值")).toHaveAttribute("placeholder",/已保存/);
+  await page.screenshot({path:"/tmp/duo-mcp-settings.png",animations:"disabled"});
+  await page.getByText("检测工具",{exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.calls.filter(c=>c.command==="ai_mcp_tools").length)).toBe(2);
+  const headers=await page.evaluate(()=>window.agentQA.calls.filter(c=>c.command==="ai_mcp_tools").map(c=>c.args.service.headers[0]));
+  expect(headers[0].value).toBe("fixture-route");
+  expect(headers[1].value).toBeUndefined();
+  expect(await page.evaluate(()=>JSON.stringify(localStorage))).not.toContain("fixture-route");
+  await page.getByLabel("服务地址").fill("https://example.org/mcp");
+  await expect(page.getByLabel("请求头 1 值")).toHaveCount(0);
+  await page.getByRole("dialog").getByText("删除服务",{exact:true}).click();
+  await page.getByRole("button",{name:"删除",exact:true}).click();
+  await expect(page.getByText("指标",{exact:true})).toHaveCount(0);
+});
+
+test("shortcuts, file references and transient streaming preview",async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px");
+  const input=page.getByLabel("向 AI 提问");
+  await input.fill("/磁盘");
+  await input.press("Enter");
+  await expect(input).toHaveValue(/inode/);
+  expect(await page.evaluate(()=>window.agentQA.run())).toBeNull();
+  await input.fill("分析 @");
+  await page.getByLabel("选择本地文件").setInputFiles({name:"example.log",mimeType:"text/plain",buffer:Buffer.from("example error")});
+  await expect(input).toHaveValue(/example error/);
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>!!window.agentQA.run())).toBe(true);
+  await page.evaluate(()=>window.agentQA.sendEvent({kind:"preview",step:2,tokens:780,text:"正在输出"}));
+  await expect(page.locator(".ai-preview")).toHaveText("正在输出");
+  await page.evaluate(()=>window.agentQA.sendEvent({kind:"final",text:"最终结果"}));
+  await expect(page.locator(".ai-preview")).toHaveCount(0);
+});
+
+test("saved templates and preferences can be used with images",async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px&theme=light");
+  await page.getByLabel("助手偏好与快捷指令",{exact:true}).click();
+  await page.getByLabel("长期偏好").fill("用中文回复");
+  await page.getByText("添加模板").click();
+  await page.getByLabel("指令名称").fill("排错");
+  await page.getByLabel("提示词").fill("分析报错");
+  await page.screenshot({path:"/tmp/duo-extras.png"});
+  await page.getByRole("button",{name:"保存",exact:true}).click();
+  await page.reload();
+  const input=page.getByLabel("向 AI 提问");
+  await input.fill("/排错");
+  await input.press("Enter");
+  await expect(input).toHaveValue("分析报错");
+  await input.fill("分析报错 @");
+  await page.getByLabel("选择本地文件").setInputFiles({name:"image.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=","base64")});
+  await expect(page.getByAltText("图片预览")).toBeVisible();
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.image?.mime)).toBe("image/png");
+  expect(await page.evaluate(()=>window.agentQA.run().preference)).toBe("用中文回复");
+});
+
+test("scheduled inspection stays on its target and waits for a free composer",async({page})=>{
+  await page.clock.install();
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px");
+  const input=page.getByLabel("向 AI 提问");
+  await input.fill("保留草稿");
+  await page.getByLabel("助手偏好与快捷指令",{exact:true}).click();
+  await page.getByLabel("巡检服务器").click();
+  await page.getByRole("option",{name:"测试服务器"}).click();
+  await page.getByRole("button",{name:"保存",exact:true}).click();
+  await page.clock.fastForward(3601000);
+  await expect(input).toHaveValue("保留草稿");
+  expect(await page.evaluate(()=>window.agentQA.run())).toBeNull();
+  await input.fill("");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.inspectionServer)).toBe("test-profile");
+  expect(await page.evaluate(()=>window.agentQA.run().currentServer)).toBeNull();
+});
+
+for (const theme of ["light","dark"]) {
+  test("inline mentions preserve typing, deletion and submitted identity in "+theme, async({page})=>{
+    await page.setViewportSize({width:360,height:650});
+    await page.goto("/tests/local-agents/index.html?api=1&theme="+theme);
+    const input=page.getByLabel("向 AI 提问");
+    await input.fill("@测试");
+    await expect(page.locator(".ai-quick-menu button")).toHaveCount(1);
+    await page.locator(".ai-quick-menu button").first().click();
+    await expect(input).toBeFocused();
+    await expect(input.locator(".ai-mention")).toHaveText("测试服务器");
+    await input.press("Backspace");
+    await expect(input).toHaveValue("");
+    await expect(input).toBeFocused();
+    await input.fill("@测试");
+    await input.press("Enter");
+    await expect(input).toBeFocused();
+    await page.keyboard.insertText("这台机器的负载");
+    await expect(input).toContainText("这台机器的负载");
+    await input.dispatchEvent("compositionstart");
+    await input.dispatchEvent("keydown",{key:"Enter",isComposing:true});
+    await input.dispatchEvent("compositionend");
+    expect(await page.evaluate(()=>window.agentQA.run())).toBeNull();
+    await page.locator(".ai-chat__composer").screenshot({path:"/tmp/duo-mention-"+theme+".png",animations:"disabled"});
+    await input.press("Enter");
+    await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.message)).toBe("@[服务器 · 测试服务器] 这台机器的负载");
+    await expect(page.locator(".ai-msg--user .ai-mention")).toHaveText("测试服务器");
+  });
+}
+
+test("adjacent mentions survive edits and switching sessions", async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&width=320px");
+  const input=page.getByLabel("向 AI 提问");
+  await input.fill("检查@测试");
+  await input.press("Enter");
+  await expect(input.locator(".ai-mention")).toHaveCount(1);
+  await page.keyboard.insertText("对比@日志");
+  await expect(page.locator(".ai-quick-menu button")).toHaveCount(1);
+  await input.press("Enter");
+  await expect(input.locator(".ai-mention")).toHaveCount(2);
+  await expect(input).toBeFocused();
+  await input.press("Shift+Enter");
+  await page.keyboard.insertText("检查状态");
+  await page.getByRole("button",{name:"新建会话",exact:true}).click();
+  await expect(input).toHaveValue("");
+  await page.getByRole("button",{name:"切换 AI 会话"}).click();
+  await page.getByRole("option",{name:"会话 1"}).click();
+  await expect(input.locator(".ai-mention")).toHaveCount(2);
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.message)).toBe("检查@[服务器 · 测试服务器] 对比@[终端 · 日志窗口] \n检查状态");
+});
+
+test("request error details support selection and copying",async({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.copiedError=text;}}}));
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px&theme=light");
+  await page.getByLabel("向 AI 提问").fill("检查负载");
+  await page.getByRole("button",{name:"发送",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>!!window.agentQA.run())).toBe(true);
+  const details={httpStatus:502,apiUrl:"https://example.invalid/v1/responses",responseError:{message:"fixture failure"}};
+  await page.evaluate(details=>window.agentQA.sendEvent({kind:"error",message:"模型请求失败",details}),details);
+  await page.getByText("查看错误详情（已脱敏）").click();
+  const pre=page.getByLabel("脱敏错误详情");
+  await expect(pre).toHaveCSS("user-select","text");
+  await page.getByRole("button",{name:"复制错误详情"}).click();
+  await expect(page.getByRole("button",{name:"已复制"})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>window.copiedError)).toBe("模型请求失败\n\n"+JSON.stringify(details,null,2));
+  await page.locator(".ai-msg--error").screenshot({path:"/tmp/duo-request-error.png",animations:"disabled"});
+});
+
+test("general shortcuts prepare editable requests in planning mode",async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&width=380px");
+  const input=page.getByLabel("向 AI 提问");
+  await page.getByRole("button",{name:"仅规划",exact:true}).click();
+  for (const name of ["总结","翻译","润色","代码解释","方案比较"]) {
+    await input.fill("/"+name);
+    await input.press("Enter");
+    expect(await page.evaluate(()=>window.agentQA.run())).toBeNull();
+    await expect(input).not.toHaveValue("/"+name);
+  }
+  await input.fill("/翻译");
+  await input.press("Enter");
+  await input.press("End");
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.planOnly)).toBe(true);
+  expect(await page.evaluate(()=>window.agentQA.run().message)).toContain("保留原意");
+});

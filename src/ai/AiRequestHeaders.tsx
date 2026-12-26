@@ -2,11 +2,11 @@ import type { AiRequestHeader } from "../models/ai";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 
-export function AiRequestHeaders({ headers, onChange }: { headers: AiRequestHeader[]; onChange: (headers: AiRequestHeader[]) => void }) {
+export function AiRequestHeaders({ headers, onChange, hint }: { hint?: string; headers: AiRequestHeader[]; onChange: (headers: AiRequestHeader[]) => void }) {
   const patch = (id: string, change: Partial<AiRequestHeader>) => onChange(headers.map((header) => header.id === id ? { ...header, ...change } : header));
   return <div className="ai-request-headers">
     <span>额外请求头</span>
-    <span className="settings-field__hint">用于测试连接、获取模型及对话请求；同名头会覆盖默认值。保存后不回显值，留空保持已保存的值。</span>
+    <span className="settings-field__hint">{hint ?? "用于测试连接、获取模型及对话请求；同名头会覆盖默认值。保存后不回显值，留空保持已保存的值。"}</span>
     {headers.map((header, index) => <div className="ai-request-headers__row" key={header.id}>
       <label className="field">名称
         <input aria-label={`请求头 ${index + 1} 名称`} autoComplete="off" spellCheck={false} placeholder="X-Custom-Header" value={header.name} onChange={(event) => patch(header.id, { name: event.currentTarget.value })} />

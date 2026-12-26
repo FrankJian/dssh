@@ -97,8 +97,58 @@ pub async fn ai_list_models(
     Ok(models)
 }
 
-/// Start a ReAct agent run. Events are streamed back over the `ai-event`
-/// channel; the run is identified by `request.run_id`.
+use crate::storage::mcp::{Reference, Service};
+
+fn check_mcp(webview: &Webview, state: &AppState) -> AppResult<()> {
+    browser::trusted(webview)?;
+    if state.app_lock.status()?.locked {
+        return Err(AppError::new("app_locked", "请先解锁 Duo SSH。"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_mcp_list(webview: Webview, state: State<'_, AppState>) -> AppResult<Vec<Service>> {
+    check_mcp(&webview, &state)?;
+    let owned = state.inner().clone();
+    super::blocking(move || owned.profiles.mcp_list()).await
+}
+#[tauri::command]
+pub async fn ai_mcp_save(
+    webview: Webview,
+    state: State<'_, AppState>,
+    service: Service,
+) -> AppResult<Service> {
+    check_mcp(&webview, &state)?;
+    let owned = state.inner().clone();
+    super::blocking(move || owned.profiles.mcp_save(service)).await
+}
+#[tauri::command]
+pub async fn ai_mcp_delete(
+    webview: Webview,
+    state: State<'_, AppState>,
+    reference: Reference,
+) -> AppResult<()> {
+    check_mcp(&webview, &state)?;
+    let owned = state.inner().clone();
+    super::blocking(move || owned.profiles.mcp_delete(reference)).await
+}
+#[tauri::command]
+pub async fn ai_mcp_tools(
+    webview: Webview,
+    state: State<'_, AppState>,
+    service: Service,
+) -> AppResult<Vec<String>> {
+    check_mcp(&webview, &state)?;
+    let owned = state.inner().clone();
+    let selection = super::blocking(move || owned.profiles.mcp_preview(service)).await?;
+    check_mcp(&webview, &state)?;
+    crate::ai::mcp::Server::connect(&selection, 0)
+        .await
+        .map(|server| server.names())
+        .map_err(|e| AppError::new("ai_mcp", e))
+}
+
 #[tauri::command]
 pub async fn ai_send_message(
     window: WebviewWindow,
@@ -107,6 +157,9 @@ pub async fn ai_send_message(
     request: AiSendMessageRequest,
 ) -> AppResult<()> {
     browser::trusted(&webview)?;
+    if state.app_lock.status()?.locked {
+        return Err(AppError::new("app_locked", "请先解锁 Duo SSH。"));
+    }
     if request.run_id.is_empty() || request.run_id.len() > 128 {
         return Err(AppError::new("ai_run", "无效的 AI 运行标识。"));
     }

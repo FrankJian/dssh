@@ -1,3 +1,4 @@
+import { BackspaceAcceleration } from "./backspaceAcceleration";
 import { createTerminalSearchHit } from "./terminalSearchHit";
 import { RESTORE_CURSOR } from "./terminalRecovery";
 import { getTerminalScrollback, subscribeTerminalScrollback } from "../settings/terminalScrollbackStore";
@@ -658,7 +659,18 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
   const dataDisposable = terminal.onData(handleTerminalData);
 
+  const backspaceAcceleration = new BackspaceAcceleration();
+  const resetBackspaceAcceleration = () => backspaceAcceleration.reset();
+  const releaseBackspace = (event: KeyboardEvent) => {
+    if (event.key === "Backspace") resetBackspaceAcceleration();
+  };
+  host.addEventListener("focusout", resetBackspaceAcceleration);
+  host.addEventListener("compositionstart", resetBackspaceAcceleration);
+  window.addEventListener("blur", resetBackspaceAcceleration);
+  window.addEventListener("keyup", releaseBackspace);
+
   terminal.attachCustomKeyEventHandler((event) => {
+    const deleteCount = backspaceAcceleration.count(event, !replaying && terminal.buffer.active.type === "normal");
     if (event.type !== "keydown") return true;
     // Some IMEs keep the physical key code for candidate navigation. xterm
     // treats a non-229 key as the end of composition and sends it to the PTY.
@@ -675,10 +687,18 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     }
 
     if (props.onKey?.(event)) {
+      resetBackspaceAcceleration();
       event.preventDefault();
       event.stopPropagation();
       commandInput.reset();
       hideSuggestions();
+      return false;
+    }
+
+    if (deleteCount > 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleTerminalData("\x7f".repeat(deleteCount));
       return false;
     }
 
@@ -1109,6 +1129,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       return;
     }
     // xterm emits focus-out only if the CLI enabled DECSET 1004.
+    resetBackspaceAcceleration();
     cancelWheel();
     resolution?.removeEventListener("change", onResolutionChange);
     terminal.blur();
@@ -1146,6 +1167,10 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     window.removeEventListener("resize", onWindowResize);
     window.removeEventListener("dssh:command-completion-settings", onCompletionSettingChange);
     window.removeEventListener("storage", onCompletionSettingChange);
+    host.removeEventListener("focusout", resetBackspaceAcceleration);
+    host.removeEventListener("compositionstart", resetBackspaceAcceleration);
+    window.removeEventListener("blur", resetBackspaceAcceleration);
+    window.removeEventListener("keyup", releaseBackspace);
     window.removeEventListener(commandHistoryClearedEvent, onHistoryCleared);
     unsubscribeOutput?.();
     searchHit.clear();

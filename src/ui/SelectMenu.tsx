@@ -17,6 +17,8 @@ export interface SelectMenuOption {
 
 interface SelectMenuProps {
   ariaLabel: string;
+  /** Compact text for the closed trigger. Search and tooltip keep the full label. */
+  triggerLabel?: string;
   className?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
@@ -67,6 +69,7 @@ function fuzzyMatchTier(query: string, option: SelectMenuOption): number | null 
  */
 export function SelectMenu({
   ariaLabel,
+  triggerLabel,
   className,
   disabled = false,
   onChange,
@@ -243,7 +246,7 @@ export function SelectMenu({
         title={selected?.label}
         type="button"
       >
-        <span>{selected?.label ?? "暂无选项"}</span>
+        <span>{triggerLabel ?? selected?.label ?? "暂无选项"}</span>
         <Icon name="chevron-down" height="14" width="14" />
       </button>
       {open && canOpen ? layer.render(

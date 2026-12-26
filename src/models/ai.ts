@@ -136,7 +136,24 @@ export type AiQuestionAnswer =
 
 export const MAX_AI_QUESTION_ANSWER_LENGTH = 2000;
 
-export interface AiSendMessageRequest {
+export interface AiTurnExtras {
+  inspectionServer?: string;
+  stream?: boolean;
+  preference?: string;
+  image?: { mime: string; data: string };
+}
+export interface McpSelection { id: string; revision: string }
+export interface McpService extends McpSelection {
+  name: string;
+  url: string;
+  tools: string[];
+  headers: AiRequestHeader[];
+  args?: string[] | null;
+}
+
+export interface AiSendMessageRequest extends AiTurnExtras {
+  planOnly?: boolean;
+  mcp?: McpSelection[];
   runId: string;
   localAgent?: boolean;
   conversationId: string;
@@ -151,6 +168,7 @@ export interface AiSendMessageRequest {
 
 /** Streamed agent events (discriminated by `kind`). Mirrors the Rust `AiEvent`. */
 export type AiEvent =
+  | { kind: "preview"; runId: string; step: number; tokens: number; text: string }
   | { kind: "localText"; runId: string; messageId: string; text: string; finalMessage: boolean }
   | { kind: "assistant"; runId: string; text: string }
   | {

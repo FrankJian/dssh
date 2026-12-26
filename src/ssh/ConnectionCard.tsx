@@ -26,8 +26,7 @@ export function ConnectionCard({
   const actionLabel = jumpserver ? "打开资产" : type === "sftp" ? "打开 SFTP" : type === "smb" ? (isMacOS ? "在 Finder 中打开" : "映射并打开") : "连接";
   const visibleTagCount = variant === "grid" ? 2 : 4;
   const address = jumpserver ? profile.coreUrl : isSmbProfile(profile) ? smbConnectionAddress(profile) : `${profile.username}@${profile.host}:${profile.port}`;
-  const details = <>
-    <ConnectionAddress address={address} />
+  const metadata = <>
     {profile.folder ? <span className="conn-card__folder" title={profile.folder}>
       <Icon name="folder" width="12" height="12" /><span>{profile.folder}</span>
     </span> : null}
@@ -53,13 +52,16 @@ export function ConnectionCard({
             <span className="conn-card__name" title={profile.name}>{profile.name}</span>
             {variant === "grid" ? <span className="conn-card__type">{typeLabel}</span> : null}
           </div>
-          {variant === "list" ? details : null}
+          {variant === "list" ? <ConnectionAddress address={address} /> : null}
         </div>
-
+        {variant === "list" && (profile.folder || (isRdpProfile(profile) && profile.skipCertificateVerification)) ? (
+          <div className="conn-card__metadata">{metadata}</div>
+        ) : null}
       </div>
 
       {variant === "grid" ? <div className="conn-card__details">
-        {details}
+        <ConnectionAddress address={address} />
+        {metadata}
         {profile.description ? <p className="conn-card__description" title={profile.description}>{profile.description}</p> : null}
       </div> : null}
 

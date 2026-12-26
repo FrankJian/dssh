@@ -8,6 +8,7 @@ import { useWorkspaceConnectionBackgrounds } from "./useWorkspaceConnectionBackg
 import { useWorkspaceTabMotion } from "./useWorkspaceTabMotion";
 import { handleMenuNavigation } from "../ui/menuNavigation";
 import { getWorkspaceTabWidth, subscribeWorkspaceTabWidth } from "../settings/workspaceTabWidthStore";
+import { containsIpAddress } from "./workspaceTabTitle";
 
 export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor" | "database";
 
@@ -24,6 +25,7 @@ export interface WorkspaceTabItem {
   active: boolean;
   /** True while the surface is running a terminal command or database query. */
   running?: boolean;
+  terminalConnected?: boolean;
   attention?: boolean;
   detachable?: boolean;
 }
@@ -42,10 +44,10 @@ interface WorkspaceTabStripProps {
   onReorder?: (draggedId: string, targetId: string, side: TabDropSide) => void;
 }
 
-function TabKindIcon({ icon, running = false, kind }: Pick<WorkspaceTabItem, "icon" | "running" | "kind">) {
+function TabKindIcon({ icon, running = false, kind, completed = false }: Pick<WorkspaceTabItem, "icon" | "running" | "kind"> & { completed?: boolean }) {
   const [sustained, setSustained] = useState(false);
   useEffect(() => {
-    if (!running) {
+    if (!running || kind !== "database") {
       setSustained(false);
       return;
     }
@@ -53,11 +55,11 @@ function TabKindIcon({ icon, running = false, kind }: Pick<WorkspaceTabItem, "ic
     // accessible status still use the immediate command activity signal.
     const timer = window.setTimeout(() => setSustained(true), 300);
     return () => window.clearTimeout(timer);
-  }, [running]);
+  }, [running, kind]);
   return <span
     className="tab__kind-icon"
     title={running ? kind==="database"?"查询正在运行":"命令正在运行" : undefined}
-  ><Icon name={icon} className={running && sustained ? "is-running" : undefined} /></span>;
+  ><Icon name={icon} className={kind === "database" && running && sustained ? "is-running" : undefined} />{completed ? <span className="tab__completion-dot" aria-hidden="true" title="任务已完成" /> : null}</span>;
 }
 
 function TabTitle({ value, description }: { value: string; description?: string }) {
@@ -108,9 +110,25 @@ export function WorkspaceTabStrip({
   onReorder,
   onRegroup,
 }: WorkspaceTabStripProps) {
+  const previousRunning = useRef(new Set<string>());
+  const [completedTabs, setCompletedTabs] = useState<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    const previous = previousRunning.current;
+    previousRunning.current = new Set(tabs.filter(tab => tab.running).map(tab => tab.id));
+    setCompletedTabs(current => {
+      const next = new Set<string>();
+      for (const tab of tabs) {
+        if ((tab.kind === "ssh" || tab.kind === "local") && !tab.active
+          && !tab.running && tab.terminalConnected !== false
+          && (current.has(tab.id) || previous.has(tab.id))) next.add(tab.id);
+      }
+      return next.size === current.size && [...next].every(id => current.has(id)) ? current : next;
+    });
+  }, [tabs]);
   const tabWidth = useSyncExternalStore(subscribeWorkspaceTabWidth, getWorkspaceTabWidth);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renameWidth, setRenameWidth] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTriggerRef = useRef<HTMLDivElement | null>(null);
@@ -154,8 +172,7 @@ export function WorkspaceTabStrip({
     if (!strip || strip.querySelector(".is-dragging")) return;
     const viewport = strip.getBoundingClientRect();
     const bounds = tab.getBoundingClientRect();
-    // The corner close badge extends into the strip's padding. Include that
-    // space when revealing a tab, rather than leaving its badge clipped.
+    // Leave a small gutter around the revealed tab and its inline controls.
     const gutter = parseFloat(getComputedStyle(strip).paddingInlineEnd) || 0;
     const rightOverflow = bounds.right + gutter - viewport.right;
     if (closeEdgeOnly) {
@@ -273,6 +290,9 @@ export function WorkspaceTabStrip({
   }, [contextMenu]);
 
   function beginRename(tab: WorkspaceTabItem) {
+    const element = [...(stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])]
+      .find((item) => item.dataset.tabId === tab.id);
+    setRenameWidth(element?.getBoundingClientRect().width ?? null);
     setEditingTabId(tab.id);
     setRenameValue(tab.renameValue);
   }
@@ -282,6 +302,7 @@ export function WorkspaceTabStrip({
     if (name && name !== tab.renameValue) {
       onRename(tab, name);
     }
+    setRenameWidth(null);
     setEditingTabId(null);
   }
 
@@ -311,16 +332,19 @@ export function WorkspaceTabStrip({
       </span> : null}
       {tabs.map((tab, tabIndex) => (
         <div
-          aria-label={`${tab.attention ? "需要处理，" : ""}${tab.title}${(tab.connectionKey||tab.kind==="database") && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${tab.running ? tab.kind==="database"?"，查询正在运行":"，命令正在运行" : ""}`}
+          aria-label={`${tab.attention ? "需要处理，" : ""}${tab.title}${(tab.connectionKey||tab.kind==="database") && tab.sourceLabel ? `，${tab.sourceLabel}` : ""}${completedTabs.has(tab.id) ? "，任务已完成" : ""}${tab.running ? tab.kind==="database"?"，查询正在运行":"，命令正在运行" : ""}`}
           aria-selected={tab.active}
           data-tab-id={tab.id}
-          style={{ order: tabIndex * 2 }}
+          style={{
+            order: tabIndex * 2,
+            ...(editingTabId === tab.id && renameWidth !== null ? { width: renameWidth } : null),
+          }}
           data-connection-key={tab.connectionKey}
           data-drop-side={drag.target?.id === tab.id ? drag.target.side : undefined}
           title={tab.description ?? (tab.sourceLabel ? `${tab.sourceLabel} · ${tab.title}` : tab.title)}
           className={`tab ${tab.active ? "is-active" : ""} ${
             drag.target?.id === tab.id ? "is-drop-target" : ""
-          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${groupingEnabled && tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
+          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${containsIpAddress(tab.title) ? "tab--address" : ""} ${groupingEnabled && tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
             .replace(/\s+/g, " ")
             .trim()}
           draggable={false}
@@ -382,7 +406,8 @@ export function WorkspaceTabStrip({
           tabIndex={0}
         >
           {tab.attention ? <span className="agent-attention-indicator" title="编程智能体需要处理" aria-hidden="true">!</span> : null}
-          <TabKindIcon icon={tab.icon} running={tab.running} kind={tab.kind} />
+          {tab.running && (tab.kind === "ssh" || tab.kind === "local") ? <span className="tab__running-border" aria-hidden="true" /> : null}
+          <TabKindIcon icon={tab.icon} running={tab.running} kind={tab.kind} completed={completedTabs.has(tab.id)} />
           {editingTabId === tab.id ? (
             <input
               aria-label="标签名称"
@@ -400,6 +425,7 @@ export function WorkspaceTabStrip({
                   commitRename(tab);
                 } else if (event.key === "Escape") {
                   event.preventDefault();
+                  setRenameWidth(null);
                   setEditingTabId(null);
                 }
               }}
@@ -426,7 +452,7 @@ export function WorkspaceTabStrip({
               }
             }}
             role="button"
-            tabIndex={0}
+            tabIndex={tab.active ? 0 : -1}
             title="关闭"
           >
             <Icon name="close" height="13" width="13" />

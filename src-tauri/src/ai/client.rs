@@ -12,6 +12,7 @@ use crate::{
     models::ai::{AiProtocol, AiProviderConfig},
 };
 
+type Preview<'a> = &'a (dyn Fn(String) + Sync);
 const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const MODEL_REQUEST_BUDGET: Duration = Duration::from_secs(600);
 const MAX_MODEL_ATTEMPTS: u32 = 3;
@@ -81,12 +82,23 @@ impl AiClient {
         request: ChatRequest,
         options: Option<&ChatOptions>,
     ) -> AppResult<ChatResponse> {
+        self.exec_turn(model, request, options, None).await
+    }
+
+    pub async fn exec_turn(
+        &self,
+        model: &str,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+        preview: Option<Preview<'_>>,
+    ) -> AppResult<ChatResponse> {
         self.exec_chat_with_limits(
             model,
             request,
             options,
             MODEL_ATTEMPT_TIMEOUT,
             MODEL_REQUEST_BUDGET,
+            preview,
         )
         .await
     }
@@ -98,6 +110,7 @@ impl AiClient {
         options: Option<&ChatOptions>,
         attempt_timeout: Duration,
         request_budget: Duration,
+        preview: Option<Preview<'_>>,
     ) -> AppResult<ChatResponse> {
         let started = tokio::time::Instant::now();
         let deadline = started + request_budget;
@@ -106,7 +119,7 @@ impl AiClient {
             let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
             let outcome = tokio::time::timeout_at(
                 attempt_deadline.min(deadline),
-                self.exec_once(model, request.clone(), options),
+                self.exec_once(model, request.clone(), options, preview),
             )
             .await;
             let mut error = match outcome {
@@ -114,7 +127,7 @@ impl AiClient {
                     if let Some(body) = response
                         .captured_raw_body
                         .as_ref()
-                        .filter(|body| body.get("error").is_some())
+                        .filter(|body| body.get("error").is_some_and(|error| !error.is_null()))
                     {
                         super::failure::http(
                             200,
@@ -163,6 +176,7 @@ impl AiClient {
         model: &str,
         request: ChatRequest,
         options: Option<&ChatOptions>,
+        preview: Option<Preview<'_>>,
     ) -> AppResult<ChatResponse> {
         if let Some(native) = &self.native {
             return native.exec_chat(model, request, options).await;
@@ -192,6 +206,51 @@ impl AiClient {
             .extra_headers
             .get_or_insert_with(Default::default)
             .merge(headers);
+        if let Some(show) = preview {
+            use futures::StreamExt;
+            use genai::chat::ChatStreamEvent;
+            let options = options
+                .with_capture_content(true)
+                .with_capture_tool_calls(true)
+                .with_capture_reasoning_content(true)
+                .with_capture_usage(true);
+            let mut res = self
+                .genai
+                .exec_chat_stream(model, request, Some(&options))
+                .await
+                .map_err(super::failure::sdk)?;
+            let mut text = String::new();
+            let mut last = std::time::Instant::now();
+            while let Some(event) = res.stream.next().await {
+                match event.map_err(super::failure::sdk)? {
+                    ChatStreamEvent::Chunk(chunk) => {
+                        let first = text.is_empty();
+                        text.push_str(&chunk.content);
+                        if first || last.elapsed() >= Duration::from_millis(60) {
+                            show(text.clone());
+                            last = std::time::Instant::now();
+                        }
+                    }
+                    ChatStreamEvent::End(end) => {
+                        return Ok(ChatResponse {
+                            content: end.captured_content.unwrap_or_default(),
+                            reasoning_content: end.captured_reasoning_content,
+                            model_iden: res.model_iden.clone(),
+                            provider_model_iden: res.model_iden,
+                            stop_reason: end.captured_stop_reason,
+                            usage: end.captured_usage.unwrap_or_default(),
+                            captured_raw_body: None,
+                            response_id: end.captured_response_id,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            return Err(AppError::new(
+                "ai_stream",
+                "流式响应提前结束，请重试或关闭流式输出。",
+            ));
+        }
         self.genai
             .exec_chat(model, request, Some(&options))
             .await
@@ -305,6 +364,40 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
+    async fn streamed_preview_captures_answer_and_tool_arguments() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 8192];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let first = json!({"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"检查"},"finish_reason":null}]});
+            let last = json!({"model":"test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
+            let body = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        });
+        let provider: AiProviderConfig=serde_json::from_value(json!({"id":"test","label":"Test","presetId":"custom","baseUrl":format!("http://{address}/v1/"),"model":"test","kind":"openai-completions"})).unwrap();
+        let client = build_client(&provider).unwrap();
+        let seen = std::sync::Mutex::new(String::new());
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.exec_turn(
+                "test",
+                ChatRequest::from_user("test"),
+                None,
+                Some(&|s| *seen.lock().unwrap() = s),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(seen.into_inner().unwrap(), "检查");
+        assert_eq!(reply.first_text(), Some("检查"));
+        assert_eq!(reply.into_tool_calls()[0].fn_name, "lookup");
+    }
+
+    #[tokio::test]
     async fn a_stalled_model_request_can_recover_without_leaving_the_total_budget() {
         for recover in [true, false] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -343,6 +436,7 @@ mod tests {
                     } else {
                         Duration::from_millis(100)
                     },
+                    None,
                 )
                 .await;
             if recover {
@@ -517,7 +611,7 @@ mod tests {
                         (AiProtocol::Completions, 0) => json!({"model":"ambiguous-model","choices":[{"message":{"role":"assistant","reasoning_content":"retain exact tool reasoning","tool_calls":[{"id":"call_1","type":"function","function":{"name":"inspect_host","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
                         (AiProtocol::Completions, _) => json!({"model":"ambiguous-model","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}),
                         (AiProtocol::Responses, 0) => json!({"id":"resp_1","model":"ambiguous-model","status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-test-blob","summary":[]},{"type":"function_call","call_id":"call_1","name":"inspect_host","arguments":"{}"}]}),
-                        (AiProtocol::Responses, _) => json!({"id":"resp_2","model":"ambiguous-model","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}),
+                        (AiProtocol::Responses, _) => json!({"id":"resp_2","model":"ambiguous-model","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}),
                         (AiProtocol::Anthropic, 0) => json!({"model":"ambiguous-model","role":"assistant","content":[{"type":"thinking","thinking":"private test reasoning","signature":"opaque-test-signature"},{"type":"redacted_thinking","data":"opaque-redacted-block"},{"type":"tool_use","id":"call_1","name":"inspect_host","input":{}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}),
                         (AiProtocol::Anthropic, _) => json!({"model":"ambiguous-model","role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}),
                     }.to_string().replace("call_1", &format!("call_{}", turn + 1));

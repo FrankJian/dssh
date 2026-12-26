@@ -28,6 +28,22 @@ test("mixed connection rows align at wide and narrow sizes", async ({ page }, te
     expect(row.fits).toBe(true);
   }
   await list.screenshot({ path: testInfo.outputPath("connection-list.png") });
+  const search = page.getByRole("textbox", { name: "搜索连接" });
+  await search.fill("构建产物");
+  await expect(rows).toHaveCount(1);
+  const offsets = await rows.first().evaluate(row => {
+    const center = element => {
+      const rect = element.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    return [...row.querySelectorAll(".conn-card__icon, .conn-card__title, .conn-card__type, .conn-card__connect, .conn-card__tools")]
+      .map(element => Math.abs(center(element) - center(row)));
+  });
+  expect(offsets).toHaveLength(5);
+  expect(Math.max(...offsets)).toBeLessThan(1);
+  await page.locator(".session-manager__main").screenshot({ path: testInfo.outputPath("single.png") });
+  await page.getByRole("button", { name: "清除搜索" }).click();
+  await expect(rows).toHaveCount(4);
   await page.setViewportSize({ width: 2240, height: 1000 });
   const external = await measure();
   for (const row of external) {

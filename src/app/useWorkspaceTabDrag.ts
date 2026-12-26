@@ -128,13 +128,9 @@ export function useWorkspaceTabDrag(
       };
       frame.current = requestAnimationFrame(tick);
     }
-    function move(event: PointerEvent) {
-      const drag = dragRef.current;
-      if (!drag || drag.pointerId !== event.pointerId) return;
-      if (!(event.buttons & 1) || !latest.current.onReorder) { clear(); return; }
-      const starting = !drag.active;
+    function activate(drag: TabDrag, event: PointerEvent) {
       if (!drag.active) {
-        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return false;
         drag.active = true;
         suppressClickRef.current = true;
         for (const animation of drag.element.getAnimations()) animation.cancel();
@@ -145,13 +141,25 @@ export function useWorkspaceTabDrag(
         setTarget(initial);
         Object.assign(drag.element.style, { position: "absolute", left: `${bounds.left}px`, top: `${bounds.top}px`, width: `${bounds.width}px`, height: `${bounds.height}px`, marginLeft: "0px" });
         setDraggedId(drag.id);
-        drag.element.setPointerCapture(drag.pointerId);
       }
-      event.preventDefault();
+      return true;
+    }
+    function updatePosition(drag: TabDrag, event: PointerEvent) {
       point.current = { x: event.clientX, y: event.clientY };
       moveFloatingTab();
       if (event.clientX !== drag.previousX) drag.direction = Math.sign(event.clientX - drag.previousX);
       drag.previousX = event.clientX;
+    }
+    function move(event: PointerEvent) {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (!latest.current.onReorder || (!(event.buttons & 1) && drag.active)) { clear(); return; }
+      if (!(event.buttons & 1)) return;
+      const starting = !drag.active;
+      if (!activate(drag, event)) return;
+      if (starting) drag.element.setPointerCapture(drag.pointerId);
+      event.preventDefault();
+      updatePosition(drag, event);
       if (!starting) locateTarget(event.clientX, event.clientY);
       // Restart with the current direction and speed when the pointer moves.
       stopScroll();
@@ -162,7 +170,11 @@ export function useWorkspaceTabDrag(
       if (!drag || drag.pointerId !== event.pointerId) return;
       const viewport = stripRef.current?.getBoundingClientRect();
       const within = viewport && event.clientX >= viewport.left && event.clientX <= viewport.right && event.clientY >= viewport.top && event.clientY <= viewport.bottom;
-      const destination = drag.active && within ? locateTarget(event.clientX, event.clientY) : null;
+      let destination: DropTarget | null = null;
+      if (within && latest.current.onReorder && activate(drag, event)) {
+        updatePosition(drag, event);
+        destination = locateTarget(event.clientX, event.clientY);
+      }
       if (drag.active) event.preventDefault();
       clear();
       if (destination && destination.id !== drag.id && latest.current.ids.includes(drag.id) && latest.current.ids.includes(destination.id)) {

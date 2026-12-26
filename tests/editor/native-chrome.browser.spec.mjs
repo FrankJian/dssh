@@ -8,20 +8,34 @@ test('native editor chrome moves commands to titlebar and routes live owner menu
   await expect(page.getByRole('toolbar', { name: '编辑器标题栏操作' })).toBeVisible();
   await expect(page.getByRole('toolbar', { name: '编辑器工具栏' })).toHaveCount(0);
   const chromeLayout = await page.evaluate(() => {
-    const tabs = [...document.querySelectorAll('.titlebar__workspace .tab')].map((tab) => tab.getBoundingClientRect());
+    const tabElements = [...document.querySelectorAll('.titlebar__workspace .tab')];
+    const tabs = tabElements.map((tab) => tab.getBoundingClientRect());
+    const address = tabElements.find((tab) => tab.querySelector('.tab__title-text')?.textContent === '118.31.169.7');
+    const addressLabel = address?.querySelector('.tab__title')?.getBoundingClientRect();
+    const addressText = address?.querySelector('.tab__title-text');
+    let addressFits = false;
+    if (addressLabel && addressText) {
+      const range = document.createRange();
+      range.selectNodeContents(addressText);
+      const glyph = range.getBoundingClientRect();
+      addressFits = glyph.left >= addressLabel.left - 0.5 && glyph.right <= addressLabel.right + 0.5;
+    }
     const workspace = document.querySelector('.titlebar__workspace')?.getBoundingClientRect();
     const firstAction = document.querySelector('.editor-titlebar-controls [aria-label="搜索工作区文件"]')?.getBoundingClientRect();
     const controls = document.querySelector('.editor-titlebar-controls')?.getBoundingClientRect();
     const titlebar = document.querySelector('.titlebar')?.getBoundingClientRect();
     return {
       tabWidths: tabs.map((tab) => tab.width),
+      addressFits,
       inlineStart: tabs[0]?.left,
       inlineEnd: tabs.at(-1)?.right,
       actionGap: workspace && firstAction ? firstAction.left - workspace.right : Infinity,
       controlCenterDelta: controls && titlebar ? Math.abs((controls.top + controls.bottom - titlebar.top - titlebar.bottom) / 2) : Infinity,
     };
   });
-  expect(chromeLayout.tabWidths).toEqual([150, 150, 150, 150]);
+  expect(chromeLayout.tabWidths.slice(0, 3)).toEqual([150, 150, 150]);
+  expect(chromeLayout.tabWidths[3]).toBeGreaterThan(150);
+  expect(chromeLayout.addressFits).toBe(true);
   expect(chromeLayout.inlineStart).toBeLessThan(chromeLayout.inlineEnd);
   expect(chromeLayout.actionGap).toBeGreaterThanOrEqual(23);
   expect(chromeLayout.actionGap).toBeLessThanOrEqual(32);

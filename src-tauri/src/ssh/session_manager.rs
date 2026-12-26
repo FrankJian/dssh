@@ -1658,6 +1658,11 @@ async fn connect_and_run(
             .await
             .map_err(ssh_error)?;
     }
+    // Retain this boundary in the sequenced stream so snapshots and live
+    // renderers enter the new PTY with the same screen and parser state.
+    let sink = OutputSink::new(app_handle.clone(), session_id.to_string(), output.clone());
+    sink.push(TERMINAL_CONNECTION_SCREEN);
+    sink.flush();
     emit_status(app_handle, session_id, SessionStatus::Connected, None);
     let (mut reader, mut writer) = channel.split();
     let (read_tx, mut read_rx) = mpsc::channel::<SshReadEvent>(16);
@@ -1707,7 +1712,6 @@ async fn connect_and_run(
         let _ = read_tx.send(SshReadEvent::End(end)).await;
     });
 
-    let sink = OutputSink::new(app_handle.clone(), session_id.to_string(), output.clone());
     let mut utf8_carry = Vec::new();
     let mut probe = ZmodemProbe::default();
     let mut download_probe = ZmodemDownloadProbe::default();
@@ -4017,6 +4021,10 @@ impl PendingOutput {
 /// The retained snapshot is written from the same flush, so `read_terminal` and
 /// the frontend always observe the identical byte stream.
 ///
+// Leave old alternate buffers and partial controls, reset modes and margins,
+// then clear only the visible screen. Existing scrollback remains available.
+const TERMINAL_CONNECTION_SCREEN: &str = "\x18\x1b[?1049l\x1b[!p\x1b[?7h\x1b[H\x1b[2J";
+
 /// Cloning shares the buffer: the reader and its owner can both force a flush.
 #[derive(Clone)]
 struct OutputSink {

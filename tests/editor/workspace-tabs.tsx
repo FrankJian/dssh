@@ -18,6 +18,7 @@ const initial = [ssh("A1", "A"), ssh("B1", "B"),
   { id: "browser", kind: "browser" as const, icon: "globe" as const, title: "Browser", renameValue: "Browser", active: false }];
 function Fixture() {
   const [tabs, setTabs] = useState<WorkspaceTabItem[]>(initial);
+  const [disconnected, setDisconnected] = useState<ReadonlySet<string>>(new Set());
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
   const { confirmClose, closeDialog } = useTerminalCloseGuard(running);
   const [active, setActive] = useState("A1");
@@ -28,7 +29,7 @@ function Fixture() {
   const order = reconcileWorkspaceTabOrder(tabOrder, tabs);
   const key = JSON.stringify(order);
   useLayoutEffect(() => syncTabOrder(order), [key, syncTabOrder]);
-  const ordered = order.map(id => ({ ...tabs.find(tab => tab.id === id)!, active: id === active }));
+  const ordered = order.map(id => ({ ...tabs.find(tab => tab.id === id)!, active: id === active, running: running.has(id), terminalConnected: !disconnected.has(id) }));
   const close = (ids: string[]) => setTabs(current => current.filter(tab => !ids.includes(tab.id)));
   const closeMany = async (items: WorkspaceTabItem[]) => {
     for (const tab of items) if (await confirmClose([tab.id], tab.title)) close([tab.id]);
@@ -36,6 +37,7 @@ function Fixture() {
   Object.assign(window, { tabFixture: {
     add: (connection = "A") => { const id = `${connection}${sequence++}`; setTabs(current => [...current, ssh(id, connection)]); },
     running: (ids: string[]) => setRunning(new Set(ids)),
+    disconnected: (ids: string[]) => setDisconnected(new Set(ids)),
     close, unmount: () => setMounted(false), redraw: () => redraw(value => value + 1),
     palette: palette.setPaletteColor, active, order,
   } });

@@ -92,7 +92,10 @@ pub fn sdk(error: genai::Error) -> AppError {
             response_body,
             ..
         } => {
-            if response_body.get("error").is_some() {
+            if response_body
+                .get("error")
+                .is_some_and(|error| !error.is_null())
+            {
                 http(200, &HeaderMap::new(), &response_body.to_string())
             } else {
                 protocol(cause)

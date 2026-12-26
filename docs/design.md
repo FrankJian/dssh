@@ -26,7 +26,7 @@
 - Avoid unnecessary helper labels and explanations. Let grouping, alignment, control labels, and visible states explain the interface; keep copy when it changes a decision, prevents a mistake, or communicates a non-obvious consequence.
 
 ## Color and material direction
-- Use the default soft mineral surfaces, sea-glass interaction color, and restrained warm detail as the visual baseline. Custom app colors must update surfaces, text, borders, and states together; do not tint only the accent.
+- Use neutral mineral surfaces and sea-glass interaction color as the default. Give navigation a slightly different surface from the canvas, use a lightness change for selected rows, and reserve accent color for focus, selected icons, and primary actions. Custom app colors update surfaces, text, borders, and states together.
 - Treat appearance (light/dark/system), app palette, and terminal color scheme as distinct settings. Every app palette needs light and dark token variants, accessible state colors, and a solid-surface fallback.
 - Use a restrained Liquid Glass control plane: coherent nested corners, translucent stable chrome, navigation, menus and overlays, with a fine stationary highlight. Keep it restrained and legible; terminal, Monaco, remote desktops, and long scrolling content remain stable, near-opaque surfaces. Do not stack blur layers without a clear hierarchy.
 

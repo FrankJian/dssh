@@ -211,10 +211,13 @@ button.tools-workspace__category[data-current="true"] {
 }
 
 .tools-workspace__item[aria-current] {
-  border-color: var(--border-subtle);
-  background: var(--bg-selected);
-  color: var(--accent-strong);
+  background: var(--chrome-selection);
+  color: var(--text-strong);
   font-weight: 600;
+}
+
+@media (forced-colors: active) {
+  .tools-workspace__item[aria-current] { border-color: Highlight; }
 }
 
 .tools-workspace__empty {

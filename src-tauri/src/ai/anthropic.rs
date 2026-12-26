@@ -62,7 +62,7 @@ impl AnthropicClient {
         }
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|error| super::failure::protocol(error.to_string()))?;
-        if body.get("error").is_some() {
+        if body.get("error").is_some_and(|error| !error.is_null()) {
             return Err(super::failure::http(
                 status.as_u16(),
                 &headers,
@@ -133,6 +133,10 @@ pub(super) fn prepare_payload(
                     ContentPart::Text(text) => json!({"type":"text", "text":text}),
                     ContentPart::ToolCall(call) => json!({"type":"tool_use", "id":call.call_id, "name":call.fn_name, "input":call.fn_arguments}),
                     ContentPart::ToolResponse(result) => json!({"type":"tool_result", "tool_use_id":result.call_id, "content":result.content}),
+                    ContentPart::Binary(image) => match image.source {
+                        genai::chat::BinarySource::Base64(data)=>json!({"type":"image","source":{"type":"base64","media_type":image.content_type,"data":data.as_ref()}}),
+                        _=>return Err(AppError::new("ai_protocol_error","只支持本地图片。"))
+                    },
                     ContentPart::Custom(part) => part.data,
                     _ => return Err(AppError::new("ai_protocol_error", "当前助手仅支持文本与工具调用。")),
                 });

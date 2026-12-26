@@ -102,3 +102,17 @@ Chromium/WebKit 针对性 4 项通过：在普通/分组模式、1280px 深色�
 Windows 上 `pnpm exec playwright test --config playwright.editor.config.ts workspace-tabs.browser.spec.mjs` 31/31 通过；新增无悬浮、移出图标后持续可见及 Tab / Enter 关闭检查，保留原拖动、关闭确认、窄窗、组背景与滚动边缘回归。已查看深色 1280 宽和浅色自定义色 490 宽的截图，叉号完整清晰，未挤压 IPv4 标签文字。类型检查、生产构建及变更严格校验通过。
 
 上述为 Chromium fixture 验证；macOS / Windows 正式安装包、独立窗口及减少透明度的原生观察仍未完成。
+
+## 标签内右侧关闭按钮（2026-12-25）
+
+关闭按钮从右上角覆盖式角标改为标签内右侧的固定 28×28px 操作区，按钮与标题垂直居中，标签尾部保留 4px 内边距使叉号靠近右缘。所有标签始终预留该区域，标题只占剩余宽度，长标题在操作区前截断；所有标签（包括活动标签）默认隐藏关闭按钮，鼠标悬浮任一标签时显示，移出后隐藏。显隐只改变透明度和指针命中，不改变标签、标题或按钮的位置；被滚动裁剪时仍隐藏半截叉号。活动标签的关闭按钮保留键盘焦点入口，Tab 聚焦后显示，Enter 或 Space 关闭；非活动标签的关闭按钮不进入 Tab 顺序。
+
+Chromium 标签回归 31 项通过，覆盖鼠标点击激活后移开隐藏、默认激活项隐藏、悬浮任一标签才显示、标题显隐前后位置一致、长 IPv4 标题在按钮前截断、28×28px 热区点击叉号外区域、关闭与拖动隔离、键盘 Tab / Enter、滚动裁剪、连接分组及所有既有拖动与宽度用例。已查看 1280px 深色和 490px 浅色暖色窄窗的悬浮截图（`/tmp/duo-workspace-tabs-close-hover-*.png`）及长标题截图（`/tmp/duo-workspace-tabs-ip-*.png`），激活标签默认不显示关闭按钮，悬浮标签的按钮靠右且不遮挡标题。`pnpm exec tsc --noEmit`、`pnpm build`、OpenSpec 严格校验及 `git diff --check` 通过；构建保留既有大 chunk 提示。原生窗口与跨平台实机点击仍待验收。
+
+## 标签完整显示 IP 地址（2026-12-26）
+
+标题包含完整 IPv4 或 IPv6 地址的标签（默认 SSH 地址标题、`SFTP · 地址`、带括号/zone/端口上下文的地址，以及重命名后的地址标题）以设定宽度为下限，仅按文字内容加宽到完整显示地址；普通标签保持 150px 默认等宽，无地址的超长名称继续在关闭操作区前截断并悬浮滚动。地址识别位于 `app/workspaceTabTitle.ts`，有效 IPv4（各段不超过 255）与压缩/完整/带点分后缀的 IPv6 才加宽，部分地址、越界地址、域名和普通文本不触发；`root@118.31.169.7:22` 等带账号或端口的标题仍识别其中的完整地址。关闭按钮仍固定 28×28px 且显隐不移动标题；重命名开始时记录标签当前宽度，输入与 Escape 不改变标签宽度；拖动、连接底板和宽度设置均使用真实标签宽度。本条替代上一节“长 IPv4 标题在按钮前截断”的旧行为。
+
+`pnpm test:workspace-tabs` 15 项通过（新增地址识别 3 项，覆盖合法/非法 IPv4、IPv6、括号与 zone、标题内地址与非地址文本）。`pnpm exec playwright test --config playwright.workspace-tabs.config.ts` 共 69 项通过（Chromium 35、WebKit 34）：新增用例验证 `118.31.169.7`、`255.255.255.255`、`SFTP · 118.31.169.7` 与完整 IPv6 的字形范围完整位于标题区域、无溢出滚动、与图标及关闭区不重叠；普通标签维持 150px；240px 设置下全部标签为 240px，120px 设置下地址标签仍完整显示；地址标签重命名输入/取消宽度稳定；变宽后拖动排序、连接底板包裹几何正常；原超长普通名称仍截断并可悬浮滚动。既有 28×28px 关闭热区用例在启用 trace 时暴露出新标签入场位移尚未结束就测量点击点的测试竞态，改为等待标签动画结束后再测量与点击，带 trace 重复 5 次通过。`pnpm exec playwright test --config playwright.editor.config.ts tests/editor/native-chrome.browser.spec.mjs` 4 项通过，标题栏同时覆盖短地址标签加宽与长普通标签等宽。
+
+已查看深色 1280px 与浅色暖色 490px 截图（`/tmp/duo-workspace-tabs-ip-full-dark.png`、`/tmp/duo-workspace-tabs-ip-full-light.png`）：`118.31.169.169` 完整显示，悬浮时右侧关闭按钮完整且不挤压地址，窄窗出现右侧滚动箭头。`pnpm exec tsc --noEmit`、`pnpm build`、OpenSpec 严格校验与 `git diff --check` 通过；构建仍保留既有大 chunk 提示。验证限于 Chromium/WebKit fixture 的字体与布局，原生 macOS/Windows 工作台、真实 SSH/SFTP、系统字体差异与跨 DPI 尚未实机验收。

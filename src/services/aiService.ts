@@ -46,6 +46,19 @@ export function deleteAiProvider(id: string) {
   return invokeCommand<void>("ai_delete_provider", { id });
 }
 
+export function listMcpServices() {
+  return invokeCommand<import("../models/ai").McpService[]>("ai_mcp_list");
+}
+export function saveMcpService(service: import("../models/ai").McpService) {
+  return invokeCommand<import("../models/ai").McpService>("ai_mcp_save", { service });
+}
+export function deleteMcpService(reference: import("../models/ai").McpSelection) {
+  return invokeCommand<void>("ai_mcp_delete", { reference });
+}
+export function listMcpTools(service: import("../models/ai").McpService) {
+  return invokeCommand<string[]>("ai_mcp_tools", { service });
+}
+
 export function sendAiMessage(request: AiSendMessageRequest) {
   return invokeCommand<void>("ai_send_message", { request });
 }

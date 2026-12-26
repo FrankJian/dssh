@@ -21,6 +21,7 @@ mod failure;
 pub mod headers;
 mod jumpserver;
 pub mod local_agent;
+pub(crate) mod mcp;
 mod output_wait;
 pub mod providers;
 mod reasoning;

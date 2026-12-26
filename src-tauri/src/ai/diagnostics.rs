@@ -75,6 +75,14 @@ impl Redactor {
         Self { secrets }
     }
 
+    pub(super) fn redact_echo(&self, value: &mut String) {
+        for secret in &self.secrets {
+            if value == secret || (secret.len() >= 6 && value.contains(secret)) {
+                *value = value.replace(secret, "[已脱敏]");
+            }
+        }
+    }
+
     pub fn text(&self, value: &str) -> String {
         let mut value = value.to_string();
         for secret in &self.secrets {

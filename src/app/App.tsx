@@ -1688,6 +1688,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         title: terminalTabTitle(session),
         renameValue: terminalName(session),
         active: !isDatabase && !isEditorActive && !isBrowserActive && !isSftpActive && (session.id === activeSessionId || session.id === paneTabBySession.get(activeSessionId ?? "")),
+        terminalConnected: (panes.findLayout(session.id)
+          ? paneSessionIds(panes.findLayout(session.id))
+          : [session.id]
+        ).every((paneId) => sessions.find(item => item.id === paneId)?.status === "connected"),
         running: (panes.findLayout(session.id)
           ? paneSessionIds(panes.findLayout(session.id))
           : [session.id]
@@ -2166,11 +2170,15 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         chat={aiChat}
         config={aiConfig}
         currentServer={aiCurrentServer}
+        locked={appLock.status?.locked ?? true}
+        servers={profiles.map(p=>({id:p.id,name:p.name}))}
+        references={[...profiles.map(p => "服务器 · " + p.name), ...visibleSessions.map(s => "终端 · " + terminalName(s))]}
         layout="panel"
         dockPosition={assistantDock.position}
         onDockPositionChange={assistantDock.setPosition}
         onClose={() => setRightPanel(null)}
         onOpenConfig={() => setIsAiConfigOpen(true)}
+        onManageMcp={() => openSettings("ai")}
         onTakeOverSession={async (session) => { await attachSession(session); showTerminalSurface(); }}
       />
     ) : rightPanel === "hosttools" ? (

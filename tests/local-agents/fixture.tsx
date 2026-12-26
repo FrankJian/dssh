@@ -6,7 +6,7 @@ import { AiChat } from "../../src/ai/AiChat";
 import { AiSettingsSection } from "../../src/ai/AiSettingsSection";
 import { useAiChat } from "../../src/ai/useAiChat";
 import { useAiConfig } from "../../src/ai/useAiConfig";
-import type { AiConversation, AiEvent, AiLocalAgentChoice, AiLocalAgentConfig, AiLocalAgentSelection, AiProvider, AiSendMessageRequest } from "../../src/models/ai";
+import type { AiConversation, AiEvent, AiLocalAgentChoice, AiLocalAgentConfig, AiLocalAgentSelection, AiProvider, McpService, AiSendMessageRequest } from "../../src/models/ai";
 import { appPaletteTokens } from "../../src/theme/appPalette";
 import "../../src/theme/global.css";
 
@@ -21,16 +21,34 @@ let workspaceFailures = params.has("workspaceError") ? 1 : 0;
 const errors: string[] = [];
 const calls: { command: string; args: unknown }[] = [];
 const agentConfigs = (["claude", "codex", "dsh"] as const).map((engine) => ({ engine, executable: "", nodeExecutable: "", model: "", profile: "sdk" }));
+const pathModel = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 const fixtureProviders: AiProvider[] = params.has("api") ? [{
   id: "fixture-service", label: "示例服务", baseUrl: "https://example.invalid/v1", hasApiKey: true, extraHeaders: [],
   model: "fixture-model", proxyUrl: "", kind: "openai-responses",
-  models: [{ id: "fixture-model", displayName: "日常运维与问题排查 · 长名称模型", contextWindow: 262144,
-    maxOutputTokens: 32768, inputTypes: ["text"], reasoningEffort: "medium",
-    reasoningLevels: ["off", "low", "medium", "high"].map((level) => ({ level, apiValue: level })) }],
+  models: [{ id: "fixture-model", displayName: params.has("pathModel") ? pathModel : "日常运维与问题排查 · 长名称模型", contextWindow: 262144,
+    maxOutputTokens: 32768, inputTypes: ["text","image"], reasoningEffort: "medium",
+    reasoningLevels: params.has("pathModel") ? [] : ["off", "low", "medium", "high"].map((level) => ({ level, apiValue: level })) }],
 }] : [];
+let services: McpService[] = params.has("mcp") ? [
+  { id:"first",revision:"v1",name:"监控",url:"https://example.invalid/mcp",tools:["lookup"],headers:[] },
+  { id:"second",revision:"v2",name:"日志",url:"https://example.org/mcp",tools:["lookup"],headers:[] },
+] : [];
 const broadcast = (event: AiEvent) => emit("ai-event", event);
 mockIPC(async (command, args) => {
   calls.push({ command, args });
+  if (command === "ai_mcp_list") return services;
+  if (command === "ai_mcp_save") {
+    const draft = args?.service as McpService;
+    const saved = {...draft, id:draft.id || crypto.randomUUID(), revision:crypto.randomUUID(),
+      headers:draft.headers.map(h=>({id:h.id,name:h.name,hasValue:true}))};
+    services = [...services.filter(s=>s.id!==saved.id),saved];
+    return saved;
+  }
+  if (command === "ai_mcp_delete") {
+    services = services.filter(s=>s.id!==(args?.reference as McpService).id);
+    return;
+  }
+  if (command === "ai_mcp_tools") return ["lookup", "other"];
   if (command === "ai_load_providers") return fixtureProviders;
   if (command === "ai_background_sessions") return [];
   if (command === "ai_list_conversations") return conversations;
@@ -89,7 +107,7 @@ function Harness() {
   });
   return <main style={{ height: "100vh", display: "flex", width: params.get("width") ?? "100%", margin: "auto", containerName: "assistant-dock", containerType: "size" }}>
     {settings ? <div style={{ overflow: "auto", width: "100%", padding: "16px" }}><AiSettingsSection aiConfig={config} /></div> :
-      <AiChat chat={chat} config={config} onOpenConfig={() => setSettings(true)} layout={params.get("layout") === "window" ? "window" : "panel"} dockPosition={(params.get("dock") as "left" | "right" | "bottom") ?? "right"} />}
+      <AiChat servers={[{id:"test-profile",name:"测试服务器"}]} references={["服务器 · 测试服务器", "终端 · 日志窗口", "数据库 · 数据库实例"]} chat={chat} config={config} onOpenConfig={() => setSettings(true)} layout={params.get("layout") === "window" ? "window" : "panel"} dockPosition={(params.get("dock") as "left" | "right" | "bottom") ?? "right"} />}
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<Harness />);

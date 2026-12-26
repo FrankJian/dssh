@@ -20,7 +20,24 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().map(units).sum::<usize>().div_ceil(3)
 }
 pub fn request_tokens(request: &ChatRequest) -> usize {
-    // JSON includes every content block, signed reasoning and tool schema.
+    // Budget images as visual tokens, never as base64 text.
+    if request.messages.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|p| matches!(p, ContentPart::Binary(_)))
+    }) {
+        let mut reduced = request.clone();
+        let mut images = 0;
+        for m in &mut reduced.messages {
+            for p in m.content.iter_mut() {
+                if matches!(p, ContentPart::Binary(_)) {
+                    *p = ContentPart::Text("[图片]".into());
+                    images += 1;
+                }
+            }
+        }
+        return request_tokens(&reduced) + images * 2048;
+    }
     estimate_tokens(&serde_json::to_string(request).unwrap_or_default())
         + 16 * request.messages.len()
         + 32

@@ -1,3 +1,4 @@
+import { AiMcpSettings } from "./AiMcpSettings";
 import { AiLocalAgentSettings } from "./AiLocalAgentSettings";
 import { SettingsSwitch } from "../ui/SettingsSwitch";
 import { useId, useRef, useState } from "react";
@@ -136,6 +137,7 @@ export function AiSettingsSection({ aiConfig, assistantDock }: { aiConfig: AiCon
   return (
     <section className="settings-section ai-settings" aria-label="AI 设置">
       <AiLocalAgentSettings />
+      <AiMcpSettings />
       <header className="settings-section__head ai-settings__heading">
         <h3>模型服务</h3>
         <Button disabled={busy || addingService || !aiConfig.isReady} onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); addService(); }} variant="secondary">

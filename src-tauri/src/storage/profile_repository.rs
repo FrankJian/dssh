@@ -655,6 +655,7 @@ impl ProfileRepository {
                 "../../migrations/025_local_agent_initial_context.sql"
             ))?;
         }
+        transaction.execute_batch(include_str!("../../migrations/026_mcp_services.sql"))?;
         transaction.commit()?;
         Ok(())
     }
