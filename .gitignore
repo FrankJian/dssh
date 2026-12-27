@@ -91,3 +91,4 @@ test-results/
 # Bundled local Agent host
 src-tauri/resources/local-agent/
 /.agents
+/.claude

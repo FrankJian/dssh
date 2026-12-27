@@ -127,25 +127,36 @@ test('moving the assistant dock animates its geometry and preserves workspace an
   await dialog.locator('.ai-settings__behavior > summary').click();
   for (const [name, position] of [['底部', 'bottom'], ['左侧', 'left'], ['右侧', 'right']]) {
     await dialog.getByRole('button', { name: '助手停靠位置', exact: true }).click();
-    await page.evaluate(() => {
+    const option = page.getByRole('option', { name, exact: true });
+    await option.evaluate(option => {
       window.dockFrames = [];
+      const shell = document.querySelector('.app-shell');
       const capture = () => {
         const rect = document.querySelector('.right-dock').getBoundingClientRect();
         const content = document.querySelector('.workspace-dock__content').getBoundingClientRect();
         window.dockFrames.push({ x: rect.x, y: rect.y, width: rect.width, height: rect.height,
           contentWidth: content.width, contentHeight: content.height,
           moving: document.querySelector('.right-dock').getAnimations().some(animation => animation.playState === 'running') });
-        if (window.dockFrames.length < 22) requestAnimationFrame(capture);
+        if (shell.dataset.dockTransition === 'true') requestAnimationFrame(capture);
       };
-      requestAnimationFrame(capture);
+      // Start with the actual click, so Playwright actionability waits don't consume the sample.
+      option.addEventListener('click', () => {
+        capture();
+        requestAnimationFrame(capture);
+      }, { capture: true, once: true });
     });
-    await page.getByRole('option', { name, exact: true }).click();
+    await option.click();
     await expect(page.locator('.app-body')).toHaveClass(new RegExp(`app-body--dock-${position}`));
     await expect(page.locator('.app-shell')).toHaveAttribute('data-dock-transition', 'false');
-    const frames = await page.evaluate(() => window.dockFrames);
+    const frames = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(window.dockFrames))));
     expect(new Set(frames.map(rect => `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`)).size).toBeGreaterThan(3);
     const moving = frames.filter(rect => rect.moving);
     expect(moving.length).toBeGreaterThan(2);
+    const target = await page.locator('.workspace-dock__content').boundingBox();
+    for (const frame of moving) {
+      expect(Math.abs(frame.contentWidth - target.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(frame.contentHeight - target.height)).toBeLessThanOrEqual(1);
+    }
     expect(Math.max(...moving.map(rect => rect.contentWidth)) - Math.min(...moving.map(rect => rect.contentWidth))).toBeLessThanOrEqual(1);
     expect(Math.max(...moving.map(rect => rect.contentHeight)) - Math.min(...moving.map(rect => rect.contentHeight))).toBeLessThanOrEqual(1);
     expect(await page.locator('.right-dock .ai-chat').evaluate(node => node === window.originalDock)).toBe(true);
@@ -158,9 +169,12 @@ test('moving the assistant dock animates its geometry and preserves workspace an
     await page.getByRole('option', { name, exact: true }).click({ force: true });
   }
   await expect(page.locator('.app-shell')).toHaveAttribute('data-dock-transition', 'false');
+  await expect(page.locator('.app-body')).toHaveClass(/app-body--dock-right/);
+  await expect(dialog.getByRole('button', { name: '助手停靠位置', exact: true })).toBeFocused();
   expect(await page.locator('.right-dock .ai-chat').evaluate(node => node === window.originalDock)).toBe(true);
   await expect(input).toHaveValue('{"preserve":true}');
   await dialog.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await expect(page.getByRole('button', { name: '设置', exact: true })).toBeFocused();
   await expect(input).toBeEditable();
   await expect(draft).toBeEditable();
   await expect(page.locator('#fixture-error')).toHaveCount(0);

@@ -117,15 +117,16 @@ export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, right
       dockAnimations.current = nodes.flatMap((node, index) => {
         const from = previous.rects[index] ?? rects[index];
         const to = rects[index];
+        // The first animation keyframe immediately restores the old outer size.
+        // Measure the content in the destination grid before applying it.
+        const content = node.querySelector<HTMLElement>(":scope > .workspace-dock__content");
+        const target = content?.getBoundingClientRect();
         const animations = [node.animate([
           { transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)`, width: `${from.width}px`, height: `${from.height}px` },
           { transform: "translate(0, 0)", width: `${to.width}px`, height: `${to.height}px` },
         ], { duration: DOCK_TRANSITION_MS, easing: "cubic-bezier(0.2, 0, 0, 1)" })];
-        const content = node.querySelector<HTMLElement>(":scope > .workspace-dock__content");
-        if (content) {
-          // Lay out chat text once at its destination size, then reveal it
-          // through the moving dock instead of wrapping it on every frame.
-          const dimensions = { width: `${node.clientWidth}px`, height: `${node.clientHeight}px` };
+        if (content && target) {
+          const dimensions = { width: `${target.width}px`, height: `${target.height}px` };
           animations.push(content.animate([dimensions, dimensions], { duration: DOCK_TRANSITION_MS }));
         }
         return animations;
