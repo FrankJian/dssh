@@ -412,7 +412,12 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     return lines.join("").trimEnd();
   }
 
+  let suggestionFrame: number | null = null;
   function hideSuggestions() {
+    if (suggestionFrame !== null) {
+      cancelAnimationFrame(suggestionFrame);
+      suggestionFrame = null;
+    }
     if (suggestionMenu.hidden) return;
     suggestions = [];
     selectedSuggestion = null;
@@ -586,8 +591,23 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     positionSuggestions();
   }
 
+  function scheduleSuggestions() {
+    // Retire stale clickable entries immediately. Match and lay out only the
+    // final prefix of a burst, after dispatching the individual keystrokes.
+    if (!suggestionMenu.hidden) hideSuggestions();
+    if (!commandInput.canSuggest || !commandInput.line) {
+      hideSuggestions();
+      return;
+    }
+    if (suggestionFrame !== null) return;
+    suggestionFrame = requestAnimationFrame(() => {
+      suggestionFrame = null;
+      renderSuggestions();
+    });
+  }
+
   const scrollDisposable = terminal.onScroll(() => {
-    if (suggestionMenu.hidden) return;
+    if (suggestionMenu.hidden && suggestionFrame === null) return;
     const buffer = terminal.buffer.active;
     if (buffer.viewportY !== buffer.baseY) hideSuggestions();
   });
@@ -640,7 +660,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
         completionStartColumn = null;
         completionStartRow = null;
       }
-      renderSuggestions();
+      scheduleSuggestions();
     } else {
       commandInput.reset();
       hideSuggestions();
@@ -702,6 +722,11 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       return false;
     }
 
+    if (suggestionFrame !== null && ["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) {
+      cancelAnimationFrame(suggestionFrame);
+      suggestionFrame = null;
+      renderSuggestions();
+    }
     if (!suggestionMenu.hidden && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       if (selectedSuggestion === null) {
@@ -1161,6 +1186,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     host.removeEventListener("compositionend", clearPreedit);
     host.removeEventListener("paste", handlePaste, true);
     host.removeEventListener("contextmenu", handleContextMenu);
+    hideSuggestions();
     suggestionMenu.removeEventListener("scroll", renderSuggestionItems);
     suggestionMenu.remove();
     window.removeEventListener("scroll", onWindowScroll, true);

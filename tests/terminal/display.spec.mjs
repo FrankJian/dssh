@@ -211,6 +211,50 @@ test("first frame and round-trip zoom paint the same mixed text", async ({ page 
   expect(grids[1]).toEqual(grids[0]);
 });
 
+test("preloaded features mount synchronously and retry failed loads", async ({ page }) => {
+  await page.goto("/tests/terminal/index.html");
+  const result = await page.evaluate(async () => {
+    const { lazyFeature } = await import("/src/ui/lazyFeature.tsx");
+    const { createRoot, flushSync, createElement } = await import("./react.ts");
+    let calls = 0;
+    const Feature = lazyFeature("测试", async () => {
+      if (++calls === 1) throw new Error("模拟失败");
+      return { default: () => "已就绪" };
+    });
+    await Feature.preload().catch(() => {});
+    await Promise.all([Feature.preload(), Feature.preload()]);
+    const host = document.querySelector(".terminal-view");
+    const root = createRoot(host);
+    const render = child => flushSync(() => root.render(child));
+    render(createElement(Feature));
+    const first = host.textContent;
+    render(null);
+    render(createElement(Feature));
+    return [calls, first, host.textContent];
+  });
+  expect(result).toEqual([2, "已就绪", "已就绪"]);
+});
+
+for (const escape of [false, true]) {
+  test(`same-frame history ${escape ? "dismissal" : "selection"} uses the latest prefix`, async ({ page }) => {
+    await mount(page);
+    await page.evaluate(async escape => {
+      const completion = await import("/src/terminal/commandCompletion.ts");
+      completion.setCommandCompletionEnabled(true);
+      completion.recordCommand("echo hello");
+      completion.recordCommand("env");
+      term.input("e");
+      term.input("c");
+      for (const key of escape ? ["Escape"] : ["ArrowDown", "Tab"]) {
+        term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      }
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }, escape);
+    expect(await page.evaluate(() => data)).toEqual(escape ? ["e", "c"] : ["e", "c", "ho hello"]);
+    await expect(page.locator(".terminal-completion")).toBeHidden();
+  });
+}
+
 test("large histories keep input work bounded and stay out of scrollback", async ({ page }) => {
   await mount(page);
   const result = await page.evaluate(async () => {
@@ -223,14 +267,16 @@ test("large histories keep input work bounded and stay out of scrollback", async
     const measure = proto.measureText;
     let measurements = 0;
     proto.measureText = function (text) {
-      measurements++;
+      if (text.startsWith("echo 示例文件 ")) measurements++;
       return measure.call(this, text);
     };
     const started = performance.now();
     for (const key of "echo ") term.input(key);
     const elapsed = performance.now() - started;
+    const synchronousMeasurements = measurements;
+    await new Promise(resolve => requestAnimationFrame(resolve));
     proto.measureText = measure;
-    return { measurements, elapsed };
+    return { measurements, synchronousMeasurements, elapsed };
   });
   console.log("5000 history entries, 5 input events", result);
   const menu = page.locator(".terminal-completion");
@@ -240,7 +286,8 @@ test("large histories keep input work bounded and stay out of scrollback", async
   expect(await menu.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
   await page.evaluate(() => term.scrollLines(-10));
   await expect(menu).toBeHidden({ timeout: 1000 });
-  expect(result.measurements).toBeLessThan(100);
+  expect(result.synchronousMeasurements).toBe(0);
+  expect(result.measurements).toBe(6);
 });
 
 test("preedit stays inside a narrow pane at the last column", async ({ page, browserName }) => {

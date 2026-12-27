@@ -7,6 +7,7 @@ import { workspaceSessionIds } from "../models/workspace";
 import type { SshProfile, TerminalSession, TerminalSize } from "../models";
 import { createBacklog, appendToBacklog, readBacklog, type SessionBacklog } from "./sessionBacklog";
 import { TerminalOutputStream } from "./terminalOutputStream";
+import { LazyTerminalView } from "./LazyTerminalView";
 import { OFFLINE_TERMINAL_MODES } from "./terminalRecovery";
 import { TerminalCommandActivityTracker, type CommandActivity } from "./commandActivity";
 import { TerminalTargetTracker, type JumpServerSftpTarget } from "./terminalTarget";
@@ -51,6 +52,11 @@ const RECONNECT_ON_INPUT_STATUSES = new Set<TerminalSession["status"]>([
 
 function reconnectHint(session: TerminalSession): string {
   return session.kind === "ssh" ? "按任意键重新连接。" : "按任意键重新打开本地终端。";
+}
+
+function preloadTerminal() {
+  // Mount owns error feedback and retry. Loading never blocks the session.
+  void LazyTerminalView.preload().catch(() => {});
 }
 
 export function useTerminalSessions(
@@ -277,6 +283,7 @@ export function useTerminalSessions(
   }, [connectOutput]);
 
   const startLocalSession = useCallback(async (options?: { activate?: boolean }) => {
+    preloadTerminal();
     const startedSession = await startLocalSessionCommand({
       size: initialSize,
     });
@@ -297,6 +304,7 @@ export function useTerminalSessions(
         if (!mounted) return;
         const otherIds = new Set(detached.flatMap(workspaceSessionIds));
         const loadedSessions = allSessions.filter((session) => initialIds ? initialIds.includes(session.id) : !otherIds.has(session.id));
+        if (loadedSessions.length) preloadTerminal();
 
         // Register after the listener is ready; each atomic snapshot is joined
         // with sequenced events even if they arrive before the invoke response.
@@ -463,6 +471,7 @@ export function useTerminalSessions(
     size: TerminalSize = initialSize,
     options?: { activate?: boolean; waitForInitialResize?: boolean },
   ) => {
+    preloadTerminal();
     const startedSession = await startSshSession({
       profileId: profile.id,
       size,
@@ -481,6 +490,7 @@ export function useTerminalSessions(
       setActiveSessionId(session.id);
       return;
     }
+    preloadTerminal();
     const attached = await connectOutput(session.id, true);
     setSessions((previous) => previous.some((item) => item.id === session.id) ? previous : [...previous, withLatestStatus(attached)]);
     setActiveSessionId(session.id);

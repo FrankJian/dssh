@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy, useMemo, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "./Button";
+import { createLazyResource } from "./lazyResource";
 
 class FeatureBoundary extends Component<{ children: ReactNode; name: string; retry(): void }, { failed: boolean }> {
   state = { failed: false };
@@ -13,11 +14,18 @@ class FeatureBoundary extends Component<{ children: ReactNode; name: string; ret
 
 /** Module-level feature boundaries preserve other mounted workspaces on failure. */
 export function lazyFeature<P extends object>(name: string, loader: () => Promise<{ default: ComponentType<P> }>) {
-  return function DeferredFeature(props: P) {
+  const resource = createLazyResource(loader);
+  function DeferredFeature(props: P) {
     const [attempt, setAttempt] = useState(0);
-    const Loaded = useMemo(() => lazy(loader), [attempt]);
+    // Choose once per mount so a parent render after loading keeps child state.
+    const Loaded = useMemo(() => {
+      const ready = resource.get();
+      if (ready) return attempt === 0 ? ready.default : lazy(loader);
+      return lazy(resource.load);
+    }, [attempt]);
     return <FeatureBoundary key={attempt} name={name} retry={() => setAttempt(value => value + 1)}>
       <Suspense fallback={<div className="feature-load-state" role="status">正在加载{name}…</div>}><Loaded {...props} /></Suspense>
     </FeatureBoundary>;
-  };
+  }
+  return Object.assign(DeferredFeature, { preload: resource.load });
 }
