@@ -95,7 +95,9 @@ test("accepting a completion reuses the following space and places the cursor af
 });
 
 test('MySQL se offers multiword statements, word matches and select templates',async({page})=>{
- await page.goto('/tests/database/index.html?savedPassword=1&engine=mysql');await page.getByRole('button',{name:'连接',exact:true}).first().click();
+ await page.goto('/tests/database/index.html?savedPassword=1&engine=mysql');
+ await page.getByRole('button',{name:'查询控制台',exact:true}).click();
+ await page.getByRole('dialog',{name:'查询控制台'}).getByRole('button',{name:'新建 Console',exact:true}).click();
  await expect(page.locator('.database-sql-editor .monaco-editor')).toBeVisible();
  await page.evaluate(()=>window.databaseFixture.setSql('se'));await page.evaluate(()=>window.databaseFixture.setCursor(1,3));await page.evaluate(()=>window.databaseFixture.triggerSuggest());
  const suggest=page.locator('.suggest-widget.visible');await expect(suggest).toBeVisible();

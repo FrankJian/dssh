@@ -49,9 +49,9 @@ test('storage failures preserve the active named palette and the saved RGB color
 
 test('production settings expose the named schemes and Chinese terminal labels at narrow widths',async({page})=>{
  await page.setViewportSize({width:490,height:820});await page.goto('/tests/sidebar/index.html?reset&theme=light');await page.getByRole('button',{name:'设置',exact:true}).click();
- const dialog=page.getByRole('dialog',{name:'设置',exact:true});await dialog.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'外观',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'设置',exact:true});await dialog.getByRole('button',{name:'设置分类',exact:true}).click();await page.getByRole('option',{name:'外观',exact:true}).click();
  await choose(page,'晴岚（蓝灰）');await expect(dialog.getByRole('button',{name:'应用配色方案',exact:true})).toContainText('晴岚');expect(await dialog.locator('.settings-content').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
- await dialog.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'终端',exact:true}).click();await dialog.getByRole('button',{name:'终端配色方案',exact:true}).click();
+ await dialog.getByRole('radiogroup',{name:'外观设置分组'}).getByRole('radio',{name:'终端配色',exact:true}).check();await dialog.getByRole('button',{name:'终端配色方案',exact:true}).click();
  const list=page.getByRole('listbox');await expect(list).toContainText('晴岚浅色');await expect(list).toContainText('纯白');const options=await list.getByRole('option').allTextContents();expect(options.every(name=>/[\u4e00-\u9fff]/.test(name))).toBe(true);
  await page.keyboard.press('Escape');await dialog.screenshot({path:join(tmpdir(),'dssh-palette-chinese-terminal.png'),animations:'disabled'});
 });

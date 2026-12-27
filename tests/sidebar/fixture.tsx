@@ -41,7 +41,16 @@ mockWindows("main");
 const materialFixture = { reduced: false, unsupported: false, fail: false, expanded: false, calls: [] as unknown[] };
 Object.assign(window, { materialFixture });
 mockIPC((command, args) => {
-  if (command === "ai_local_agents" || command === "ai_mcp_list") return [];
+  if (["database_list_profiles", "database_list_sessions", "database_list_capabilities"].includes(command)) return [];
+  if (["database_list_saved_queries", "database_list_history"].includes(command)) return { items: [], nextCursor: null };
+  if (query.has("dockQA") && command === "ai_save_conversation") return;
+  if (query.has("dockQA") && command === "ai_load_providers") return [{
+    id: "fixture-service", label: "示例服务", baseUrl: "https://example.invalid/v1", hasApiKey: false,
+    extraHeaders: [], model: "fixture-model", proxyUrl: "", kind: "openai-responses",
+    models: [{ id: "fixture-model", displayName: "示例模型", contextWindow: 8192, maxOutputTokens: 1024,
+      inputTypes: ["text"], reasoningEffort: null, reasoningLevels: [] }],
+  }];
+  if (command === "ai_local_agents" || command === "ai_mcp_list" || command === "ai_background_sessions") return [];
   if (command === "plugin:window|is_focused") return true;
   if (command === "plugin:window|is_minimized") return false;
   if (sessionSidebar && command === "agent_attention_attach") {
@@ -116,6 +125,11 @@ mockIPC((command, args) => {
   if (query.has("backgroundPickerError") && command === "plugin:dialog|open") {
     throw new Error("synthetic native picker failure /internal/path fixture-secret");
   }
+  if (query.has("backgroundQA") && command === "plugin:dialog|open") return "C:\\wallpapers\\sample.png";
+  if (query.has("backgroundQA") && command === "read_image_data_url") {
+    if (String(args?.path).includes("missing")) throw new Error("synthetic missing image");
+    return `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><defs><linearGradient id="g"><stop stop-color="#96b7ab"/><stop offset="1" stop-color="#344a67"/></linearGradient></defs><path fill="url(#g)" d="M0 0h800v400H0z"/></svg>')}`;
+  }
   if (sessionSidebar && command === "list_ssh_sessions") return query.has("shortcutSingle") ? sidebarSessions.slice(0, 1) : sidebarSessions;
   if (sessionSidebar && command === "subscribe_terminal_output") {
     return { session: sidebarSessions.find((session) => session.id === args?.sessionId), data: "", startOffset: 0, endOffset: 0 };
@@ -145,7 +159,7 @@ mockIPC((command, args) => {
   if (command === "get_app_lock_status") return { locked: false, settings: { enabled: false, hasPassword: false, autoLockEnabled: false, timeoutMinutes: 15 } };
   if (["list_ssh_profiles", "list_ssh_credentials", "list_terminal_sessions", "list_ssh_sessions", "list_sessions", "list_detached_workspaces", "list_rdp_profiles", "list_rdp_sessions", "list_smb_profiles", "list_jumpserver_profiles", "list_s3_profiles", "list_artifactory_profiles", "artifactory_list_transfers", "ai_load_providers", "ai_list_conversations"].includes(command)) return [];
   if (["plugin:event|unlisten", "editor_set_native_context", "editor_unwatch_files", "record_app_activity", "set_window_effects", "resize_browser", "mount_browser", "close_editor_workspace", "editor_close_workspace"].includes(command)) return;
-  if (command === "ai_create_conversation") return { id: "fixture-conversation", title: "新对话", items: [], draft: "", selection: null };
+  if (command === "ai_create_conversation") return { id: "fixture-conversation", title: "新对话", items: [], draft: "", selection: null, localAgent: null };
   if (command === "rdp_engine_status") return { available: false, reason: "Synthetic UI fixture" };
   if (command === "list_browser_tabs") return { revision: 1, tabs: browser ? [browser] : [], activeId: browser?.id ?? null };
   if (command === "open_browser") {

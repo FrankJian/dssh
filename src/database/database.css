@@ -388,8 +388,9 @@
 .database-statement-list pre {white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-family:var(--font-mono,monospace);line-height:1.6;}
 .database-statement-list>div+div {margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle);}
 @media(max-width:720px){.database-explorer__header {padding:0 2px 0 8px;}.database-explorer__toolbar {padding-inline:6px 2px;}.database-explorer__toolbar>.database-explorer__legend:not(.database-explorer__space) {display:none;}.database-explorer__header-actions .icon-button {width:23px;height:23px;}.database-workbench .database-query-toolbar {gap:2px;}.database-query-toolbar>strong {max-width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}.database-operation-tab {max-width:180px;}}
-.database-workbench {padding:6px;gap:0;background:var(--bg-app);}
-.database-explorer,.database-workbench-main {border:1px solid var(--border-subtle);border-radius:var(--radius-md);}
+.database-workbench {padding:var(--workspace-inset);gap:0;background:var(--bg-app);}
+.database-explorer {border:0;border-radius:var(--radius-md);}
+.database-workbench-main {border:1px solid var(--border-subtle);border-radius:var(--radius-lg);}
 .database-toolbar-divider {width:1px;height:18px;background:var(--border-subtle);margin:0 4px;flex:none;}
 .database-connection-details {flex:1;min-width:0;min-height:0;overflow:auto;padding:clamp(14px,2.4vw,32px);}
 .database-connection-details>header {display:flex;align-items:flex-start;gap:var(--space-3);justify-content:space-between;flex-wrap:wrap;max-width:900px;padding-bottom:14px;border-bottom:1px solid var(--border-subtle);}

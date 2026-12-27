@@ -210,13 +210,14 @@ export function SelectMenu({
         event.preventDefault();
         selectOption(option);
       }
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)
+      && (event.target !== searchRef.current || event.key === "ArrowDown" || event.key === "ArrowUp")) {
       const buttons = Array.from(popupRef.current?.querySelectorAll<HTMLButtonElement>(".select-menu__option:enabled") ?? []);
       if (!buttons.length) return;
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
       const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const index = current < 0
+      const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : current < 0
         ? (direction === 1 ? 0 : buttons.length - 1)
         : (current + direction + buttons.length) % buttons.length;
       buttons[index].focus({preventScroll:true});

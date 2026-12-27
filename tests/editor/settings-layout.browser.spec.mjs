@@ -12,7 +12,11 @@ for (const theme of ["light", "dark"]) {
     for (const width of [1280, 490]) {
       await page.setViewportSize({ width, height: 800 });
       for (const name of names) {
-        await categories.getByRole("button", { name: name.trim(), exact: true }).click();
+        if (width > 620) await categories.getByRole("button", { name: name.trim(), exact: true }).click();
+        else {
+          await dialog.getByRole("button", { name: "设置分类", exact: true }).click();
+          await page.getByRole("option", { name: name.trim(), exact: true }).click();
+        }
         await expect(dialog.locator(".settings-content > section")).toBeVisible();
         expect(await dialog.locator(".settings-content > section").evaluate(node => getComputedStyle(node).animationDuration)).toBe("0.18s");
         expect(await dialog.locator(".settings-content").evaluate(node => node.scrollWidth <= node.clientWidth + 1), `${name} at ${width}`).toBe(true);
@@ -29,8 +33,7 @@ test("background picker failure is readable and preserves current setting", asyn
   await page.goto("/tests/sidebar/index.html?reset&backgroundPickerError");
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  await dialog.getByRole("button", { name: "终端", exact: true }).click();
-  await dialog.getByRole("tab", { name: "背景与布局" }).click();
+  await dialog.getByRole("radiogroup", { name: "外观设置分组" }).getByRole("radio", { name: "终端背景", exact: true }).check();
   const path = dialog.locator(".settings-bg__path");
   const original = await path.textContent();
   await dialog.getByRole("button", { name: "选择背景图", exact: true }).click();
@@ -52,13 +55,12 @@ for(const width of [960,1100,1440]) {
     await page.goto('/tests/sidebar/index.html?reset&theme=light');
     await page.getByRole('button',{name:'设置',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'设置',exact:true});
-    await dialog.getByRole('button',{name:'终端',exact:true}).click();
+    await dialog.getByRole('radiogroup',{name:'外观设置分组'}).getByRole('radio',{name:'终端配色',exact:true}).check();
     const controls=dialog.locator('.terminal-color-settings__controls');
-    const preview=dialog.locator('.terminal-color-settings__preview');
+    const preview=dialog.locator('.appearance-preview');
     await expect(controls).toBeVisible();
     const a=await controls.boundingBox(),b=await preview.boundingBox();
-    const available=await dialog.locator('.terminal-settings').evaluate(n=>n.clientWidth);
-    if(available<=900)expect(b.y).toBeGreaterThanOrEqual(a.y+a.height-1);
+    expect(a.y).toBeGreaterThanOrEqual(b.y+b.height-1);
     expect(await dialog.locator('.settings-content').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);
     expect(a.width).toBeGreaterThan(300);
   });

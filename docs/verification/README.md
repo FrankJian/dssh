@@ -22,6 +22,8 @@
 
 ## 验收记录
 
+- [设计评审实施与外观设置集中](design-review-implementation.md)
+
 - [Windows 环境验证（2026-12-20）](windows-audit-2026-12-20.md)
 
 - [共享浮层与界面尺寸检查](ui-overlays.md)

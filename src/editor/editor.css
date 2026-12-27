@@ -28,7 +28,6 @@
 .editor-tree-row__twist > .file-entry-icon { width: 16px; height: 16px; }
 .editor-tree-guides { position: absolute; z-index: 1; top: 0; bottom: 0; left: 22px; pointer-events: none; opacity: 0; background: repeating-linear-gradient(to right, var(--border-subtle) 0 1px, transparent 1px 14px); transition: opacity var(--motion-fast) var(--ease-standard); }
 @media (hover: hover) { .editor-explorer__tree:hover .editor-tree-guides { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .editor-tree-guides { transition: none; } }
 
 .editor-tree-create { height: 28px; padding-right: var(--space-2); color: var(--text-base); }
 .editor-tree-create.has-error { height: 52px; }
@@ -289,11 +288,6 @@
 .editor-sidebar-dock, .editor-search, .editor-markdown, .editor-problems { animation: surface-appear var(--motion-fast) var(--ease-standard); }
 .editor-content-transition { position: absolute; inset: 0; z-index: 1; background: var(--bg-sunken); pointer-events: none; animation: editor-content-change var(--motion-fast) var(--ease-standard) both; }
 @keyframes editor-content-change { from { opacity: .16; } to { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .editor-workbench *, .editor-tree-menu { animation: none !important; transition: none !important; }
-  .editor-content-transition { display: none; }
-}
-@media (prefers-reduced-motion: reduce) { .editor-refresh-button svg, .editor-tree-create__busy { animation: none !important; } }
 
 .editor-file-management__feedback > summary { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; list-style: none; cursor: pointer; border-radius: var(--radius-xs); }
 .editor-file-management__feedback > summary::-webkit-details-marker { display: none; }
@@ -469,7 +463,6 @@
 .editor-rich-caret { position: absolute; z-index: 2; width: 2px; background: var(--accent-strong); pointer-events: none; animation: editor-rich-caret-blink 1s step-end infinite; }
 .editor-rich-caret[hidden] { display: none; }
 @keyframes editor-rich-caret-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .editor-rich-caret { animation: none; } }
 
 .editor-tree-row--directory, .editor-tree-create--directory .editor-tree-create__line { gap: var(--space-1); }
 
@@ -484,7 +477,6 @@
 .editor-image-loading__liquid::after { top: -68px; border-radius: 41%; opacity: .45; animation-duration: 7s; animation-direction: reverse; }
 .editor-image-loading__ring { position: absolute; inset: 0; border: 2px solid transparent; border-top-color: color-mix(in srgb, var(--accent-strong) 60%, transparent); border-right-color: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: inherit; animation: editor-refresh-spin 1.8s linear infinite; }
 @keyframes editor-image-liquid { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .editor-image-loading__liquid::before, .editor-image-loading__liquid::after, .editor-image-loading__ring { animation: none; } }
 
 .editor-image-preview:focus { outline: none; }
 .editor-image-preview:focus-visible { outline: 1px solid var(--accent-border); outline-offset: -1px; }

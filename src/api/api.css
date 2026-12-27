@@ -270,9 +270,6 @@
 .api-workspace[data-compact=true] .api-pair { grid-template-columns: 28px minmax(75px, 1fr) minmax(100px, 1.4fr) minmax(80px, 1fr) 28px; }
 @keyframes api-panel-enter { from { opacity: .5; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes api-waiting { from { opacity: .6; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .api-workspace *, .api-workspace *::before, .api-workspace *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
-}
 @media (prefers-reduced-transparency: reduce) {
   .api-library, .api-request, .api-response { background: var(--bg-app); }
 }
@@ -342,7 +339,7 @@
 .api-node-info { display:grid; grid-template-columns:auto 1fr; gap:12px 24px; }
 .api-node-info dt { color:var(--text-muted); }
 .api-node-info dd { margin:0; overflow-wrap:anywhere; }
-@media(prefers-reduced-motion:no-preference) { .api-tree-group { animation:api-panel-enter 150ms ease; } }
+.api-tree-group { animation:api-panel-enter 150ms ease; }
 .context-menu.api-tree-menu { min-width:208px; }
 
 .api-workspace[data-surface=environments] { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
@@ -429,7 +426,6 @@
 .api-workspace[data-compact=true] .api-library-title { height:28px; }
 .api-workspace[data-compact=true] .api-library nav { flex:1; }
 .api-workspace[data-compact=true] .api-overview { padding:20px 10px; }
-@media(prefers-reduced-motion:reduce) { .api-search-reveal,.api-search-reveal input { transition:none; } }
 
 .api-surface-tabs > .icon-button { align-self:center; flex:0 0 26px; padding:0; border-radius:var(--radius-xs); }
 
@@ -476,7 +472,6 @@
 .api-result-edge--sw { bottom: 2px; left: 2px; cursor: nesw-resize; }
 .api-result-edge--nw { top: 2px; left: 2px; cursor: nwse-resize; }
 .api-result-edge:focus-visible { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (prefers-reduced-motion: reduce) { .api-response-search, .api-response-search input:not([type]) { transition: none; } }
 
 /* Header suggestions stay flush with the shared pair table. Menus use the shared top layer. */
 .api-pair > .combobox { width:100%; min-width:0; }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ToolAction } from "./ToolControls";
 import { IconButton } from "../ui/IconButton";
 import { Icon, type IconName } from "../ui/Icon";
@@ -66,6 +66,26 @@ export function ToolsWorkspace({ active, selected, onSelect, sidebarVisible = tr
   const [filter, setFilter] = useState<Filter>("all");
   const searchRef = useRef<HTMLInputElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const [layout, setLayout] = useState({ compact: false, stacked: false });
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    const main = contentRef.current?.parentElement;
+    if (!workspace || !main || !active) return;
+    const shell = workspace.closest(".app-shell");
+    const measure = () => {
+      if (shell?.getAttribute("data-dock-transition") === "true") return;
+      const compact = workspace.clientWidth < 680;
+      const stacked = main.clientWidth < 38 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      setLayout(previous => previous.compact === compact && previous.stacked === stacked ? previous : { compact, stacked });
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(workspace); resize.observe(main);
+    const transition = new MutationObserver(measure);
+    if (shell) transition.observe(shell, { attributes: true, attributeFilter: ["data-dock-transition"] });
+    return () => { resize.disconnect(); transition.disconnect(); };
+  }, [active]);
   const searchId = useId();
   const [searchHovered, setSearchHovered] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -154,7 +174,7 @@ export function ToolsWorkspace({ active, selected, onSelect, sidebarVisible = tr
   }
 
   return (
-    <section className="tools-workspace sidebar-motion" aria-label="工具箱" hidden={!active} data-sidebar-visible={sidebarVisible}>
+    <section ref={workspaceRef} className="tools-workspace sidebar-motion" aria-label="工具箱" hidden={!active} data-sidebar-visible={sidebarVisible} data-compact={layout.compact} data-stacked={layout.stacked}>
       <div className="tools-workspace__layout">
         <nav inert={!sidebarVisible} aria-hidden={!sidebarVisible} className="tools-workspace__catalog sidebar-motion-content" aria-label="工具目录">
           <div className="tools-workspace__catalog-head">

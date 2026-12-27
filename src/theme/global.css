@@ -7,7 +7,7 @@
 :root {
   color-scheme: dark;
   font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "Segoe UI Variable", Inter, ui-sans-serif,
+    -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, ui-sans-serif,
     system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.5;
@@ -496,7 +496,7 @@ button {
   inherits: true;
   initial-value: 1;
 }
-:root { --sidebar-details-duration: 150ms; }
+:root { --sidebar-details-duration: 220ms; }
 .sidebar-motion {
   --sidebar-details-progress: 1;
   transition: --sidebar-details-progress var(--sidebar-details-duration) var(--ease-standard);
@@ -522,10 +522,6 @@ button {
   visibility: hidden;
   transition-delay: var(--sidebar-details-duration);
 }
-@media (prefers-reduced-motion: reduce) {
-  :root { --sidebar-details-duration: 0s; }
-  .app-shell { transition-duration: 0s; }
-}
 
 @property --workspace-sidebar-progress {
   syntax: "<number>";
@@ -540,8 +536,8 @@ button {
 }
 
 .app-shell {
-  transition: --workspace-sidebar-progress var(--workspace-dock-duration, 150ms) ease,
-    --workspace-panel-progress var(--workspace-dock-duration, 150ms) ease;
+  transition: --workspace-sidebar-progress var(--workspace-dock-duration, 220ms) var(--ease-standard),
+    --workspace-panel-progress var(--workspace-dock-duration, 220ms) var(--ease-standard);
 }
 
 .activity-rail {
@@ -705,6 +701,7 @@ button {
 
 .app-body > .side-dock { min-width: 0; overflow: hidden; }
 .workspace-dock { min-width: 0; overflow: hidden; container: assistant-dock / size; }
+.workspace-dock__content { display: flex; flex: none; min-width: 0; min-height: 0; overflow: hidden; opacity: var(--workspace-panel-progress); }
 .workspace-dock--left { border-left: 0; border-right: 1px solid var(--border-subtle); }
 .workspace-dock--bottom { border-left: 0; border-top: 1px solid var(--border-subtle); }
 .workspace-dock[inert] { border: 0; }
@@ -2246,14 +2243,6 @@ button {
   0%, 15% { transform: translateX(0); }
   85%, 100% { transform: translateX(var(--address-scroll-offset)); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .conn-card__host[data-overflow="true"]:is(:hover, :focus-visible) {
-    overflow-x: auto;
-  }
-  .conn-card__host[data-overflow="true"]:is(:hover, :focus-visible) .conn-card__host-text {
-    animation: none;
-  }
-}
 
 .conn-card__tags {
   display: flex;
@@ -2987,10 +2976,8 @@ button {
   color: var(--text-muted);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .command-completion-notice {
-    animation: command-completion-in 150ms ease-out;
-  }
+.command-completion-notice {
+  animation: command-completion-in 150ms ease-out;
 }
 
 @keyframes command-completion-in {
@@ -4997,6 +4984,7 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   .terminal-view[data-wallpaper="true"]::after {
     display: none;
   }
+  :root { --terminal-surface: var(--terminal-bg) !important; }
 }
 
 /* The element xterm renders into. It belongs to the terminal instance rather
@@ -5302,12 +5290,10 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   mask-composite: exclude;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .tab__running-border {
-    animation:
-      tab-running-reveal 180ms ease 300ms both,
-      tab-running-border 4s linear 300ms infinite;
-  }
+.tab__running-border {
+  animation:
+    tab-running-reveal 180ms ease 300ms both,
+    tab-running-border 4s linear 300ms infinite;
 }
 
 @keyframes tab-running-reveal {
@@ -5353,13 +5339,11 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   stroke-width: 2.6;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .tab__kind-icon > svg.is-running {
-    transform-origin: center;
-    animation:
-      tab-activity-pulse 1.6s ease-in-out infinite,
-      tab-activity-spin 5s linear infinite;
-  }
+.tab__kind-icon > svg.is-running {
+  transform-origin: center;
+  animation:
+    tab-activity-pulse 1.6s ease-in-out infinite,
+    tab-activity-spin 5s linear infinite;
 }
 
 @keyframes tab-activity-spin {
@@ -5529,7 +5513,8 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 
 .terminal-empty--terminal {
   overflow-y: auto;
-  align-items: safe center;
+  align-items: start;
+  padding-top: clamp(36px, 8vh, 80px);
 }
 
 .terminal-empty__panel {
@@ -5685,7 +5670,7 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 }
 
 .terminal-empty--terminal .terminal-empty__panel {
-  width: min(920px, 100%);
+  width: min(760px, 100%);
   min-width: 0;
   padding: 0;
   border: 0;
@@ -5741,9 +5726,7 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 
 .terminal-empty p.terminal-empty__recent-placeholder {
   margin-top: var(--space-3);
-  padding: var(--space-5) var(--space-4);
-  border: 1px dashed var(--border-subtle);
-  border-radius: var(--radius-sm);
+  padding: var(--space-5) 0;
   font-size: 12px;
 }
 
@@ -6693,7 +6676,7 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
 .settings-window {
   container: settings-window / inline-size;
   display: flex;
-  width: min(1040px, 100%);
+  width: min(960px, 100%);
   height: min(760px, calc(100vh - clamp(32px, 8vw, 56px)));
   max-height: calc(100vh - clamp(32px, 8vw, 56px));
   flex-direction: column;
@@ -6734,6 +6717,29 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   width: 28px;
   height: 28px;
   cursor: pointer;
+}
+
+.settings-window__heading { display: flex; min-width: 0; align-items: baseline; gap: var(--space-3); }
+.settings-window__heading > span { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-nav-compact { display: none; }
+
+.appearance-preview { min-width: 0; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-panel); }
+.appearance-preview__toolbar { display: flex; min-height: 38px; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--bg-toolbar); color: var(--text-muted); font-size: 11px; }
+.appearance-preview__toolbar strong { color: var(--text-strong); font-weight: 600; }
+.appearance-preview__mark { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.appearance-preview__status { margin-left: auto; color: var(--success); }
+.appearance-preview__body { position: relative; isolation: isolate; height: clamp(144px, var(--preview-height), min(260px, 38vh)); overflow: hidden; background: var(--bg-app); }
+.appearance-preview__wallpaper { position: absolute; inset: 0; z-index: -1; background: var(--preview-image) center / cover; }
+.appearance-preview__terminal { height: 100%; background: var(--preview-surface); -webkit-backdrop-filter: blur(var(--preview-blur)) saturate(108%); backdrop-filter: blur(var(--preview-blur)) saturate(108%); }
+.appearance-preview .terminal-color-preview__surface { background: transparent; }
+.appearance-preview .xterm-viewport { background: transparent !important; }
+.appearance-preview__caption { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.appearance-preview__caption > span { margin-left: auto; }
+:root[data-reduced-transparency="true"] .appearance-preview__wallpaper { display: none; }
+:root[data-reduced-transparency="true"] .appearance-preview__terminal { background: var(--preview-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .appearance-preview__wallpaper { display: none; }
+  .appearance-preview__terminal { background: var(--preview-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 .settings-window__body {
@@ -6797,7 +6803,22 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   overflow: auto;
   padding: clamp(var(--space-3), 3vw, var(--space-6));
   container: settings-content / inline-size;
+  background: var(--bg-panel);
 }
+
+.settings-content > .settings-section { max-width: 760px; margin-inline: auto; }
+.appearance-settings__panel:not([hidden]) { display: grid; gap: var(--space-5); animation: surface-appear 180ms var(--ease-standard); }
+.appearance-settings__panel[hidden] { display: none; }
+.appearance-settings__group-nav { position: sticky; top: 0; z-index: 2; padding-block: var(--space-1); margin-block: calc(-1 * var(--space-1)); background: var(--bg-panel); }
+.appearance-settings__group-nav > .segmented-control { display: grid; width: 100%; }
+/* Paint the scrollport's top padding too, so terminal text cannot show above
+   the pinned navigation when a short settings window scrolls. */
+.appearance-settings__group-nav::before { content: ""; position: absolute; inset-inline: 0; top: -24px; height: 24px; background: var(--bg-panel); pointer-events: none; }
+.appearance-settings__panel .terminal-settings__background { border: 0; padding: 0; background: transparent; }
+.appearance-settings__panel .terminal-settings__ranges { display: grid; grid-template-columns: minmax(0, 1fr); }
+.appearance-settings__panel .window-material-settings { border-block-start: 0; padding-top: 0; }
+.terminal-color-settings__advanced > summary { padding-block: var(--space-2); cursor: pointer; color: var(--text-muted); font-size: 12px; }
+.terminal-color-settings__advanced > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .appearance-settings__top {
   display: grid;
@@ -7247,10 +7268,8 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   transform: translateX(calc(var(--switch-thumb-size) + 2 * var(--switch-inset) - var(--switch-width)));
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .settings-switch { transition: background-color 150ms ease, border-color 150ms ease; }
-  .settings-switch::before { transition: transform 150ms ease, background-color 150ms ease; }
-}
+.settings-switch { transition: background-color 150ms ease, border-color 150ms ease; }
+.settings-switch::before { transition: transform 150ms ease, background-color 150ms ease; }
 .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-switch:disabled { opacity: 0.5; cursor: default; }
 
@@ -7716,8 +7735,9 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
 
 @container settings-window (max-width: 620px) {
   .settings-window__body { flex-direction: column; }
-  .settings-nav { width: 100%; flex-direction: row; gap: var(--space-1); padding: var(--space-2); border-right: 0; border-bottom: 1px solid var(--border-subtle); overflow-x: auto; overflow-y: hidden; }
-  .settings-nav__item { width: auto; flex: 0 0 auto; gap: var(--space-2); padding: var(--space-2) var(--space-3); white-space: nowrap; }
+  .settings-nav { display: none; }
+  .settings-nav-compact { display: block; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border-subtle); background: var(--bg-sidebar); }
+  .settings-nav-compact .select-menu { width: 100%; }
 }
 
 .shortcut-recorder {
@@ -11674,9 +11694,7 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   border-radius: 50%;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .startup-spinner { animation: ui-spin 850ms linear infinite; }
-}
+.startup-spinner { animation: ui-spin 850ms linear infinite; }
 
 .detached-unavailable {
   display: grid;
@@ -11995,9 +12013,6 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .terminal-transfer-conflict { animation: none; }
-}
 
 .ai-settings {
   container: ai-settings / inline-size;
@@ -12827,9 +12842,6 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
     box-shadow: var(--shadow-control-hover);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .button, .icon-button { transition: none; }
-}
 
 /* Keep Monaco's measured find/replace layout; only normalize its surfaces. */
 .monaco-editor .editor-widget.find-widget { border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); box-shadow: 0 4px 18px color-mix(in srgb, var(--text-strong) 12%, transparent); color: var(--text-base); }
@@ -12982,6 +12994,9 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 :root[data-window-expanded="true"] :is(.app-shell, .detached-workspace) { border-radius: 0; }
 
 /* Native accessibility preferences also reach browsers without this media query. */
+:root[data-reduced-transparency="true"] { --terminal-surface: var(--terminal-bg) !important; }
+:root[data-reduced-transparency="true"] .terminal-view[data-wallpaper="true"]::before,
+:root[data-reduced-transparency="true"] .terminal-view[data-wallpaper="true"]::after { display: none; }
 :root[data-reduced-transparency="true"] :is(.app-shell, .detached-workspace, .browser-native-window) { background: var(--bg-app); }
 :root[data-reduced-transparency="true"] :is(
   .is-glass-chrome, .is-glass-overlay, .settings-popover, .context-menu,
@@ -13066,7 +13081,6 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .profile-editor__topbar > .icon-button { flex-shrink:0; }
 [data-anchored-layer] { animation:anchored-layer-appear var(--motion-fast) ease; }
 @keyframes anchored-layer-appear { from { opacity:0; } to { opacity:1; } }
-@media(prefers-reduced-motion:reduce) { [data-anchored-layer] { animation:none; } }
 
 /* Activation is neutral; pending indicators follow the operation's real state. */
 .button[data-press-feedback], .icon-button[data-press-feedback] {
@@ -13076,9 +13090,6 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .button[aria-busy=true], .icon-button[aria-busy=true] { cursor:progress; color:var(--accent-strong); opacity:.8; background-image:linear-gradient(var(--accent-soft),var(--accent-soft)); }
 .button[aria-busy=true] > svg, .icon-button[aria-busy=true] > svg { animation:action-working 900ms linear infinite; }
 @keyframes action-working { to { rotate:360deg; } }
-@media (prefers-reduced-motion:reduce) {
-  .button[aria-busy=true] > svg, .icon-button[aria-busy=true] > svg { animation:none; opacity:.65; }
-}
 
 .toast { box-sizing:border-box; max-width:min(380px,calc(100vw - 32px)); }
 .toast__message { min-width:0; overflow-wrap:anywhere; }

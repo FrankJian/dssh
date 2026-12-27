@@ -39,7 +39,7 @@ export function EditorFileTabs({ activeId, itemsKey, label = '文件标签', chi
   useLayoutEffect(reveal, [edges.overflow]);
   function scroll(direction: -1 | 1) {
     const element = viewport.current; if (!element) return;
-    element.scrollBy({ left: direction * Math.max(120, element.clientWidth * .7), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    element.scrollBy({ left: direction * Math.max(120, element.clientWidth * .7), behavior: 'smooth' });
   }
   return <div className="editor-file-tabs-container">
     {edges.overflow ? <IconButton label={`向左滚动${label}`} disabled={!edges.left} className="editor-file-tabs__scroll" onClick={() => scroll(-1)}><Icon name="arrowLeft" width="14" height="14" /></IconButton> : null}

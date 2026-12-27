@@ -223,6 +223,7 @@ test('width settings apply across windows, persist, validate drafts and restore 
   await settingsPage.goto('/tests/sidebar/index.html?color=%23db923d');
   await settingsPage.getByRole('button', { name: '设置', exact: true }).click();
   const dialog = settingsPage.getByRole('dialog', { name: '设置', exact: true });
+  await dialog.getByRole('radiogroup', { name: '外观设置分组' }).getByRole('radio', { name: '工作区', exact: true }).check();
   const input = dialog.getByRole('spinbutton', { name: '标签宽度', exact: true });
   const reset = dialog.getByRole('button', { name: '恢复默认标签宽度（150px）', exact: true });
   await expect(input).toHaveValue('150');
@@ -905,7 +906,7 @@ test('all tabs hide close controls by default and reveal them on hover without s
   await expect(tab(page, 'A1')).toHaveCount(0);
 });
 
-test('terminal running tasks use a subtle border with a stationary icon and reduced-motion fallback', async ({ page }) => {
+test('terminal running tasks keep their animated border regardless of system motion preference', async ({ page }) => {
   await page.setViewportSize({ width: 490, height: 300 });
   await open(page);
   await page.evaluate(() => window.tabFixture.running(['A1']));
@@ -935,7 +936,7 @@ test('terminal running tasks use a subtle border with a stationary icon and redu
   expect(after.width).toBe(before.width);
   expect(after.height).toBe(before.height);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  expect(await border.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
+  expect(await border.evaluate(el => getComputedStyle(el).animationName)).toContain('tab-running-border');
   await terminal.click();
   await expect(terminal).toHaveAttribute('aria-selected', 'true');
   await page.evaluate(() => window.tabFixture.running([]));

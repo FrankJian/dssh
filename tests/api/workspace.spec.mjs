@@ -181,11 +181,11 @@ test('designed workspace renders a populated request and formatted response acro
  await page.setViewportSize({width:600,height:850});await page.waitForTimeout(200);await page.screenshot({path:'/tmp/dssh-api-redesign-narrow.png',fullPage:true});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 
-test('error and waiting states keep controls readable without motion when reduced',async({page})=>{
+test('error and waiting states preserve animated feedback regardless of system motion preference',async({page})=>{
  await page.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:async command=>{if(command==='api_send_request')return new Promise(resolve=>{window.finishApiVisual=()=>resolve({status:200,headers:[],body:'{"ready":true}',elapsedMs:40,size:14});});return null;}};});
  await page.setViewportSize({width:1440,height:900});await enterWorkspace(page);await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('{{missing}}');await page.getByRole('button',{name:'发送请求',exact:true}).click();await expect(page.getByRole('alert')).toContainText('环境变量未定义');await page.waitForTimeout(200);await page.screenshot({path:'/tmp/dssh-api-redesign-error.png',fullPage:true});
  await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.com');await page.getByRole('button',{name:'发送请求',exact:true}).click();await expect(page.locator('.api-response-label')).toHaveText('请求中');await expect(page.getByRole('button',{name:'取消',exact:true})).toBeVisible();await page.waitForTimeout(200);await page.screenshot({path:'/tmp/dssh-api-redesign-running.png',fullPage:true});
- await page.emulateMedia({reducedMotion:'reduce'});expect(await page.locator('.api-empty-symbol').evaluate(el=>getComputedStyle(el).animationName)).toBe('none');await page.evaluate(()=>window.finishApiVisual());await expect(page.locator('.api-metrics')).toContainText('200');
+ await page.emulateMedia({reducedMotion:'reduce'});expect(await page.locator('.api-empty-symbol').evaluate(el=>getComputedStyle(el).animationName)).toBe('api-waiting');await page.evaluate(()=>window.finishApiVisual());await expect(page.locator('.api-metrics')).toContainText('200');
  await page.getByRole('radio',{name:'参数',exact:true}).focus();await page.keyboard.press('ArrowRight');await expect(page.getByRole('radio',{name:'请求头',exact:true})).toBeChecked();
 });
 
@@ -335,7 +335,7 @@ test('overview, icon creation, animated search and request tabs follow the workb
  await page.getByRole('button',{name:'关闭请求 登录',exact:true}).click();await expect(page.getByRole('button',{name:'总览',exact:true})).toBeVisible();await page.locator('.api-request-item').filter({hasText:'登录'}).click();await expect(page.getByRole('textbox',{name:'请求地址',exact:true})).toHaveValue('https://example.test/login');
  await page.getByRole('button',{name:'新建请求标签',exact:true}).click();await renameCurrentRequest(page,'查询用户');await page.getByRole('textbox',{name:'请求地址',exact:true}).fill('https://example.test/users');await expect(page.getByRole('tab')).toHaveCount(2);await page.getByRole('tab').first().focus();await page.keyboard.press('End');await expect(page.getByRole('tab').last()).toBeFocused();
  await expect(page.locator('.api-request-item')).toHaveCount(1);await page.getByRole('button',{name:'关闭请求 查询用户',exact:true}).click();await expect(page.getByRole('tab',{name:'查询用户',exact:true})).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(1);await page.getByRole('button',{name:'关闭请求 登录',exact:true}).click();await expect(page.getByRole('button',{name:'环境',exact:true})).toBeVisible();await page.getByRole('button',{name:'环境',exact:true}).click();await expect(page.getByRole('region',{name:'环境管理',exact:true})).toBeVisible();
- await page.emulateMedia({reducedMotion:'reduce'});expect(await search.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe('0s');
+ await page.emulateMedia({reducedMotion:'reduce'});expect(await search.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe('0.18s, 0.15s, 0.15s');
 });
 
 test('structural autosave and single-request shortcuts never commit another request draft',async({page})=>{

@@ -33,6 +33,8 @@ interface TerminalColorSettingsProps {
   fontFamily: string;
   fontSize: number;
   onCloseGuardChange?: (guard: (proceed: () => void) => void) => void;
+  showPreview?: boolean;
+  onPreviewColorsChange?: (colors: TerminalColors) => void;
 }
 
 interface SchemeDraft {
@@ -72,7 +74,7 @@ function isDirty(draft: SchemeDraft) {
   return draft.name !== draft.initialName || draft.kind !== draft.initialKind || JSON.stringify(draft.colors) !== JSON.stringify(draft.initialColors);
 }
 
-export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange }: TerminalColorSettingsProps) {
+export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange, showPreview = true, onPreviewColorsChange }: TerminalColorSettingsProps) {
   const store = useTerminalTheme();
   const schemes = getTerminalSchemes(store.preferences);
   const appearanceKind = getTerminalAppearanceKind();
@@ -90,7 +92,9 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
   } | null>(null);
   const [confirmationError, setConfirmationError] = useState<string | null>(null);
   const previewBaseColors = draft?.colors ?? active.colors;
-  const previewColors = applyTerminalBackgroundOverride(previewBaseColors, store.preferences.backgroundOverrides[draft?.kind ?? active.kind]);
+  const previewColors = useMemo(() => applyTerminalBackgroundOverride(previewBaseColors, store.preferences.backgroundOverrides[draft?.kind ?? active.kind]),
+    [previewBaseColors, store.preferences.backgroundOverrides, draft?.kind, active.kind]);
+  useEffect(() => { onPreviewColorsChange?.(previewColors); }, [onPreviewColorsChange, previewColors]);
   const effectiveBackground = getActiveTerminalColors(store.preferences).background;
   const schemeOptions = useMemo<SelectMenuOption[]>(() => {
     const visible = store.preferences.followAppearance
@@ -116,7 +120,7 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
   }
 
   useEffect(() => {
-    onCloseGuardChange?.((proceed) => requestDiscard(proceed));
+    onCloseGuardChange?.((proceed) => requestDiscard(() => { setDraft(null); setDraftError(null); proceed(); }));
     return () => onCloseGuardChange?.((proceed) => proceed());
   }, [draft, onCloseGuardChange]);
 
@@ -250,6 +254,8 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
           value={active.id}
         />
       </div>
+      <details className="terminal-color-settings__advanced">
+        <summary>高级背景色</summary>
       <div className="terminal-color-settings__background" role="group" aria-label="自定义终端背景色">
         <div className="terminal-color-settings__background-title">
           <label className="checkbox-field">
@@ -289,9 +295,9 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
           <span className="terminal-settings__range-label">颜色叠加不透明度<output>{backgroundOverride?.opacity ?? 100}%</output></span>
           <input aria-label="自定义背景色不透明度" className="settings-range" disabled={!backgroundOverride?.enabled} max={100} min={0} type="range" value={backgroundOverride?.opacity ?? 100} onChange={(event) => updateBackgroundOverride(backgroundOverride!.color, Number(event.currentTarget.value))} />
         </label>
-        <p className="settings-field__hint">0% 使用方案原色，100% 使用所选颜色。</p>
         {backgroundOverride?.enabled && contrastRatio(active.colors.foreground, effectiveBackground) < 4.5 ? <p className="terminal-color-settings__warning" role="status">文字与当前背景对比偏低，建议调低叠加不透明度或更换颜色。</p> : null}
       </div>
+      </details>
       <div className="terminal-color-settings__actions">
         <Button
           disabled={active.id === (appearanceKind === "light" ? "builtin:graphite-light" : DEFAULT_TERMINAL_SCHEME_ID)}
@@ -343,7 +349,7 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
       ) : null}
       {editorError ? <div className="terminal-color-settings__error" role="alert">{editorError}</div> : null}
 
-      <details className="terminal-color-settings__preview" open>
+      {showPreview ? <details className="terminal-color-settings__preview" open>
         <summary>配色预览</summary>
         <div
         aria-label="终端配色预览"
@@ -352,7 +358,7 @@ export function TerminalColorSettings({ fontFamily, fontSize, onCloseGuardChange
       >
         <TerminalColorPreview colors={previewColors} fontFamily={fontFamily} fontSize={fontSize} />
         </div>
-      </details>
+      </details> : null}
 
       {draft ? (
         <div className="terminal-color-editor">
@@ -547,14 +553,16 @@ function ColorField({
   );
 }
 
-function TerminalColorPreview({
+export function TerminalColorPreview({
   colors,
   fontFamily,
   fontSize,
+  transparent = false,
 }: {
   colors: TerminalColors;
   fontFamily: string;
   fontSize: number;
+  transparent?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -564,7 +572,7 @@ function TerminalColorPreview({
     if (!container) return;
     container.dataset.cursorStyle = getTerminalCursorPreferences().cursorStyle;
     const terminal = new Terminal({
-      allowTransparency: false,
+      allowTransparency: transparent,
       ...getTerminalCursorOptions(),
       disableStdin: true,
       fontFamily,
@@ -572,11 +580,13 @@ function TerminalColorPreview({
       rows: 11,
       scrollback: 0,
       minimumContrastRatio: TERMINAL_MINIMUM_CONTRAST_RATIO,
-      theme: toXtermTheme(colors, false),
+      theme: toXtermTheme(colors, transparent),
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(container);
+    // The sample is read-only and must not add a stop to settings navigation.
+    if (terminal.textarea) terminal.textarea.tabIndex = -1;
     fit.fit();
     const standardForeground = Array.from({ length: 8 }, (_, index) =>
       `\x1b[${30 + index}m ${index.toString(16)} \x1b[0m`,
@@ -590,7 +600,16 @@ function TerminalColorPreview({
     const brightBackground = Array.from({ length: 8 }, (_, index) =>
       `\x1b[${100 + index}m  \x1b[0m`,
     ).join("");
-    const sample =
+    const sample = transparent ?
+      "\x1b[32mduo\x1b[0m \x1b[34m~/workspace\x1b[0m % ls\r\n" +
+      "\x1b[1;34msrc/\x1b[0m   \x1b[34;42m shared/ \x1b[0m  README.md\r\n" +
+      "\r\n" +
+      "\x1b[32m✓\x1b[0m 已连接 · \x1b[1mDuo SSH\x1b[0m\r\n" +
+      "\x1b[38;5;244mUTF-8\x1b[0m  \x1b[38;2;100;180;230mWelcome to your workspace\x1b[0m\r\n" +
+      `ANSI ${standardForeground}\r\n` +
+      `     ${brightForeground}\r\n` +
+      "选区示例 Selected text\r\n" +
+      "\x1b[32mduo\x1b[0m \x1b[34m~/workspace\x1b[0m % ▌" :
       "\x1b[1mTerminal preview\x1b[0m\r\n" +
       "普通文本 0123456789  \x1b[1m粗体 Bold\x1b[0m\r\n" +
       `ANSI 前景 0–7  ${standardForeground}\r\n` +
@@ -602,7 +621,17 @@ function TerminalColorPreview({
       "灰阶 \x1b[38;5;244m████\x1b[0m  真彩色 \x1b[38;2;100;180;230mRGB sample\x1b[0m\r\n" +
       "光标位于此处 ▌";
     const paintSample = () => {
-      terminal.write(`\x1b[0m\x1b[2J\x1b[H${sample}`, () => terminal.select(0, 7, 26));
+      const compact = transparent && (terminal.cols < 40 || terminal.rows < 10);
+      const details = [
+        "\x1b[1;34msrc/\x1b[0m",
+        "\x1b[32m✓\x1b[0m \x1b[1mDuo SSH\x1b[0m",
+        [1, 2, 4, 6].map((index) => `\x1b[${30 + index}m ${index} \x1b[0m`).join(""),
+        [1, 2, 4, 6].map((index) => `\x1b[${90 + index}m ${(index + 8).toString(16)} \x1b[0m`).join(""),
+      ];
+      const lines = ["\x1b[32mduo\x1b[0m ~ %", ...details.slice(0, Math.max(0, terminal.rows - 2)), "Selected"];
+      const visibleSample = compact ? lines.join("\r\n") : sample;
+      const selectionRow = compact ? lines.length - 1 : 7;
+      terminal.write(`\x1b[0m\x1b[2J\x1b[H${visibleSample}`, () => terminal.select(0, selectionRow, compact ? 8 : transparent ? 25 : 26));
     };
     paintSample();
     terminalRef.current = terminal;
@@ -628,11 +657,11 @@ function TerminalColorPreview({
       terminal.dispose();
       terminalRef.current = null;
   };
-  }, [fontFamily, fontSize]);
+  }, [fontFamily, fontSize, transparent]);
 
   useEffect(() => {
-    if (terminalRef.current) terminalRef.current.options.theme = toXtermTheme(colors, false);
-  }, [colors]);
+    if (terminalRef.current) terminalRef.current.options.theme = toXtermTheme(colors, transparent);
+  }, [colors, transparent]);
 
   return <div className="terminal-color-preview__surface" ref={containerRef} />;
 }

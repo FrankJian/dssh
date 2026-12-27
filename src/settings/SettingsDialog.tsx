@@ -10,7 +10,7 @@ import { SettingsSwitch } from "../ui/SettingsSwitch";
 import { BrowserLinkSettings } from "./BrowserLinkSettings";
 import { WorkspaceTabSettings } from "./WorkspaceTabSettings";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AiSettingsSection } from "../ai/AiSettingsSection";
 import type { AssistantDockControls } from "../app/useAssistantDock";
 import type { AiConfig } from "../ai/useAiConfig";
@@ -19,6 +19,11 @@ import { ConfigPasswordDialog } from "./ConfigPasswordDialog";
 import { ShortcutSettingsSection } from "./ShortcutSettingsSection";
 import type { EditorSettings } from "./useEditorSettings";
 import { TerminalColorSettings } from "./TerminalColorSettings";
+import { AppearancePreview } from "./AppearancePreview";
+import { useTerminalTheme } from "./useTerminalTheme";
+import { getActiveTerminalColors } from "./terminalThemeStore";
+import type { TerminalColors } from "../terminal/themes/types";
+import { appearanceSections, readSettingsNavigation, saveSettingsNavigation, type AppearanceSection, type TerminalSection } from "./settingsNavigation";
 import { AppPaletteSettings } from "./AppPaletteSettings";
 import { TerminalCursorSettings } from "./TerminalCursorSettings";
 import { TerminalSuperKeySettings } from "./TerminalSuperKeySettings";
@@ -123,6 +128,8 @@ interface SettingsDialogProps {
   gpuAcceleration: boolean;
   onGpuAccelerationChange: (value: boolean) => void;
   terminalBgImage: string;
+  terminalBgDataUrl?: string | null;
+  terminalBackgroundError?: string | null;
   onTerminalBgImageChange: (value: string) => void;
   terminalBgOpacity: number;
   onTerminalBgOpacityChange: (value: number) => void;
@@ -236,6 +243,8 @@ export function SettingsDialog({
   s3DownloadConcurrency,
   s3UploadConcurrency,
   terminalBgImage,
+  terminalBgDataUrl = null,
+  terminalBackgroundError = null,
   terminalBgOpacity,
   terminalBgGlassEnabled,
   terminalBgGlassBlur,
@@ -243,20 +252,32 @@ export function SettingsDialog({
   terminalWorkspaceBottomInset,
   themeMode,
 }: SettingsDialogProps) {
+  const terminalTheme = useTerminalTheme();
+  const [previewColors, setPreviewColors] = useState<TerminalColors | null>(null);
   const s3NavigationEnabled = navigationIcons.includes("s3");
   const aiNavigationEnabled = navigationIcons.includes("assistant");
+  const [rememberedNavigation] = useState(readSettingsNavigation);
+  const requestedCategory = initialCategory ?? rememberedNavigation.category;
   const visibleCategories = SETTINGS_CATEGORIES.filter(
     (item) => (item.id !== "s3" || s3NavigationEnabled) && (item.id !== "ai" || aiNavigationEnabled),
   );
   const [category, setCategory] = useState<SettingsCategory>(
     () => (
-      (initialCategory === "s3" && !s3NavigationEnabled) ||
-      (initialCategory === "ai" && !aiNavigationEnabled)
+      (requestedCategory === "s3" && !s3NavigationEnabled) ||
+      (requestedCategory === "ai" && !aiNavigationEnabled)
         ? "appearance"
-        : initialCategory ?? "appearance"
+        : requestedCategory
     ),
   );
-  const [terminalSection, setTerminalSection] = useState<"display" | "interaction" | "background">("display");
+  const [appearanceSection, setAppearanceSection] = useState<AppearanceSection>(rememberedNavigation.appearance);
+  const [terminalSection, setTerminalSection] = useState<TerminalSection>(rememberedNavigation.terminal);
+  useEffect(() => {
+    saveSettingsNavigation({ category, appearance: appearanceSection, terminal: terminalSection });
+  }, [category, appearanceSection, terminalSection]);
+  const currentCategoryLabel = SETTINGS_CATEGORIES.find((item) => item.id === category)?.label;
+  const currentSectionLabel = category === "appearance"
+    ? appearanceSections.find((item) => item.value === appearanceSection)?.label
+    : category === "terminal" ? { display: "字体与光标", interaction: "输入与交互", background: "渲染与布局" }[terminalSection] : null;
   const [commandHistoryLimitDraft, setCommandHistoryLimitDraft] = useState(String(commandHistoryLimit));
   const [confirmClearCommandHistory, setConfirmClearCommandHistory] = useState(false);
   const [commandHistoryCleared, setCommandHistoryCleared] = useState(false);
@@ -296,6 +317,7 @@ export function SettingsDialog({
   const [windowOffset, setWindowOffset] = useState({ x: 0, y: 0 });
   const [isDraggingWindow, setIsDraggingWindow] = useState(false);
   const windowRef = useDialogFocus();
+  const windowDragCleanup = useRef<(() => void) | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const terminalDraftGuardRef = useRef<(proceed: () => void) => void>((proceed) => proceed());
   const requestClose = useCallback(() => {
@@ -305,6 +327,33 @@ export function SettingsDialog({
     () => buildFontOptions(systemFontFamilies, [fontFamily, editorSettings.fontFamily]),
     [editorSettings.fontFamily, fontFamily, systemFontFamilies],
   );
+
+  useLayoutEffect(() => {
+    const element = windowRef.current;
+    if (!element) return;
+    const keepVisible = () => {
+      windowDragCleanup.current?.();
+      const bounds = element.getBoundingClientRect();
+      // The settings grid centers the untransformed window. Limit only the
+      // drag offset, so responsive CSS continues to own its size and layout.
+      const limitX = Math.max(0, (window.innerWidth - bounds.width) / 2 - 12);
+      const limitY = Math.max(0, (window.innerHeight - bounds.height) / 2 - 12);
+      setWindowOffset(current => {
+        const x = Math.max(-limitX, Math.min(limitX, current.x));
+        const y = Math.max(-limitY, Math.min(limitY, current.y));
+        return x === current.x && y === current.y ? current : { x, y };
+      });
+    };
+    keepVisible();
+    const observer = new ResizeObserver(keepVisible);
+    observer.observe(element);
+    window.addEventListener("resize", keepVisible);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", keepVisible);
+      windowDragCleanup.current?.();
+    };
+  }, [windowRef]);
 
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
@@ -469,6 +518,7 @@ export function SettingsDialog({
     if (!windowElement) {
       return;
     }
+    windowDragCleanup.current?.();
     event.preventDefault();
     const bounds = windowElement.getBoundingClientRect();
     const startX = event.clientX;
@@ -491,10 +541,24 @@ export function SettingsDialog({
     const handleUp = () => {
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+      window.removeEventListener("blur", handleUp);
+      window.removeEventListener("keydown", handleKey, true);
+      windowDragCleanup.current = null;
       setIsDraggingWindow(false);
     };
+    const handleKey = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== "Escape") return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      handleUp();
+    };
+    windowDragCleanup.current = handleUp;
     window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp, { once: true });
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    window.addEventListener("blur", handleUp);
+    window.addEventListener("keydown", handleKey, true);
   }
 
   async function handleCopy() {
@@ -512,7 +576,7 @@ export function SettingsDialog({
         aria-label="设置"
         role="dialog"
         aria-modal="true"
-        className={`settings-window is-glass-overlay${isDraggingWindow ? " is-dragging" : ""}`}
+        className={`settings-window${isDraggingWindow ? " is-dragging" : ""}`}
         ref={windowRef}
         style={{ transform: `translate(${windowOffset.x}px, ${windowOffset.y}px)` }}
         onKeyDown={(event) => {
@@ -520,7 +584,7 @@ export function SettingsDialog({
         }}
       >
         <header className="settings-window__header" onPointerDown={beginWindowDrag} title="拖动以移动窗口">
-          <h2>设置</h2>
+          <div className="settings-window__heading"><h2>设置</h2><span>{currentCategoryLabel}{currentSectionLabel ? ` · ${currentSectionLabel}` : ""}</span></div>
           <button
             aria-label="关闭设置"
             className="icon-button"
@@ -532,6 +596,11 @@ export function SettingsDialog({
         </header>
 
         <div className="settings-window__body">
+          <div className="settings-nav-compact">
+            <SelectMenu ariaLabel="设置分类" value={category} selectOnArrowKeys
+              options={visibleCategories.map((item) => ({ value: item.id, label: item.label }))}
+              onChange={(next) => terminalDraftGuardRef.current(() => setCategory(next as SettingsCategory))} />
+          </div>
           <nav className="settings-nav" aria-label="设置分类">
             {visibleCategories.map((item) => (
               <button
@@ -541,7 +610,7 @@ export function SettingsDialog({
                 onClick={(event) => {
                   if (category === item.id) return;
                   event.currentTarget.focus({ preventScroll: true });
-                  terminalDraftGuardRef.current(() => setCategory(item.id));
+                  terminalDraftGuardRef.current(() => { setCategory(item.id); contentRef.current?.scrollTo({ top: 0 }); });
                 }}
                 type="button"
               >
@@ -554,6 +623,15 @@ export function SettingsDialog({
           <div ref={contentRef} className="settings-content">
             {category === "appearance" ? (
               <section className="settings-section appearance-settings" aria-label="外观">
+                <div className="settings-section__head"><h3>外观</h3></div>
+                <div className="appearance-settings__group-nav"><SegmentedControl label="外观设置分组" value={appearanceSection}
+                  onChange={(next) => terminalDraftGuardRef.current(() => { setAppearanceSection(next); contentRef.current?.scrollTo({ top: 0 }); })}
+                  options={appearanceSections} /></div>
+                {appearanceSection !== "workspace" ? <AppearancePreview
+                  colors={appearanceSection === "colors" && previewColors ? previewColors : getActiveTerminalColors(terminalTheme.preferences)}
+                  fontFamily={fontFamily} fontSize={fontSize} image={terminalBgDataUrl} imagePath={terminalBgImage}
+                  opacity={terminalBgOpacity} glass={terminalBgGlassEnabled} blur={terminalBgGlassBlur} /> : null}
+                <div className="appearance-settings__panel" hidden={appearanceSection !== "app"}>
                 <div className="appearance-settings__top">
                   <section className="appearance-settings__theme" aria-label="主题">
                     <div className="settings-section__head">
@@ -573,6 +651,49 @@ export function SettingsDialog({
                   <AppPaletteSettings color={appPaletteColor} preset={appPalettePreset} onChange={onAppPaletteColorChange} onPresetChange={onAppPalettePresetChange} onThemeChange={onThemeChange} />
                 </div>
 
+                <WindowMaterialSettings />
+                </div>
+                <div className="appearance-settings__panel" hidden={appearanceSection !== "colors"}>
+                <TerminalColorSettings
+                  fontFamily={fontFamily}
+                  fontSize={fontSize}
+                  showPreview={false}
+                  onPreviewColorsChange={setPreviewColors}
+                  onCloseGuardChange={(guard) => { terminalDraftGuardRef.current = guard; }}
+                />
+                </div>
+                <div className="appearance-settings__panel" hidden={appearanceSection !== "background"}>
+                <section className="terminal-settings__background" aria-label="终端背景设置">
+                  {terminalBackgroundError ? <p className="settings-config__error" role="alert">{terminalBackgroundError}</p> : null}
+                  <div className="terminal-settings__group-head"><h4>终端背景</h4></div>
+                  <div className="terminal-settings__background-body">
+                    <div className="terminal-settings__ranges">
+                      <label className="settings-field" title="调低后透出应用背景；启用磨砂图片且系统支持时透出图片。">
+                        <span className="terminal-settings__range-label">终端表面不透明度<output>{terminalBgOpacity}%</output></span>
+                        <input aria-label="背景不透明度" className="settings-range" max={TERMINAL_BG_OPACITY_MAX} min={TERMINAL_BG_OPACITY_MIN} onChange={(event) => onTerminalBgOpacityChange(Number(event.currentTarget.value))} type="range" value={terminalBgOpacity} />
+                      </label>
+                    </div>
+                    <div className="settings-bg__row">
+                      <Button disabled={isPickingBackground} onClick={() => void pickBackgroundImage()}>选择背景图</Button>
+                      <span className="settings-bg__path" title={terminalBgImage}>{terminalBgImage.split(/[\\/]/).pop() || "未设置图片"}</span>
+                      <Button disabled={!terminalBgImage} onClick={() => onTerminalBgImageChange("")} variant="ghost">清除</Button>
+                    </div>
+                    {backgroundError ? <div className="settings-config__error" role="alert">
+                      无法打开图片选择窗口，请重试。
+                      <ErrorDetails code="background_picker_failed" />
+                    </div> : null}
+                    <label className="terminal-settings__toggle-row" title="背景图仅以磨砂形式显示；关闭此项或系统不支持时会隐藏图片。">
+                      <span><strong>背景图磨砂</strong></span>
+                      <SettingsSwitch aria-label="背景图磨砂" checked={terminalBgGlassEnabled} onChange={(event) => onTerminalBgGlassEnabledChange(event.currentTarget.checked)} />
+                    </label>
+                    <label className="settings-field">
+                      <span className="terminal-settings__range-label">模糊度<output>{terminalBgGlassBlur}px</output></span>
+                      <input aria-label="背景模糊度" className="settings-range" disabled={!terminalBgImage || !terminalBgGlassEnabled} max={TERMINAL_BG_GLASS_BLUR_MAX} min={TERMINAL_BG_GLASS_BLUR_MIN} onChange={(event) => onTerminalBgGlassBlurChange(Number(event.currentTarget.value))} type="range" value={terminalBgGlassBlur} />
+                    </label>
+                  </div>
+                </section>
+                </div>
+                <div className="appearance-settings__panel" hidden={appearanceSection !== "workspace"}>
                 <div className="appearance-settings__recent" title={`默认 ${RECENT_CONNECTIONS_DEFAULT_LIMIT} 个，调整后立即生效，不会删除连接记录。`}>
                   <span className="settings-field__label">最近连接显示数量</span>
                   <SelectMenu
@@ -586,12 +707,12 @@ export function SettingsDialog({
                   />
                 </div>
 
-                <WindowMaterialSettings />
                 <WorkspaceTabSettings />
                 <div className="settings-section__head">
                   <h3>左侧导航栏</h3>
                 </div>
                 <NavigationIconSettings value={navigationIcons} onChange={onNavigationIconsChange} />
+                </div>
               </section>
             ) : null}
 
@@ -602,9 +723,9 @@ export function SettingsDialog({
                 </div>
                 <div className="terminal-settings__tabs" role="tablist" aria-label="终端设置分组">
                   {([
-                    { id: "display", label: "显示与配色", icon: "sun" },
+                    { id: "display", label: "字体与光标", icon: "sun" },
                     { id: "interaction", label: "输入与交互", icon: "terminalTool" },
-                    { id: "background", label: "背景与布局", icon: "monitor" },
+                    { id: "background", label: "渲染与布局", icon: "monitor" },
                   ] as const).map((item) => <button key={item.id} type="button" role="tab" id={`terminal-preferences-tab-${item.id}`}
                     aria-selected={terminalSection === item.id} aria-controls={`terminal-preferences-${item.id}`} tabIndex={terminalSection === item.id ? 0 : -1}
                     onClick={(event) => { setTerminalSection(item.id); event.currentTarget.closest(".settings-content")?.scrollTo({ top: 0 }); }} onKeyDown={(event) => {
@@ -617,11 +738,7 @@ export function SettingsDialog({
                     }}><Icon name={item.icon} width="14" height="14" /><span>{item.label}</span></button>)}
                 </div>
                 <div className="terminal-settings__panel" role="tabpanel" id="terminal-preferences-display" aria-labelledby="terminal-preferences-tab-display" hidden={terminalSection !== "display"}>
-                <TerminalColorSettings
-                  fontFamily={fontFamily}
-                  fontSize={fontSize}
-                  onCloseGuardChange={(guard) => { terminalDraftGuardRef.current = guard; }}
-                />
+
 
                   <div className="terminal-settings__appearance-grid">
                 <section className="terminal-settings__group" aria-label="终端字体设置">
@@ -767,14 +884,8 @@ export function SettingsDialog({
                       <SettingsSwitch checked={gpuAcceleration} onChange={(event) => onGpuAccelerationChange(event.currentTarget.checked)} aria-label="GPU 加速" />
                     </label>
                   </section>
-                <section className="terminal-settings__background" aria-label="背景与留白设置">
-                  <div className="terminal-settings__group-head"><h4>背景与留白</h4><span>不透明度 {terminalBgOpacity}%</span></div>
-                  <div className="terminal-settings__background-body">
-                    <div className="terminal-settings__ranges">
-                      <label className="settings-field" title="调低后透出应用背景；启用磨砂图片且系统支持时透出图片。">
-                        <span className="terminal-settings__range-label">背景不透明度<output>{terminalBgOpacity}%</output></span>
-                        <input aria-label="背景不透明度" className="settings-range" max={TERMINAL_BG_OPACITY_MAX} min={TERMINAL_BG_OPACITY_MIN} onChange={(event) => onTerminalBgOpacityChange(Number(event.currentTarget.value))} type="range" value={terminalBgOpacity} />
-                      </label>
+                  <section className="terminal-settings__group" aria-label="终端留白设置">
+                    <h4>终端留白</h4>
                       <label className="settings-field" title="终端底部的留白，历史命令提示可利用这部分空间。">
                         <span className="terminal-settings__range-label">下边距<output>{terminalWorkspaceBottomInset}px</output></span>
                         <input aria-label="终端下边距" className="settings-range" max={TERMINAL_WORKSPACE_INSET_MAX} min={TERMINAL_WORKSPACE_INSET_MIN} onChange={(event) => onTerminalWorkspaceBottomInsetChange(Number(event.currentTarget.value))} type="range" value={terminalWorkspaceBottomInset} />
@@ -783,26 +894,7 @@ export function SettingsDialog({
                         <span className="terminal-settings__range-label">右边距<output>{terminalWorkspaceRightInset}px</output></span>
                         <input aria-label="终端右边距" className="settings-range" max={TERMINAL_WORKSPACE_INSET_MAX} min={TERMINAL_WORKSPACE_INSET_MIN} onChange={(event) => onTerminalWorkspaceRightInsetChange(Number(event.currentTarget.value))} type="range" value={terminalWorkspaceRightInset} />
                       </label>
-                    </div>
-                    <div className="settings-bg__row">
-                      <Button disabled={isPickingBackground} onClick={() => void pickBackgroundImage()}>选择背景图</Button>
-                      <span className="settings-bg__path" title={terminalBgImage}>{terminalBgImage.split(/[\\/]/).pop() || "未设置图片"}</span>
-                      <Button disabled={!terminalBgImage} onClick={() => onTerminalBgImageChange("")} variant="ghost">清除</Button>
-                    </div>
-                    {backgroundError ? <div className="settings-config__error" role="alert">
-                      无法打开图片选择窗口，请重试。
-                      <ErrorDetails code="background_picker_failed" />
-                    </div> : null}
-                    <label className="terminal-settings__toggle-row" title="背景图仅以磨砂形式显示；关闭此项或系统不支持时会隐藏图片。">
-                      <span><strong>背景图磨砂</strong></span>
-                      <SettingsSwitch aria-label="背景图磨砂" checked={terminalBgGlassEnabled} onChange={(event) => onTerminalBgGlassEnabledChange(event.currentTarget.checked)} />
-                    </label>
-                    <label className="settings-field">
-                      <span className="terminal-settings__range-label">模糊度<output>{terminalBgGlassBlur}px</output></span>
-                      <input aria-label="背景模糊度" className="settings-range" disabled={!terminalBgImage || !terminalBgGlassEnabled} max={TERMINAL_BG_GLASS_BLUR_MAX} min={TERMINAL_BG_GLASS_BLUR_MIN} onChange={(event) => onTerminalBgGlassBlurChange(Number(event.currentTarget.value))} type="range" value={terminalBgGlassBlur} />
-                    </label>
-                  </div>
-                </section>
+                  </section>
                 </div>
               </section>
             ) : null}

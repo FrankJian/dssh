@@ -37,11 +37,10 @@ export function TerminalFileLayout({ fileTree, terminal, sidebarVisible, onSideb
   useEffect(() => {
     if (previousHidden.current === treeHidden) return;
     previousHidden.current = treeHidden;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     beginPaneDrag();
     let pending = true;
     const finish = () => { if (pending) { pending = false; endPaneDrag(); } };
-    const timer = window.setTimeout(finish, 184);
+    const timer = window.setTimeout(finish, 254);
     return () => { window.clearTimeout(timer); finish(); };
   }, [treeHidden]);
 

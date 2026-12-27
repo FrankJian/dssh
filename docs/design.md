@@ -5,6 +5,7 @@
 ## Mandatory for every UI change
 - Apply this design language to new screens, incremental features, and small fixes alike. Follow the [mandatory checklist](design/interface-checklist.md#强制执行每次界面改动) before delivery.
 - Settings use aligned label/control rows, shared segmented choices for a few short mutually exclusive options, and shared switches for booleans. Keep numeric values and units in one rounded control; put reset actions beside the group title.
+- Keep visual customization in Appearance: Application (theme, palette and window material), Terminal Colors (schemes, preview and advanced color overlay), Terminal Background (surface opacity, wallpaper and blur), and Workspace (navigation and tabs). Terminal settings own typography, cursor, input, rendering and insets; do not duplicate color or background editors there. Preserve existing storage and scheme identities when reorganizing controls.
 - Prefer clear grouping and control states over explanations. Omit persistent small-print descriptions of routine behavior, defaults, or keyboard operations; do not replace removed helper text with another explanatory line. Show necessary feedback when errors occur or an irreversible risk needs confirmation.
 - Check affected light/dark palettes, narrow layouts, keyboard focus, disabled/error states, and persistence behavior. Report the actual verification performed; a successful build alone does not establish visual correctness.
 
@@ -40,8 +41,9 @@ Optional named application palettes include DataGrip-style blue/gray, pure white
 - Confirm destructive or irreversible actions, and keep cancellation/close actions visible in dialogs.
 
 ## Motion
-- Keep transitions subtle and functional (about 150ms): opacity, color, or small positional changes only.
-- Do not use bounce, scale, large movement, or animation that delays input.
+- Deliver fluid, comfortable transitions with coherent timing and easing across macOS and Windows. Choose opacity, movement, scale and other effects to clarify the spatial relationship and feedback of each interaction; timing is tuned to the effect rather than capped at 150ms.
+- Keep application-authored motion enabled regardless of the system reduced-motion preference. Do not add reduced-motion branches or treat reduced animation as a design acceptance requirement. This project choice takes precedence over external design-skill recommendations.
+- Animations must remain interruptible and responsive to rapid switching, preserve content and focus, and never delay input. Retain reduced-transparency and high-contrast adaptations for readability.
 
 ## Design check
 - Before finishing UI work, ask: Is the main task visible first? Do the curves, spacing, and surfaces feel coherent? Can the user understand available actions and states? Does the result work across palettes, appearances, window sizes, and reduced transparency?

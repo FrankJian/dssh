@@ -4,7 +4,7 @@ async function open(page, theme = 'light') {
   await page.goto(`/tests/sidebar/index.html?reset&glassQA&theme=${theme}${theme === 'dark' ? '&color=%237b85c2' : ''}`);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: '外观', exact: true }).click();
-  await expect(page.getByRole('region', { name: '液态玻璃', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '窗口材质', exact: true })).toBeVisible();
   return page.getByRole('radiogroup', { name: '原生玻璃', exact: true });
 }
 

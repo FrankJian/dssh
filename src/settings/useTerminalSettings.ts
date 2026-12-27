@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTerminalBackground } from "./useTerminalBackground";
 import {
   commandCompletionEnabled,
   getCommandHistoryLimit,
@@ -23,10 +24,6 @@ import {
   terminalFontSizeKey,
   terminalGpuKey,
   terminalRightClickKey,
-  terminalBgGlassBlurKey,
-  terminalBgGlassEnabledKey,
-  terminalBgImageKey,
-  terminalBgOpacityKey,
   terminalWorkspaceRightInsetKey,
   terminalWorkspaceBottomInsetKey,
   getTerminalWorkspaceInset,
@@ -37,12 +34,7 @@ import {
   TERMINAL_LINE_HEIGHT_DEFAULT,
   TERMINAL_LINE_HEIGHT_STEP,
   TERMINAL_LETTER_SPACING_DEFAULT,
-  clampBgOpacity,
-  clampTerminalBgGlassBlur,
   clampTerminalWorkspaceInset,
-  TERMINAL_BG_GLASS_BLUR_DEFAULT,
-  TERMINAL_BG_GLASS_ENABLED_DEFAULT,
-  TERMINAL_BG_OPACITY_DEFAULT,
   s3DownloadConcurrencyKey,
   s3UploadConcurrencyKey,
   S3_TRANSFER_CONCURRENCY_DEFAULT,
@@ -107,20 +99,7 @@ export function useTerminalSettings() {
   const [gpuAcceleration, setGpuAccelerationState] = useState<boolean>(() =>
     parseBoolean(localStorage.getItem(terminalGpuKey), GPU_ACCELERATION_DEFAULT),
   );
-  const [terminalBgImage, setTerminalBgImageState] = useState<string>(
-    () => localStorage.getItem(terminalBgImageKey) ?? "",
-  );
-  const [terminalBgOpacity, setTerminalBgOpacityState] = useState<number>(() => {
-    const raw = localStorage.getItem(terminalBgOpacityKey);
-    return raw ? clampBgOpacity(Number.parseInt(raw, 10)) : TERMINAL_BG_OPACITY_DEFAULT;
-  });
-  const [terminalBgGlassEnabled, setTerminalBgGlassEnabledState] = useState<boolean>(() =>
-    parseBoolean(localStorage.getItem(terminalBgGlassEnabledKey), TERMINAL_BG_GLASS_ENABLED_DEFAULT),
-  );
-  const [terminalBgGlassBlur, setTerminalBgGlassBlurState] = useState<number>(() => {
-    const raw = localStorage.getItem(terminalBgGlassBlurKey);
-    return raw ? clampTerminalBgGlassBlur(Number.parseInt(raw, 10)) : TERMINAL_BG_GLASS_BLUR_DEFAULT;
-  });
+  const background = useTerminalBackground();
   const [terminalWorkspaceRightInset, setTerminalWorkspaceRightInsetState] = useState(() => getTerminalWorkspaceInset("right"));
   const [terminalWorkspaceBottomInset, setTerminalWorkspaceBottomInsetState] = useState(() => getTerminalWorkspaceInset("bottom"));
   const [s3UploadConcurrency, setS3UploadConcurrencyState] = useState<number>(() =>
@@ -157,22 +136,6 @@ export function useTerminalSettings() {
   useEffect(() => {
     localStorage.setItem(terminalGpuKey, String(gpuAcceleration));
   }, [gpuAcceleration]);
-
-  useEffect(() => {
-    localStorage.setItem(terminalBgImageKey, terminalBgImage);
-  }, [terminalBgImage]);
-
-  useEffect(() => {
-    localStorage.setItem(terminalBgOpacityKey, String(terminalBgOpacity));
-  }, [terminalBgOpacity]);
-
-  useEffect(() => {
-    localStorage.setItem(terminalBgGlassEnabledKey, String(terminalBgGlassEnabled));
-  }, [terminalBgGlassEnabled]);
-
-  useEffect(() => {
-    localStorage.setItem(terminalBgGlassBlurKey, String(terminalBgGlassBlur));
-  }, [terminalBgGlassBlur]);
 
   useEffect(() => {
     localStorage.setItem(terminalWorkspaceRightInsetKey, String(terminalWorkspaceRightInset));
@@ -222,22 +185,6 @@ export function useTerminalSettings() {
 
   const setGpuAcceleration = useCallback((value: boolean) => {
     setGpuAccelerationState(value);
-  }, []);
-
-  const setTerminalBgImage = useCallback((value: string) => {
-    setTerminalBgImageState(value);
-  }, []);
-
-  const setTerminalBgOpacity = useCallback((value: number) => {
-    setTerminalBgOpacityState(clampBgOpacity(value));
-  }, []);
-
-  const setTerminalBgGlassEnabled = useCallback((value: boolean) => {
-    setTerminalBgGlassEnabledState(value);
-  }, []);
-
-  const setTerminalBgGlassBlur = useCallback((value: number) => {
-    setTerminalBgGlassBlurState(clampTerminalBgGlassBlur(value));
   }, []);
 
   const setTerminalWorkspaceRightInset = useCallback((value: number) => {
@@ -332,14 +279,7 @@ export function useTerminalSettings() {
     setRightClick,
     gpuAcceleration,
     setGpuAcceleration,
-    terminalBgImage,
-    setTerminalBgImage,
-    terminalBgOpacity,
-    setTerminalBgOpacity,
-    terminalBgGlassEnabled,
-    setTerminalBgGlassEnabled,
-    terminalBgGlassBlur,
-    setTerminalBgGlassBlur,
+    ...background,
     terminalWorkspaceRightInset,
     setTerminalWorkspaceRightInset,
     terminalWorkspaceBottomInset,

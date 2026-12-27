@@ -6,8 +6,8 @@ import type { GlassIntensity, GlassMode } from "../theme/glassPreferences";
 export function WindowMaterialSettings() {
   const state = useGlassPreferences();
   const unavailable = !state.ready || !state.support?.windowMode;
-  return <section className="window-material-settings" aria-label="液态玻璃">
-    <div className="settings-section__head"><h3>液态玻璃</h3></div>
+  return <section className="window-material-settings" aria-label="窗口材质">
+    <div className="settings-section__head"><h3>窗口材质</h3></div>
     <div className="window-material-settings__row">
       <span className="settings-field__label">原生玻璃</span>
       <SegmentedControl<GlassMode> label="原生玻璃" value={state.mode} onChange={mode => setGlassPreferences({ mode })}

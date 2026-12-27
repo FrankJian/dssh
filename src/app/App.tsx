@@ -289,7 +289,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const [activeS3ProfileId, setActiveS3ProfileId] = useState<string | null>(null);
   const [forwardTarget, setForwardTarget] = useState<ForwardTarget | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | undefined>(undefined);
   const [isAiConfigOpen, setIsAiConfigOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [hostKeyPrompts, setHostKeyPrompts] = useState<HostKeyPromptEvent[]>([]);
@@ -456,6 +456,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     setFontSize,
     setGpuAcceleration,
     terminalBgImage,
+    terminalBackgroundError,
     setTerminalBgImage,
     terminalBgOpacity,
     setTerminalBgOpacity,
@@ -850,8 +851,8 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 
   useEffect(() => {
     let cancelled = false;
+    setTerminalBgDataUrl(null);
     if (!terminalBgImage) {
-      setTerminalBgDataUrl(null);
       return;
     }
     void readImageDataUrl(terminalBgImage)
@@ -1592,7 +1593,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       }
     : null;
 
-  function openSettings(category: SettingsCategory) {
+  function openSettings(category?: SettingsCategory) {
     setSettingsCategory(category);
     setIsSettingsOpen(true);
   }
@@ -1914,7 +1915,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     if (terminalFullscreenPaneId) setTerminalFullscreenPaneId(id);
   }
   useActionShortcuts({
-    openSettings: () => openSettings("appearance"),
+    openSettings: () => openSettings(),
     newLocalTerminal: handleStartLocalSession,
     newConnection: openCreateProfile,
     showConnections: () => setActiveActivity("connections"),
@@ -2771,6 +2772,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     >
       {closeDialog}
       <AppLayout
+        viewKey={activeActivity}
         sidebarVisible={!sidebarCollapsed}
         sidebar={zenMode || terminalFullscreenPaneId ? null : sidebarContent}
         sidebarWidth={sidebarWidth}
@@ -2897,7 +2899,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
               onNewLocalTerminal={handleStartLocalSession}
               onOpenBrowser={handleOpenBrowser}
               onOpenEditor={() => { void handleOpenEditorEntry(); }}
-              onOpenSettings={() => openSettings("appearance")}
+              onOpenSettings={() => openSettings()}
             />
           )
         }
@@ -3025,6 +3027,8 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
           onResetFontSize={resetFontSize}
           onRightClickChange={setRightClick}
           terminalBgImage={terminalBgImage}
+          terminalBgDataUrl={terminalBgDataUrl}
+          terminalBackgroundError={terminalBackgroundError}
           onTerminalBgImageChange={setTerminalBgImage}
           terminalBgOpacity={terminalBgOpacity}
           onTerminalBgOpacityChange={setTerminalBgOpacity}

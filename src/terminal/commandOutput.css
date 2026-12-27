@@ -62,7 +62,3 @@
 .command-output-detail pre { min-height: 100px; max-height: 55vh; overflow: auto; padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-sunken); font-size: 12px; }
 .command-integration-dialog { display: grid; gap: var(--space-3); }
 .command-integration-dialog p { margin: 0; line-height: 1.6; }
-
-@media (prefers-reduced-motion: reduce) {
-  .command-output-row, .command-output-action-slide, .command-output-action-slot { transition: none; }
-}
