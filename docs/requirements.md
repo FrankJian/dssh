@@ -1,6 +1,6 @@
 # 当前需求基线
 
-本文按能力导航。正文定义当前工作区约定，发布与真实环境验收以 [验证记录](verification/README.md)为准。通用界面规则见 [docs/design.md](design.md)，未实施的 VNC、原生窗口材质不属于当前行为基线。
+本文按能力导航。正文定义当前工作区约定，发布与真实环境验收以 [验证记录](verification/README.md)为准。通用界面规则见 [docs/design.md](design.md)，VNC 尚未实施，原生窗口材质仍在变更中。
 
 | 能力 | 要求 |
 | --- | --- |
@@ -22,5 +22,14 @@
 | JumpServer 资产工作台 | [jumpserver-workspace](../openspec/specs/jumpserver-workspace/spec.md) |
 | 内置浏览器 | [webview-browser](../openspec/specs/webview-browser/spec.md) |
 | 应用快捷键 | [keyboard-shortcuts](../openspec/specs/keyboard-shortcuts/spec.md) |
+| 工具模块加载 | [tool-loading](../openspec/specs/tool-loading/spec.md) |
+| 助手规划与工具授权 | [assistant-tool-modes](../openspec/specs/assistant-tool-modes/spec.md) |
+| 控件操作反馈 | [control-affordances](../openspec/specs/control-affordances/spec.md) |
+| 浮层与弹窗布局 | [ui-overlay-layout](../openspec/specs/ui-overlay-layout/spec.md) |
+| 启动与按需加载 | [startup-loading](../openspec/specs/startup-loading/spec.md) |
 
 新增能力或行为变化先建立 change，避免直接覆盖主规格而丢失决策和验收过程。
+
+## 实施中的工作区
+
+[数据库工作区增量规格](../openspec/changes/add-database-workspace/specs/database-workspace/spec.md)与[编辑器工作区增量规格](../openspec/changes/add-editor-workspace/specs/editor-workspace/spec.md)仍在验收，分别见[数据库记录](verification/database-workspace.md)和[编辑器记录](verification/editor-workspace.md)。

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { editor } from "monaco-editor";
 import type { OnMount } from "@monaco-editor/react";
 import { DocumentRegistry } from "./documentRegistry";
@@ -65,10 +65,11 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
   const loaded = useMonacoReady();
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const saveRef = useRef(onSave);
-  const scrollListener = useRef<{ dispose(): void } | null>(null);
   saveRef.current = onSave;
 
-  useEffect(() => {
+  // Capture the final selection and scroll before the wrapper disposes Monaco.
+  // Serializing all contributions on every scroll event is unnecessary.
+  useLayoutEffect(() => {
     if (!registry.get(documentId)) return;
     registry.retainView(documentId, viewId);
     return () => {
@@ -76,12 +77,20 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
       if (instance && registry.get(documentId) && instance.getModel()) {
         registry.saveViewState(documentId, viewId, instance.saveViewState());
       }
-      scrollListener.current?.dispose();
       registry.releaseView(documentId, viewId);
       editorRef.current = null;
     };
   }, [registry, documentId, viewId]);
 
+  const viewOptions = useMemo<editor.IStandaloneEditorConstructionOptions>(() => ({
+    automaticLayout: true, unicodeHighlight, accessibilitySupport: "on", scrollBeyondLastLine: false,
+    ...options, ...(document?.largeFile ? { minimap: { enabled: false }, folding: false,
+      bracketPairColorization: { enabled: false }, occurrencesHighlight: "off" as const,
+      selectionHighlight: false, codeLens: false, colorDecorators: false,
+      quickSuggestions: false, suggestOnTriggerCharacters: false, wordBasedSuggestions: "off" as const,
+      renderValidationDecorations: "off" as const, links: false } : {}),
+    readOnly: document?.readOnly || options?.readOnly,
+  }), [options, document?.largeFile, document?.readOnly]);
   if (!document) return null;
   if (!loaded.ready) return <LoadMessage failed={loaded.failed} retry={loaded.retry} />;
   return <Suspense fallback={<LoadMessage retry={loaded.retry} />}>
@@ -91,13 +100,7 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
       keepCurrentModel
       saveViewState={false}
       theme={loaded.theme}
-      options={{ automaticLayout: true, unicodeHighlight, accessibilitySupport: "on", scrollBeyondLastLine: false,
-        ...options, ...(document.largeFile ? { minimap: { enabled: false }, folding: false,
-          bracketPairColorization: { enabled: false }, occurrencesHighlight: "off" as const,
-          selectionHighlight: false, codeLens: false, colorDecorators: false,
-          quickSuggestions: false, suggestOnTriggerCharacters: false, wordBasedSuggestions: "off" as const,
-          renderValidationDecorations: "off" as const, links: false } : {}),
-        readOnly: document.readOnly || options?.readOnly }}
+      options={viewOptions}
       onMount={(instance, monaco) => {
         editorRef.current = instance;
         // The React wrapper reuses registry-owned models without applying its
@@ -105,10 +108,6 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
         monaco.editor.setModelLanguage(document.model, document.largeFile ? "plaintext" : language);
         const state = registry.retainView(documentId, viewId);
         if (state) instance.restoreViewState(state);
-        scrollListener.current?.dispose();
-        scrollListener.current = instance.onDidScrollChange(() => {
-          if (registry.get(documentId)) registry.saveViewState(documentId, viewId, instance.saveViewState());
-        });
         if (saveShortcut) instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current());
         onMount?.(instance, monaco);
       }}
@@ -127,7 +126,14 @@ export function MonacoComparisonView({ original, modified, language, inline = fa
     // The wrapper disposes models before detaching them. Own these temporary
     // models so Monaco 0.56 never observes a disposed model still attached to a diff.
     instanceRef.current?.setModel(null);
-    modelsRef.current?.original.dispose(); modelsRef.current?.modified.dispose();
+    const models = modelsRef.current;
+    // Monaco 0.56 releases the previous diff view model (and cancels its
+    // worker request) in a timer after setModel. Keep the text alive until
+    // that cancellation runs, even when the user immediately opens another diff.
+    if (models) window.setTimeout(() => {
+      models.original.dispose();
+      models.modified.dispose();
+    }, 0);
     instanceRef.current = null; modelsRef.current = null;
   }, []);
   if (!loaded.ready) return <LoadMessage failed={loaded.failed} retry={loaded.retry} />;

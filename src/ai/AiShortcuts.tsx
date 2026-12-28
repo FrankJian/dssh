@@ -36,7 +36,7 @@ export function inspection(target:string) {
 }
 
 export function useQuickInput(id:string,draft:string, insert:(text:string)=>void, references:string[], settings:Settings,
-  images:boolean, attach:(image:Attachment)=>void, enabled:boolean) {
+  images:boolean, attach:(image:Attachment)=>void, enabled:boolean, databaseOnly = false) {
   const [db,setDb] = useState<string[]>([]);
   const [dismissed,setDismissed] = useState<string>();
   const [cursor,setCursor] = useState(0);
@@ -52,15 +52,25 @@ export function useQuickInput(id:string,draft:string, insert:(text:string)=>void
     if (!mention) {setDb([]);return;}
     let active = true;
     void listDatabaseProfiles().then(profiles => {
-      if (active) setDb(profiles.map(p=>"数据库 · "+p.config.name));
-    }).catch(()=>{if(active)setDb([]);});
+      if (!active) return;
+      const counts = new Map<string, number>();
+      const names = profiles.map(p => p.config.name.replace(/\]/g, "］").replace(/[\r\n]/g, " "));
+      for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+      setDb(profiles.flatMap((p, index) => {
+        if (p.unavailableReason) return [];
+        const name = names[index];
+        const suffix = counts.get(name) === 1 ? "" : " · " + p.config.engine + " · " + p.id;
+        return ["数据库 · " + name + suffix];
+      }));
+    }).catch(()=>{if(active){setDb([]);setError("无法读取数据库连接，请重新输入 @ 重试。");}});
     return ()=>{active=false;};
   },[mention,id]);
   useEffect(()=>{setCursor(0);setDismissed(undefined);setError("");},[draft,id]);
   useEffect(()=>{menu.current?.children[cursor]?.scrollIntoView({block:"nearest"});},[cursor]);
   const choices = !trigger ? [] : (mention
-    ? [{name:images?"添加文本或图片":"添加文本文件",prompt:""}, ...[...references,...db].map(name=>({name,prompt:"@["+name+"] " }))]
-    : [...builtins,...settings.skills]).filter(item=>item.name.toLowerCase().includes(trigger[2].toLowerCase()));
+    ? [...(databaseOnly ? [] : [{name:images?"添加文本或图片":"添加文本文件",prompt:""}]),
+       ...(databaseOnly ? db : [...references,...db]).map(name=>({name,prompt:"@["+name+"] " }))]
+    : databaseOnly ? [] : [...builtins,...settings.skills]).filter(item=>item.name.toLowerCase().includes(trigger[2].toLowerCase()));
   const index=cursor<choices.length?cursor:0;
   function choose(i:number) {
     if (!choices[i].prompt) file.current?.click();

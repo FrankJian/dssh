@@ -193,6 +193,8 @@ pub fn tool_needs_approval(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "run_command"
+            | "database_query"
+            | "database_catalog"
             | "open_ssh_session"
             | "open_jumpserver_asset"
             | "write_terminal"

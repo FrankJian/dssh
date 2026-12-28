@@ -40,11 +40,11 @@ test('settings persist independently and disable pending marks',async({page})=>{
 });
 for(const [theme,width,color] of [['dark',1100,null],['light',640,null],['dark',640,'#6b7eb8'],['light',1100,'#b57f69']]){
   test(`visual and keyboard ${theme} ${width} ${color??'default'}`,async({page})=>{
-    await page.setViewportSize({width,height:720});await ready(page,`?theme=${theme}${color?'&color='+encodeURIComponent(color):''}`);
+    await page.setViewportSize({width,height:720});await ready(page,`?native&theme=${theme}${color?"&detached&solid":""}${color?'&color='+encodeURIComponent(color):''}`);
     await page.evaluate(()=>window.attentionQA.prompt('b'));
     const open=page.getByRole('button',{name:'需要你处理，前往终端 终端 b'});await expect(open).toBeVisible();
     const box=await open.boundingBox();expect(box.x).toBeGreaterThanOrEqual(0);expect(box.x+box.width).toBeLessThanOrEqual(width);
-    await page.screenshot({path:`/private/tmp/dssh-agent-attention-${theme}-${width}.png`,animations:"disabled"});
+    await page.screenshot({path:join(tmpdir(), `dssh-agent-attention-${theme}-${width}.png`),animations:"disabled"});
     await open.focus();await page.keyboard.press('Enter');await expect(page.getByRole('tab',{name:'终端 b',exact:true})).toHaveAttribute('aria-selected','true');
     expect(await page.evaluate(()=>window.attentionQA.errors)).toEqual([]);
   });
@@ -309,4 +309,15 @@ for(const minimized of [false,true])test('Claude 2.1.357 completion screen notif
   expect(await page.evaluate(()=>window.nativeQA.updates.filter(u=>u.pending&&u.kind==='completion').length)).toBe(1);
   await page.evaluate(()=>window.attentionQA.nativeClick('b'));
   await expect(page.getByRole('tab',{name:'终端 b',exact:true})).toHaveAttribute('aria-selected','true');
+});
+
+test('visible prompts stay quiet while a covered foreground pane still alerts', async ({page}) => {
+  await ready(page, '?native=1');
+  await page.evaluate(() => window.attentionQA.prompt("a"));
+  await page.waitForFunction(() => window.nativeQA.updates.some(t => t.sessionId === "a" && !t.pending));
+  await expect(page.getByRole("button", { name: /需要你处理/ })).toHaveCount(0);
+  expect(await page.evaluate(() => window.nativeQA.updates.some(t => t.desktop))).toBe(false);
+  await ready(page, '?native=1&split=1');
+  await page.evaluate(() => window.attentionQA.prompt("a"));
+  await expect(page.getByRole("button", { name: "需要你处理，前往终端 终端 a" })).toBeVisible();
 });

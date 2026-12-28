@@ -162,8 +162,12 @@ test('IP address labels show the complete address while ordinary tabs keep the c
   }
 
   await rename('A1', '118.31.169.169');
-  const naturalWidth = (await measure('A1')).width;
-  expect(naturalWidth).toBeGreaterThan(175);
+  // System font metrics vary across platforms. Verify expansion and the
+  // actual text bounds instead of assuming a fixed width for the digits.
+  const address = await measure('A1');
+  const naturalWidth = address.width;
+  expect(naturalWidth).toBeGreaterThan(150);
+  expect(address.glyphFits && address.separated && !address.overflowing).toBe(true);
 
   // Editing keeps the expanded width so the input does not resize the strip.
   await tab(page, 'A1').click({ button: 'right' });

@@ -9,7 +9,8 @@ import {databaseEngineLabel} from './engineInfo';
  * The selected connection's overview. Everyday work starts here: the explorer
  * owns discovery, this surface owns a single connection's identity and actions.
  */
-export function DatabaseConnectionDetails({profile, available, busy, onConnect, onEdit, onCopy, onDelete, onNew, onCapabilities}: {
+export function DatabaseConnectionDetails({profile, available, busy, onConnect, onEdit, onCopy, onDelete, onNew, onCapabilities, onClearSearch}: {
+  onClearSearch?: () => void;
   profile: DatabaseProfile | undefined;
   available: boolean;
   busy: boolean;
@@ -24,8 +25,9 @@ export function DatabaseConnectionDetails({profile, available, busy, onConnect, 
     return <section className="database-connection-details" aria-label="连接详情">
       <div className="database-connection-empty">
         <Icon name="database" width="32" height="32"/>
-        <h2>选择一个数据库连接</h2>
-        <Button onClick={onNew}><Icon name="plus" width="16" height="16"/>新建连接</Button>
+        <h2>{onClearSearch ? "未找到连接" : "选择一个数据库连接"}</h2>
+        {onClearSearch ? <Button onClick={onClearSearch}>清空搜索</Button>
+          : <Button onClick={onNew}><Icon name="plus" width="16" height="16"/>新建连接</Button>}
       </div>
     </section>;
   }

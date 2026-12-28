@@ -77,10 +77,9 @@ test('an in-flight save completed while locked is revealed after unlock', async 
   await ready(page, true); await draft(page);
   await page.evaluate(async () => {
     const f = window.workbenchFixture; f.nativeSelection.path = '/root/unlock-save.txt';
-    const { EditorFileProvider } = await import('/src/editor/fileProvider.ts');
-    const original = EditorFileProvider.prototype.save;
+    const original = f.provider.save.bind(f.provider);
     const pending = new Promise(resolve => { window.releaseSave = resolve; });
-    EditorFileProvider.prototype.save = async function (...args) { window.saveStarted = true; await pending; return original.apply(this, args); };
+    f.provider.save = async (...args) => { window.saveStarted = true; await pending; return original(...args); };
     window.pendingSave = f.handle.save();
   });
   await expect.poll(() => page.evaluate(() => window.saveStarted)).toBe(true);

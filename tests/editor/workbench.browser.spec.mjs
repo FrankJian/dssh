@@ -91,6 +91,28 @@ test("tree hierarchy guides appear only while the pointer is over the tree", asy
   await expect(guide).toHaveCSS('opacity', '0');
 });
 
+test("selection length and multiple cursors follow the focused split", async ({ page }) => {
+  await ready(page);
+  await tree(page, "a2.ts").dblclick();
+  await expect(page.locator(".editor-group .monaco-editor").first()).toBeVisible();
+  await menuAction(page, "视图", "左右拆分编辑器");
+  await expect.poll(() => page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors().length)).toBe(2);
+  const status = page.locator(".editor-statusbar");
+  await page.evaluate(() => {
+    const { monaco } = window.workbenchFixture;
+    const first = monaco.editor.getEditors()[0];
+    first.focus();
+    first.setSelections([new monaco.Selection(1, 1, 1, 3), new monaco.Selection(2, 1, 2, 4)]);
+  });
+  await expect(status).toContainText("2 个光标 · 已选 5");
+  await page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[1].focus());
+  await expect(status).not.toContainText("已选");
+  await page.evaluate(() => window.workbenchFixture.monaco.editor.getEditors()[0].focus());
+  await expect(status).toContainText("2 个光标 · 已选 5");
+  await page.keyboard.press("Escape");
+  await expect(status).not.toContainText("个光标");
+});
+
 test("preview edits pin tabs, splits share text, save updates baseline and hiding retains models", async ({ page }) => {
   await ready(page); await tree(page, "a2.ts").click(); await expect(page.locator(".monaco-editor")).toBeVisible();
   await expect(page.locator(".editor-file-tab.is-preview")).toHaveCount(1);
@@ -304,6 +326,7 @@ test("large-file cancel creates no model and accepted limited mode disables lang
   await expect(page.locator(".monaco-editor")).toBeVisible();
   const mode = await page.evaluate(() => { const f = window.workbenchFixture; const editor = f.monaco.editor.getEditors()[0]; const options = f.monaco.editor.EditorOption; return { language: editor.getModel().getLanguageId(), minimap: editor.getOption(options.minimap).enabled, folding: editor.getOption(options.folding), codeLens: editor.getOption(options.codeLens), content: editor.getValue() }; });
   expect(mode).toEqual({ language: "plaintext", minimap: false, folding: false, codeLens: false, content: "// a2.ts\nconst value = 1;" });
+  await expect(page.getByRole("button", { name: "文本语言", exact: true })).toContainText("纯文本");
   await expect(page.getByRole("button", { name: "文本语言", exact: true })).toBeDisabled(); await page.getByRole("button", { name: "工具", exact: true }).click(); await expect(page.getByRole("menuitem", { name: "与已保存版本比较", exact: true })).toBeHidden(); await page.keyboard.press("Escape");
 });
 
@@ -698,4 +721,29 @@ test("native application quit waits for commit and abort restores every prepared
   await expect.poll(() => page.evaluate(() => document.body.inert)).toBe(false);
   expect(await page.evaluate(() => window.workbenchFixture.exitCommits)).toEqual([]);
 
+});
+
+test("a slow symbol provider recovers without a further edit and cannot publish stale symbols", async ({ page }) => {
+  await ready(page);
+  await tree(page, "a2.ts").click();
+  await expect(page.locator(".monaco-editor")).toBeVisible();
+  await page.evaluate(() => {
+    const { monaco } = window.workbenchFixture;
+    const editor = monaco.editor.getEditors()[0];
+    monaco.languages.registerDocumentSymbolProvider({ language: editor.getModel().getLanguageId(), exclusive: true }, {
+      async provideDocumentSymbols(model) {
+        const name = model.getLineContent(1);
+        if (name === "earlier") window.workbenchFixture.earlierRequested = true;
+        const range = model.getFullModelRange();
+        await new Promise(resolve => setTimeout(resolve, 1250));
+        return [{ name, detail: "", kind: monaco.languages.SymbolKind.Function, range, selectionRange: range, tags: [] }];
+      },
+    });
+  });
+  await edit(page, "earlier");
+  await page.waitForFunction(() => window.workbenchFixture.earlierRequested);
+  await edit(page, "current");
+  const symbols = page.getByLabel("符号面包屑", { exact: true });
+  await expect(symbols.getByRole("button", { name: "current", exact: true })).toBeVisible();
+  await expect(symbols.getByRole("button", { name: "earlier", exact: true })).toHaveCount(0);
 });

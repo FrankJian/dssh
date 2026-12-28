@@ -1,6 +1,6 @@
 # 统一侧栏详情：本机代码验证
 
-2026-11-27；变更与剩余工作以 [unify-sidebar-details](../../openspec/changes/unify-sidebar-details/tasks.md) 为准。代码已接入并完成下述 Chrome 交互与视觉检查；原生安装包验收未完成，未发布。
+2026-11-27；变更与剩余工作以 [unify-sidebar-details](../../openspec/changes/archive/2026-12-27-unify-sidebar-details/tasks.md) 为准。代码已接入并完成下述 Chrome 交互与视觉检查；原生安装包验收未完成，未发布。
 
 实际执行：
 

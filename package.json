@@ -38,6 +38,7 @@
     "test:database-performance": "node --test scripts/database-performance.test.mjs",
     "database:fixture": "node scripts/database-performance.mjs fixture",
     "database:sample": "node scripts/database-performance.mjs sample",
+    "test:agent-attention-browser": "playwright test --config playwright.agent-attention.config.ts",
     "test:agent-attention": "node --experimental-strip-types --test src/terminal/agentAttention.test.mjs src/settings/agentAttentionStore.test.mjs",
     "build:local-agent": "vite build --config scripts/local-agent/vite.config.mjs",
     "test:local-agents": "node --test scripts/local-agent/*.test.mjs",

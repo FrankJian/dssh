@@ -8,6 +8,30 @@ function start(t, command = 'demo') {
 }
 function finish(t, output = 'hello\r\n', exit = 0) { t.output(output + osc(`D;${exit}`)); }
 
+test('long progress lines preserve untouched cells across fragmented rewrites', () => {
+  const t = new CommandOutputTracker('one'); start(t);
+  t.output('x'.repeat(262144) + '\r');
+  for (let i = 0; i < 128; i++) t.output('y'.repeat(64));
+  t.output('\b'.repeat(4096));
+  finish(t, 'done\r\n');
+  assert.equal(t.snapshot()[0].output, 'y'.repeat(4096) + 'done' + 'y'.repeat(4092) + 'x'.repeat(262144 - 8192) + '\n');
+});
+test('rewrites respect byte limits, Unicode tabs and erase boundaries', () => {
+  const t = new CommandOutputTracker('one', 13); start(t);
+  t.output('abcdefghij\r🙂\t');
+  finish(t, '\x1b[K中!');
+  assert.equal(t.snapshot()[0].output, '🙂      中');
+  assert.equal(t.snapshot()[0].truncated, true);
+});
+test('repeated press prefixes still exclude split interaction prompts after truncation', () => {
+  const t = new CommandOutputTracker('one', 16); start(t);
+  t.output('press '.repeat(2600) + 'any en');
+  finish(t, 'ter');
+  assert.equal(t.snapshot().length, 0);
+  start(t); finish(t, 'press any\n key');
+  assert.equal(t.snapshot().length, 1);
+});
+
 test('only complete live A/B/C/D with submitted visible echo creates records', () => {
   const t = new CommandOutputTracker('one');
   t.input('hidden\r'); t.output('user$ command\r\noutput\r\nuser$ '); assert.equal(t.snapshot().length, 0);

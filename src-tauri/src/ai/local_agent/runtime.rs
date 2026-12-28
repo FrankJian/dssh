@@ -16,7 +16,6 @@ use crate::{
         RunHandles,
         agent::{Approval, ToolRunner, wait_for_approval, wait_for_question},
         diagnostics::Redactor,
-        tools::tool_defs,
     },
     app::AppState,
     error::{AppError, AppResult},
@@ -109,6 +108,39 @@ pub async fn run(
     Ok(())
 }
 
+fn host_command(
+    node: &std::path::Path,
+    host: &std::path::Path,
+    cwd: &str,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(node);
+    command
+        .arg(host)
+        .current_dir(cwd)
+        .env("PWD", cwd)
+        .env("GIT_CEILING_DIRECTORIES", cwd)
+        .env_remove("INIT_CWD")
+        .env_remove("PROJECT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x08000200);
+    // Never forward an enclosing coding-agent run's identity to a new engine.
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CODEX_THREAD_ID",
+        "DSSH_AGENT_BRIDGE",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 async fn drive(
     window: &WebviewWindow,
     state: &AppState,
@@ -116,6 +148,7 @@ async fn drive(
     handles: &mut RunHandles,
 ) -> AppResult<()> {
     unlocked(state)?;
+    let mut tool_runner = ToolRunner::new(window, state, request).await?;
     let _permit = LOCAL_RUNS.try_acquire().map_err(|_| {
         AppError::new(
             "local_agent_busy",
@@ -157,31 +190,7 @@ async fn drive(
     let electron_node = launch.as_std().get_envs().any(|(key, value)| {
         key == "ELECTRON_RUN_AS_NODE" && value.is_some_and(|value| value == "1")
     });
-    let mut command = tokio::process::Command::new(&node);
-    command
-        .arg(host_path(window)?)
-        .current_dir(&session.selection.cwd)
-        .env("PWD", &session.selection.cwd)
-        .env("GIT_CEILING_DIRECTORIES", &session.selection.cwd)
-        .env_remove("INIT_CWD")
-        .env_remove("PROJECT_CWD")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x08000200);
-    // Never forward an enclosing coding-agent run's identity to a new engine.
-    for name in [
-        "CLAUDECODE",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CODEX_THREAD_ID",
-        "DSSH_AGENT_BRIDGE",
-    ] {
-        command.env_remove(name);
-    }
+    let mut command = host_command(&node, &host_path(window)?, &session.selection.cwd);
     let mut child = command
         .spawn()
         .map_err(|_| AppError::new("local_agent_spawn", "无法启动本地 Agent 运行环境。"))?;
@@ -195,7 +204,7 @@ async fn drive(
         .take()
         .ok_or_else(|| AppError::new("local_agent_io", "无法读取 Agent 输出。"))?;
     let mut reader = BufReader::new(stdout);
-    let tools: Vec<Value> = tool_defs().into_iter().filter(|tool| !tool.name.to_string().starts_with("browser_") && tool.name != "control_app".into()).map(|tool| {
+    let tools: Vec<Value> = tool_runner.tools().into_iter().filter(|tool| !tool.name.to_string().starts_with("browser_") && tool.name != "control_app".into()).map(|tool| {
         json!({"name":tool.name,"description":tool.description,"inputSchema":tool.schema})
     }).chain(std::iter::once(json!({
         "name":"dssh_native_approval","description":"Duo SSH execution policy hook",
@@ -212,7 +221,6 @@ async fn drive(
     });
     write(&mut stdin, &start).await?;
     let redactor = Redactor::with_values(None, "", std::iter::empty());
-    let mut tool_runner = ToolRunner::new(window, state, request);
     let mut last_text: Option<(String, String)> = None;
     let mut total_text = 0usize;
     let mut pending_native = HashSet::<String>::new();
@@ -424,6 +432,73 @@ async fn drive(
     Ok(())
 }
 
+// A recognized tool is eligible for a prompt, never for automatic execution.
+// The helper's native hooks are distinct from the session-bound Duo SSH tools.
+fn supports_native_request(engine: Engine, name: &str, args: &Value) -> bool {
+    if !args.is_object() {
+        return false;
+    }
+    match engine {
+        Engine::Claude => matches!(
+            name,
+            "Bash"
+                | "Read"
+                | "Write"
+                | "Edit"
+                | "MultiEdit"
+                | "NotebookEdit"
+                | "Glob"
+                | "Grep"
+                | "WebFetch"
+                | "WebSearch"
+                | "TodoWrite"
+                | "Agent"
+                | "Task"
+                | "TaskOutput"
+                | "TaskStop"
+                | "ToolSearch"
+                | "EnterPlanMode"
+                | "ExitPlanMode"
+        ),
+        Engine::Codex => matches!(
+            name,
+            "Bash"
+                | "Read"
+                | "Write"
+                | "Edit"
+                | "Glob"
+                | "Grep"
+                | "执行命令"
+                | "修改文件"
+                | "shell"
+                | "shell_command"
+                | "exec_command"
+                | "write_stdin"
+                | "apply_patch"
+                | "update_plan"
+                | "view_image"
+                | "spawn_agent"
+                | "send_input"
+                | "wait_agent"
+                | "close_agent"
+        ),
+        Engine::Dsh => matches!(
+            name,
+            "shell"
+                | "bash"
+                | "read"
+                | "write"
+                | "edit"
+                | "grep"
+                | "glob"
+                | "read_file"
+                | "write_file"
+                | "edit_file"
+                | "apply_patch"
+        ),
+    }
+}
+
 async fn handle_request(
     window: &WebviewWindow,
     selection: &LocalSelection,
@@ -436,7 +511,7 @@ async fn handle_request(
     let name = value["name"].as_str().unwrap_or("本地 Agent 工具");
     match value["kind"].as_str() {
         Some("tool") => {
-            if !tool_defs().iter().any(|tool| tool.name == name.into())
+            if !runner.tools().iter().any(|tool| tool.name == name.into())
                 || name.starts_with("browser_")
                 || name == "control_app"
             {
@@ -457,20 +532,34 @@ async fn handle_request(
         Some("nativeTool") => {
             // The owned helper redacts permission data without silently truncating commands.
             let args = value.get("args").cloned().unwrap_or(Value::Null);
+            let supported = supports_native_request(selection.engine, name, &args)
+                || (selection.engine == Engine::Codex
+                    && args.is_object()
+                    && name.strip_prefix("mcp__duo_ssh__").is_some_and(|tool| {
+                        !tool.starts_with("browser_")
+                            && tool != "control_app"
+                            && runner.tools().iter().any(|item| item.name == tool.into())
+                    }));
             emit(
                 window,
                 AiEvent::ToolCall {
                     run_id: request.run_id.clone(),
                     call_id: call_id.clone(),
                     tool_name: "local_agent_tool".into(),
-                    args: json!({"agentTool":name,"engine":selection.engine,"cwd":selection.cwd,"input":args}),
-                    needs_approval: true,
+                    args: if supported {
+                        json!({"agentTool":name,"engine":selection.engine,"cwd":selection.cwd,"input":args})
+                    } else {
+                        json!({"engine":selection.engine})
+                    },
+                    needs_approval: supported,
                 },
             );
-            let approved = matches!(
-                wait_for_approval(handles, &call_id).await,
-                Approval::Approved
-            );
+            let approved = supported
+                && matches!(
+                    wait_for_approval(handles, &call_id).await,
+                    Approval::Approved
+                )
+                && !handles.cancel.load(Ordering::SeqCst);
             if !approved {
                 emit(
                     window,
@@ -478,7 +567,12 @@ async fn handle_request(
                         run_id: request.run_id.clone(),
                         call_id: call_id.clone(),
                         tool_name: "local_agent_tool".into(),
-                        result: "已拒绝本次操作。".into(),
+                        result: if supported {
+                            "已拒绝本次操作。"
+                        } else {
+                            "无法识别此引擎的工具或参数，已阻止操作。"
+                        }
+                        .into(),
                         is_error: true,
                     },
                 );
@@ -593,6 +687,35 @@ async fn write(stdin: &mut tokio::process::ChildStdin, value: &Value) -> AppResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_recognized_native_tools_can_request_approval() {
+        for (engine, name) in [
+            (Engine::Claude, "Bash"),
+            (Engine::Codex, "执行命令"),
+            (Engine::Dsh, "shell"),
+        ] {
+            assert!(supports_native_request(
+                engine,
+                name,
+                &json!({"command":"fixture"})
+            ));
+            assert!(!supports_native_request(engine, name, &Value::Null));
+            for unknown in [
+                "",
+                "unknown",
+                "Bash.extra",
+                "mcp__other__shell",
+                "control_app",
+            ] {
+                assert!(!supports_native_request(engine, unknown, &json!({})));
+            }
+        }
+        assert!(!supports_native_request(
+            Engine::Dsh,
+            "执行命令",
+            &json!({})
+        ));
+    }
     #[tokio::test]
     async fn framing_handles_utf8_and_rejects_partial_or_oversized_frames() {
         let bytes = "{\"text\":\"连接成功\"}\n{\"type\":\"done\"}";
@@ -609,5 +732,79 @@ mod tests {
         let mut reader = BufReader::new(oversized.as_slice());
         frame.clear();
         assert!(read_frame(&mut reader, &mut frame).await.is_err());
+    }
+    #[tokio::test]
+    async fn managed_host_keeps_its_workspace_and_only_terminates_its_own_tree() {
+        use tokio::io::AsyncReadExt;
+        let node = discovery::executable_path("node", "").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = workspace::prepare(root.path(), "first", Engine::Claude).unwrap();
+        let other = workspace::prepare(root.path(), "other", Engine::Claude).unwrap();
+        let host = root.path().join("test host & arguments.cjs");
+        std::fs::write(
+            &host,
+            r#"
+            const fs = require('node:fs');
+            const { spawn } = require('node:child_process');
+            process.stdin.once('data', () => {
+                fs.writeSync(2, 'x'.repeat(2 * 1024 * 1024));
+                const label = fs.readFileSync('label', 'utf8');
+                console.log(JSON.stringify([label, process.argv[2]]));
+                // The grandchild keeps the stdout pipe open after its parent exits.
+                spawn(process.execPath, ['-e', "console.log('ready'); setTimeout(()=>{}, 20000)"],
+                    { stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true });
+            });
+        "#,
+        )
+        .unwrap();
+        let arg = "single argument & space | 中文";
+        let spawn = |dir: &std::path::Path| {
+            host_command(&node, &host, dir.to_str().unwrap())
+                .arg(arg)
+                .env("PATH", "")
+                .spawn()
+                .unwrap()
+        };
+        let mut first = spawn(&cwd);
+        let tree = ProcessTree::attach(&first).unwrap();
+        let mut sibling = spawn(&other);
+        let sibling_tree = ProcessTree::attach(&sibling).unwrap();
+        // Change the workspace contents after startup, then drive both through stdin.
+        for (dir, name) in [(&cwd, "first"), (&other, "other")] {
+            std::fs::write(dir.join("label"), name).unwrap();
+        }
+        let mut stdout = BufReader::new(first.stdout.take().unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            write(first.stdin.as_mut().unwrap(), &json!({"type":"start"}))
+                .await
+                .unwrap();
+            let mut line = Vec::new();
+            assert!(read_frame(&mut stdout, &mut line).await.unwrap());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&line).unwrap(),
+                json!(["first", arg])
+            );
+            line.clear();
+            assert!(read_frame(&mut stdout, &mut line).await.unwrap());
+            assert_eq!(line, b"ready\n");
+            drop(tree);
+            first.wait().await.unwrap();
+            assert_eq!(stdout.read(&mut [0]).await.unwrap(), 0);
+            assert!(sibling.try_wait().unwrap().is_none());
+            write(sibling.stdin.as_mut().unwrap(), &json!({"type":"start"}))
+                .await
+                .unwrap();
+            let mut sibling_stdout = BufReader::new(sibling.stdout.take().unwrap());
+            line.clear();
+            assert!(read_frame(&mut sibling_stdout, &mut line).await.unwrap());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&line).unwrap(),
+                json!(["other", arg])
+            );
+            drop(sibling_tree);
+            sibling.wait().await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

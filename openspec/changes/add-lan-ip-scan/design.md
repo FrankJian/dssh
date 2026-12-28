@@ -93,3 +93,7 @@ Windows 优先使用系统 ICMP API 及 IP Helper 邻居能力，明确检查 IC
 - [Microsoft SendARP](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-sendarp)
 - [设计规范](../../../docs/design.md)
 - [界面强制清单](../../../docs/design/interface-checklist.md)
+
+### 2026-12-27 离线组件复验
+
+Windows Chromium 仅使用静态文档地址和模拟 IPC。目录与命令面板均可进入，未开始时没有请求。补验了准备、进行中、取消、重新开始、完成、筛选空态和失败后输入保留。方向键会移动焦点，状态名称和计数可读，切页后保留选中项，复制失败可重试。刷新图标悬停时检查 title。复核 1280px 浅色和 740px 深色自定义配色、减少透明度下的截图，宽窗详情在右，窄窗移到结果下方，选中描边与状态图标可区分。没有读真实网络接口或操作系统剪贴板，不能用于判断设备真实状态。

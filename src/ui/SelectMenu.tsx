@@ -198,6 +198,12 @@ export function SelectMenu({
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (!open || event.nativeEvent.isComposing) return;
+    if (event.key === "Tab") {
+      // Resume native form traversal at the trigger, including portalled lists.
+      triggerRef.current?.focus({ preventScroll: true });
+      setOpen(false);
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -257,6 +263,7 @@ export function SelectMenu({
               aria-label={`${ariaLabel}搜索`}
               autoComplete="off"
               className="select-menu__search"
+              tabIndex={-1}
               onChange={(event) => setSearchQuery(event.currentTarget.value)}
               placeholder={searchPlaceholder}
               ref={searchRef}
@@ -281,6 +288,7 @@ export function SelectMenu({
                       selectOption(option);
                     }}
                     role="option"
+                    tabIndex={-1}
                     title={option.label}
                     type="button"
                   >

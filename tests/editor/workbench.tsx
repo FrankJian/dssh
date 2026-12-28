@@ -118,7 +118,7 @@ const fileOperationsApi: FileOperationsApi = {
   },
 };
 const monaco = await loadMonaco();
-const api = { listGates, writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
+const api = { provider, listGates, writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
 Object.assign(window, { workbenchFixture: api });
 function Fixture() {
   api.palette = useAppPalette();

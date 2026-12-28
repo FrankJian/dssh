@@ -1,4 +1,41 @@
 import {test,expect} from '@playwright/test';
+
+test('returning to a filtered combo box cannot commit a stale candidate', async ({ page }) => {
+  await page.goto('/tests/api/ui-audit.html');
+  const box = page.getByRole('combobox', { name: '模型选择外部' });
+  await box.fill('29');
+  await box.press('ArrowDown');
+  await expect(box).toHaveAttribute('aria-activedescendant', /-list-0$/);
+  await box.press('Tab');
+  await box.focus();
+  await expect(box).not.toHaveAttribute('aria-activedescendant', /.+/);
+  await box.press('Enter');
+  await expect(box).toHaveValue('29');
+  await box.press('ArrowDown');
+  await box.press('Enter');
+  await expect(box).toHaveValue('0');
+});
+
+for (const legacy of [false, true]) test(`Tab exits menus without committing inside dialogs (legacy=${legacy})`, async ({ page }) => {
+  if (legacy) await page.addInitScript(() => Object.defineProperty(HTMLElement.prototype, 'showPopover', { value: undefined, configurable: true }));
+  await page.goto('/tests/api/ui-audit.html');
+  await page.getByRole('button', { name: '打开测试弹窗' }).click();
+  const dialog = page.getByRole('dialog');
+  const plain = dialog.getByRole('button', { name: '裁切选择弹窗' });
+  const search = dialog.getByRole('button', { name: '搜索选择弹窗' });
+  await plain.click();
+  await page.keyboard.press('End');
+  await expect(dialog.getByRole('option').last()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(search).toBeFocused();
+  await expect(dialog.getByRole('listbox')).toHaveCount(0);
+  await search.click();
+  await expect(dialog.getByRole('searchbox')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(plain).toBeFocused();
+  await expect(dialog.getByRole('listbox')).toHaveCount(0);
+  await expect(plain).toContainText('选项 0');
+});
 async function inViewport(locator,page){const rect=await locator.boundingBox();const size=page.viewportSize();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.y).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(size.width+1);expect(rect.y+rect.height).toBeLessThanOrEqual(size.height+1);}
 for(const legacy of [false,true])test(`shared overlays escape clipping and remain interactive in dialogs (legacy=${legacy})`,async({page})=>{
  if(legacy)await page.addInitScript(()=>Object.defineProperty(HTMLElement.prototype,'showPopover',{value:undefined,configurable:true}));
@@ -39,7 +76,7 @@ test('shared dialog and dropdown surfaces fit custom colors, narrow windows and 
   await dialog.getByRole('button',{name:'搜索选择弹窗',exact:true}).click();
   const popup=dialog.getByRole('listbox',{name:'搜索选择弹窗',exact:true}).locator('..');
   await inViewport(dialog,page);await inViewport(popup,page);
-  expect(await popup.evaluate(node=>getComputedStyle(node).animationName)).toBe('none');
+  expect(await popup.evaluate(node=>getComputedStyle(node).animationName)).toBe('anchored-layer-appear');
   await page.screenshot({animations:'disabled',path:`/tmp/dssh-overlay-audit-${theme==='浅色'?'light':'dark'}-${width}.png`});
   await page.keyboard.press('Escape');await dialog.getByRole('button',{name:'完成',exact:true}).click();
  }

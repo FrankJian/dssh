@@ -157,10 +157,26 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   const [needsCleanup,setNeedsCleanup]=useState(false);
   const [busy, setBusy] = useState(false);
   const [reloading,setReloading]=useState(false);
+  const [refreshError, setRefreshError] = useState("");
+  const resumeTimer = useRef<number | undefined>(undefined);
   const operationBusy=useRef(false);
   const [editor, setEditor] = useState<{ profile: DatabaseProfile | null; copy?: boolean } | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<DatabaseProfile | null>(null);
   const [password, setPassword] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const passwordInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (passwordError && !busy) {
+      passwordInput.current?.focus();
+      passwordInput.current?.select();
+    }
+  }, [passwordError, busy]);
+  function dismissPassword() {
+    setPasswordTarget(null);
+    setPassword("");
+    setPasswordError("");
+    cloneSql.current = null;
+  }
   const { requestConfirmation, confirmationDialog, cancelConfirmation } = useConfirmation();
   const mounted = useRef(true);
   const generation = useRef(0);
@@ -169,6 +185,8 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   useEffect(()=> {const element=scroll.current;if(!element)return;const observer=new ResizeObserver(()=>setCompact(element.clientWidth<700));observer.observe(element);return ()=>observer.disconnect();},[]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; }; }, []);
   const reload = useCallback(async () => {
+    window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = undefined;
     const version = ++generation.current;
     setReloading(true);
     try {
@@ -176,30 +194,58 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
       if (!mounted.current || version !== generation.current) return;
       const live = new Set(sessions.map(session => session.id));
       const runnable = new Set(sessions.filter(session => session.status !== "invalidated" && session.status !== "closed").map(session => session.id));
-      setEngineInfos(infos);setProfiles(profiles); setSessions(sessions); setSsh(ssh.filter(p => !p.id.startsWith("jms:")));
+      setRefreshError("");
+      setEngineInfos(infos);
+      setProfiles(previous => previous.length === profiles.length && profiles.every((profile, i) => {
+        const before = previous[i];
+        return before.id === profile.id && before.revision === profile.revision
+          && before.hasPassword === profile.hasPassword && before.unavailableReason === profile.unavailableReason;
+      }) ? previous : profiles);
+      setSessions(previous => previous.length === sessions.length && sessions.every((session, i) => {
+        const before = previous[i];
+        return before.id === session.id && before.generation === session.generation
+          && before.profileId === session.profileId && before.profileRevision === session.profileRevision
+          && before.ownerWindow === session.ownerWindow && before.status === session.status
+          && before.transactionState === session.transactionState;
+      }) ? previous : sessions);
+      setSsh(ssh.filter(p => !p.id.startsWith("jms:")));
       // A resume-invalidated session cannot have a running query. Drop local
       // busy flags so tabs expose reconnect instead of a stale spinner.
-      setRunning(current => Object.fromEntries(Object.entries(current).filter(([id, running]) => running && runnable.has(id))));
+      setRunning(current => {
+        const entries = Object.entries(current);
+        const active = entries.filter(([id, running]) => running && runnable.has(id));
+        return active.length === entries.length ? current : Object.fromEntries(active);
+      });
       setSelectedSession(current => current && live.has(current) ? current : sessions[0]?.id??"");
-    } catch (error) { if (mounted.current && version === generation.current) setError(message(error)); }
+    } catch (error) { if (mounted.current && version === generation.current) setRefreshError(message(error)); }
     finally {if(mounted.current&&version===generation.current)setReloading(false);}
   }, []);
   useEffect(() => { if (active) void reload(); return () => { generation.current++; }; }, [active, reload]);
   useEffect(() => {
     if (!active) return;
-    const refresh = () => { if (document.visibilityState === "visible") void reload(); };
+    // A single restore can deliver pageshow, visibilitychange and focus together.
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || resumeTimer.current !== undefined) return;
+      resumeTimer.current = window.setTimeout(() => {
+        resumeTimer.current = undefined;
+        if (document.visibilityState === "visible") void reload();
+      }, 80);
+    };
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
     window.addEventListener("pageshow", refresh);
     return () => {
+      window.clearTimeout(resumeTimer.current);
+      resumeTimer.current = undefined;
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pageshow", refresh);
     };
   }, [active, reload]);
   const needle = search.trim().toLocaleLowerCase();
-  const filtered = useMemo(() => profiles.filter(p => `${p.config.name} ${p.config.engine} ${p.config.target.kind === "network" ? p.config.target.host : p.config.target.path}`.toLocaleLowerCase().includes(needle)), [profiles, needle]);
-  const detailProfile=filtered.find(profile=>profile.id===selectedProfile)??filtered[0]??(needle?profiles.find(profile=>profile.id===selectedProfile)??profiles[0]:undefined);
+  const filtered = useMemo(() => !needle ? profiles : profiles.filter(p => `${p.config.name} ${p.config.engine} ${p.config.target.kind === "network" ? p.config.target.host : p.config.target.path}`.toLocaleLowerCase().includes(needle)), [profiles, needle]);
+  const detailProfile = filtered.find(profile => profile.id === selectedProfile) ?? filtered[0]
+    ?? (needle && selectedSession ? profiles.find(profile => profile.id === sessions.find(session => session.id === selectedSession)?.profileId) : undefined);
   useEffect(()=>{if(detailProfile&&detailProfile.id!==selectedProfile)setSelectedProfile(detailProfile.id);},[detailProfile?.id,selectedProfile]);
   const consoleProfile = profiles.find(profile => profile.id === consolePickerId);
   const pickerSessions = consoleProfile ? consoles.filter(session => session.profileId === consoleProfile.id) : [];
@@ -207,11 +253,11 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   function connectProfile(profile:DatabaseProfile|undefined){if(!profile||operationBusy.current||!databaseEngineAvailable(profile.config,engineInfos))return;cloneSql.current=null;if(profile.config.target.kind==='file'||profile.hasPassword)void connect(profile,null);else{setPassword('');setPasswordTarget(profile);}}
   const rows = useVirtualizer({ count: filtered.length, getScrollElement: () => scroll.current, estimateSize: () => compact ? 108 : 78, overscan: 5, getItemKey: i => filtered[i].id });
   useEffect(()=>{rows.measure();},[compact,rows]);
-  async function act(operation: () => Promise<unknown>) {
+  async function act(operation: () => Promise<unknown>, reportError: (reason: string) => void = setError) {
     if (operationBusy.current) return;
     operationBusy.current=true;setBusy(true); setError(""); setNotice(""); setNeedsCleanup(false);
     try { await operation(); if (mounted.current) await reload(); }
-    catch (error) { if (mounted.current) setError(message(error)); }
+    catch (error) { if (mounted.current) reportError(message(error)); }
     finally {operationBusy.current=false; if (mounted.current) setBusy(false); }
   }
   async function openDatabase(source:DatabaseSession,database:string){
@@ -231,7 +277,18 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   }
   async function connect(profile: DatabaseProfile, temporaryPassword: string | null) {
     const copiedSql=cloneSql.current;
-    await act(async () => { const session = await api.openDatabaseSession({ profileId: profile.id, expectedRevision: profile.revision, password: temporaryPassword }); if (mounted.current) {if(copiedSql!==null){const sql=copiedSql;const copiedTitle=`${profile.config.name} · 副本 ${++cloneSequence.current}`;setInitialSql(current=>({...current,[session.id]:sql}));setTitles(current=>({...current,[session.id]:copiedTitle}));}selectConsole(session.id);}cloneSql.current=null; setPassword(""); setPasswordTarget(null); });
+    setPasswordError("");
+    await act(async () => {
+      const session = await api.openDatabaseSession({ profileId: profile.id, expectedRevision: profile.revision, password: temporaryPassword });
+      if (!mounted.current) return;
+      if (copiedSql !== null) {
+        const copiedTitle = `${profile.config.name} · 副本 ${++cloneSequence.current}`;
+        setInitialSql(current => ({ ...current, [session.id]: copiedSql }));
+        setTitles(current => ({ ...current, [session.id]: copiedTitle }));
+      }
+      selectConsole(session.id);
+      dismissPassword();
+    }, temporaryPassword === null ? setError : setPasswordError);
   }
   async function prepareWindowClose():Promise<DatabaseWindowClosePlan|null> {
     if(checkTableEdits())throw new Error("请先提交或还原表格更改，再关闭窗口。");
@@ -366,7 +423,7 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   return <section className="database-workspace" hidden={!active} aria-label="数据库工作区">
     <div ref={workbenchRef} className="database-workbench" data-explorer-visible={sidebarVisible} style={{'--database-sidebar-width':`${Math.min(geometry.sidebar, sidebarMax)}px`} as CSSProperties}>
     <div className="database-explorer-slot" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
-    <DatabaseExplorer refreshing={reloading} selectedSessionId={selectedSession} onOpenDatabase={(session,database)=>void openDatabase(session,database)} profiles={profiles} sessions={sessions} engines={engineInfos} busy={busy} search={search} onSearch={setSearch} selectedProfile={detailProfile?.id??''} onSelect={id=>{setSelectedProfile(id);setManagementVisible(false);}} onConsolePicker={()=>{if(consoleSource)setConsolePickerId(consoleSource.id);}} onConnect={id=>connectProfile(profiles.find(profile=>profile.id===id))} onOpen={openTable} onManage={()=>setEditor({profile:detailProfile??null})} onRefresh={()=>void reload()} onNew={()=>setEditor({profile:null})}/>
+    <DatabaseExplorer refreshing={reloading} selectedSessionId={selectedSession} onOpenDatabase={(session,database)=>void openDatabase(session,database)} profiles={profiles} matches={filtered} sessions={sessions} engines={engineInfos} busy={busy} search={search} onSearch={setSearch} selectedProfile={detailProfile?.id??''} onSelect={id=>{setSelectedProfile(id);setManagementVisible(false);}} onConsolePicker={()=>{if(consoleSource)setConsolePickerId(consoleSource.id);}} onConnect={id=>connectProfile(profiles.find(profile=>profile.id===id))} onOpen={openTable} onManage={()=>setEditor({profile:detailProfile??null})} onRefresh={()=>void reload()} onNew={()=>setEditor({profile:null})}/>
     </div>
     {sidebarVisible?<DatabaseResizeHandle axis="x" value={Math.min(geometry.sidebar,sidebarMax)} min={180} max={sidebarMax} label="调整数据库资源管理器宽度" onChange={value=>changeGeometry('sidebar',value)} onCommit={value=>changeGeometry('sidebar',value,true)}/>:null}
     <main className="database-workbench-main">
@@ -375,8 +432,8 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
       {tableTabs.map(tab=><div key={tab.id} className="database-operation-tab"><button role="tab" aria-selected={selectedTable===tab.id} title={`${tab.schema??''}.${tab.table}`} onClick={()=>{setSelectedTable(tab.id);setSelectedSession(tab.sessionId);}}><DatabaseTreeGlyph name="table"/><span>{tab.table}</span></button><IconButton label={`关闭表 ${tab.table}`} onClick={()=>void closeTable(tab)}><Icon name="close"/></IconButton></div>)}
     </nav>
     {layout.error?<p className="database-warning" role="status">{layout.error}</p>:null}
-    {error?<p className="database-error" role="alert">{error}</p>:null}
-    {!selectedSession&&!selectedTable&&!managementVisible?<DatabaseConnectionDetails profile={detailProfile} available={!!detailProfile&&databaseEngineAvailable(detailProfile.config,engineInfos)} busy={busy} onConnect={()=>connectProfile(detailProfile)} onEdit={()=>{if(detailProfile)setEditor({profile:detailProfile});}} onCopy={()=>{if(detailProfile)setEditor({profile:detailProfile,copy:true});}} onDelete={()=>{if(detailProfile)void remove(detailProfile);}} onNew={()=>setEditor({profile:null})} onCapabilities={()=>setShowCapabilities(true)}/>:null}
+    {error || refreshError ? <p className="database-error" role="alert">{error || refreshError}</p> : null}
+    {!selectedSession&&!selectedTable&&!managementVisible?<DatabaseConnectionDetails profile={detailProfile} onClearSearch={needle ? () => setSearch("") : undefined} available={!!detailProfile&&databaseEngineAvailable(detailProfile.config,engineInfos)} busy={busy} onConnect={()=>connectProfile(detailProfile)} onEdit={()=>{if(detailProfile)setEditor({profile:detailProfile});}} onCopy={()=>{if(detailProfile)setEditor({profile:detailProfile,copy:true});}} onDelete={()=>{if(detailProfile)void remove(detailProfile);}} onNew={()=>setEditor({profile:null})} onCapabilities={()=>setShowCapabilities(true)}/>:null}
     <div className="database-management" hidden={!managementVisible||!!selectedSession||!!selectedTable}>
     <div className="database-management-toolbar" role="toolbar" aria-label="数据库管理">
       <IconButton label="引擎能力" title="引擎能力" disabled={!engineInfos.length} onClick={()=>setShowCapabilities(true)}><Icon name="gauge"/></IconButton>
@@ -418,7 +475,21 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
       onClose={() => setConsolePickerId(null)}
       onSelect={id => { setConsolePickerId(null); selectConsole(id); requestAnimationFrame(() => panes.current.get(id)?.focusSql()); }}
       onCreate={() => { setConsolePickerId(null); connectProfile(consoleProfile); }}/>}
-    {active && passwordTarget ? <Dialog className="database-password-dialog" initialFocusSelector="input[type=password]" title={`连接 · ${passwordTarget.config.name}`} onClose={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }} busy={busy} footer={<><Button disabled={busy} onClick={() => { setPasswordTarget(null); setPassword(""); cloneSql.current=null; }}>取消</Button><Button variant="primary" disabled={busy} onClick={() => void connect(passwordTarget, password)}>连接</Button></>}><label className="database-password-label">本次密码<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} /></label></Dialog> : null}
+    {active && passwordTarget ? <Dialog className="database-password-dialog" initialFocusSelector="input[type=password]"
+      title={`连接 · ${passwordTarget.config.name}`} onClose={dismissPassword} busy={busy}
+      footer={<><Button disabled={busy} onClick={dismissPassword}>取消</Button>
+        <Button variant="primary" busy={busy} onClick={() => void connect(passwordTarget, password)}>{busy ? "连接中…" : "连接"}</Button></>}>
+      <label className="database-password-label">本次密码
+        <input ref={passwordInput} type="password" autoComplete="off" readOnly={busy} value={password}
+          onChange={event => { setPassword(event.target.value); setPasswordError(""); }}
+          onKeyDown={event => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat) return;
+            event.preventDefault();
+            if (!busy) void connect(passwordTarget, password);
+          }} />
+      </label>
+      {passwordError ? <p className="database-error" role="alert">{passwordError}</p> : null}
+    </Dialog> : null}
     {active && showCapabilities?<DatabaseCapabilitiesDialog items={engineInfos} onClose={()=>setShowCapabilities(false)}/>:null}
     {active ? confirmationDialog : null}
   </section>;

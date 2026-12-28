@@ -281,20 +281,23 @@ export function SettingsDialog({
   const [commandHistoryLimitDraft, setCommandHistoryLimitDraft] = useState(String(commandHistoryLimit));
   const [confirmClearCommandHistory, setConfirmClearCommandHistory] = useState(false);
   const [commandHistoryCleared, setCommandHistoryCleared] = useState(false);
-  const [commandHistoryCount, setCommandHistoryCount] = useState(getCommandHistoryCount);
+  const [commandHistoryCount, setCommandHistoryCount] = useState(0);
+  const showHistory = category === "terminal" && terminalSection === "interaction" && commandCompletion;
   useEffect(() => {
+    if (!showHistory) return;
     const refresh = () => {
       const count = getCommandHistoryCount();
       setCommandHistoryCount(count);
       if (count > 0) setCommandHistoryCleared(false);
     };
+    refresh();
     window.addEventListener(commandHistoryChangedEvent, refresh);
     window.addEventListener("storage", refresh);
     return () => {
       window.removeEventListener(commandHistoryChangedEvent, refresh);
       window.removeEventListener("storage", refresh);
     };
-  }, []);
+  }, [showHistory]);
   useEffect(() => setCommandHistoryLimitDraft(String(commandHistoryLimit)), [commandHistoryLimit]);
   const commitCommandHistoryLimit = () => {
     const next = commandHistoryLimitDraft.trim()
@@ -314,9 +317,10 @@ export function SettingsDialog({
   const [pendingImportText, setPendingImportText] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
-  const [windowOffset, setWindowOffset] = useState({ x: 0, y: 0 });
+  const windowOffset = useRef({ x: 0, y: 0 });
   const [isDraggingWindow, setIsDraggingWindow] = useState(false);
   const windowRef = useDialogFocus();
+  const navigationFocus = useRef<HTMLElement | null>(null);
   const windowDragCleanup = useRef<(() => void) | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const terminalDraftGuardRef = useRef<(proceed: () => void) => void>((proceed) => proceed());
@@ -333,16 +337,26 @@ export function SettingsDialog({
     if (!element) return;
     const keepVisible = () => {
       windowDragCleanup.current?.();
+      // Container queries swap the navigation controls. A hidden focused
+      // button otherwise leaves focus on body, outside this modal.
+      const nav = navigationFocus.current;
+      if (nav && !nav.getClientRects().length &&
+          (document.activeElement === document.body || nav.contains(document.activeElement))) {
+        const target = nav.classList.contains("settings-nav")
+          ? ".settings-nav-compact .select-menu__trigger"
+          : '.settings-nav [aria-current="page"]';
+        element.querySelector<HTMLElement>(target)?.focus();
+      }
       const bounds = element.getBoundingClientRect();
       // The settings grid centers the untransformed window. Limit only the
       // drag offset, so responsive CSS continues to own its size and layout.
       const limitX = Math.max(0, (window.innerWidth - bounds.width) / 2 - 12);
       const limitY = Math.max(0, (window.innerHeight - bounds.height) / 2 - 12);
-      setWindowOffset(current => {
-        const x = Math.max(-limitX, Math.min(limitX, current.x));
-        const y = Math.max(-limitY, Math.min(limitY, current.y));
-        return x === current.x && y === current.y ? current : { x, y };
-      });
+      const current = windowOffset.current;
+      const x = Math.max(-limitX, Math.min(limitX, current.x));
+      const y = Math.max(-limitY, Math.min(limitY, current.y));
+      windowOffset.current = { x, y };
+      element.style.transform = `translate(${x}px, ${y}px)`;
     };
     keepVisible();
     const observer = new ResizeObserver(keepVisible);
@@ -360,21 +374,26 @@ export function SettingsDialog({
     windowRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [category, windowRef]);
 
+  const needsFonts = category === "editor" || (category === "terminal" && terminalSection === "display");
+  const fontRequest = useRef<Promise<string[]> | null>(null);
   useEffect(() => {
+    if (!needsFonts) return;
     let cancelled = false;
-    void listSystemFontFamilies()
+    fontRequest.current ??= listSystemFontFamilies();
+    void fontRequest.current
       .then((families) => {
         if (!cancelled) {
           setSystemFontFamilies(families);
         }
       })
       .catch(() => {
+        fontRequest.current = null;
         // The preset list remains available if the host cannot enumerate fonts.
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [needsFonts]);
 
   useEffect(() => {
     if (
@@ -523,7 +542,13 @@ export function SettingsDialog({
     const bounds = windowElement.getBoundingClientRect();
     const startX = event.clientX;
     const startY = event.clientY;
-    const startOffset = windowOffset;
+    const startOffset = windowOffset.current;
+    let frame: number | null = null;
+    const applyOffset = () => {
+      frame = null;
+      const { x, y } = windowOffset.current;
+      windowElement.style.transform = `translate(${x}px, ${y}px)`;
+    };
     const margin = 12;
     setIsDraggingWindow(true);
 
@@ -536,9 +561,14 @@ export function SettingsDialog({
         window.innerHeight - margin - bounds.bottom,
         Math.max(margin - bounds.top, moveEvent.clientY - startY),
       );
-      setWindowOffset({ x: startOffset.x + deltaX, y: startOffset.y + deltaY });
+      windowOffset.current = { x: startOffset.x + deltaX, y: startOffset.y + deltaY };
+      frame ??= requestAnimationFrame(applyOffset);
     };
     const handleUp = () => {
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        applyOffset();
+      }
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
@@ -578,7 +608,9 @@ export function SettingsDialog({
         aria-modal="true"
         className={`settings-window${isDraggingWindow ? " is-dragging" : ""}`}
         ref={windowRef}
-        style={{ transform: `translate(${windowOffset.x}px, ${windowOffset.y}px)` }}
+        onFocusCapture={(event) => {
+          navigationFocus.current = event.target.closest(".settings-nav, .settings-nav-compact");
+        }}
         onKeyDown={(event) => {
           if (event.key === "Escape" && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) requestClose();
         }}

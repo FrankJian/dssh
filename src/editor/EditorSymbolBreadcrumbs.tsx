@@ -4,21 +4,30 @@ import { Icon } from "../ui/Icon";
 import { Fragment } from "react";
 import { EditorActionMenu, type EditorMenuItem } from "./EditorActionMenu";
 import { editorSymbolChain, requestEditorSymbols, type EditorSymbol } from "./documentSymbols";
-export function EditorSymbolBreadcrumbs({ monaco, model, position, enabled, onSelect }: {
-  monaco: typeof Monaco; model: Monaco.editor.ITextModel; position: Monaco.IPosition; enabled: boolean; onSelect(line: number, column: number): void;
+export function EditorSymbolBreadcrumbs({ monaco, model, view, enabled, onSelect }: {
+  monaco: typeof Monaco; model: Monaco.editor.ITextModel; view?: Monaco.editor.IStandaloneCodeEditor; enabled: boolean; onSelect(line: number, column: number): void;
 }) {
   const [symbols, setSymbols] = useState<EditorSymbol[]>([]);
+  const [position, setPosition] = useState<Monaco.IPosition>({ lineNumber: 1, column: 1 });
+  useEffect(() => {
+    if (!enabled || !symbols.length || view?.getModel() !== model) return;
+    setPosition(view.getPosition() ?? { lineNumber: 1, column: 1 });
+    const listener = view.onDidChangeCursorPosition(event => setPosition(event.position));
+    return () => listener.dispose();
+  }, [view, model, enabled, symbols]);
   useEffect(() => {
     let alive = true; let generation = 0; let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       const request = ++generation; if (timer) clearTimeout(timer); setSymbols([]);
       if (enabled) {
-        const load = (retry: boolean) => { void requestEditorSymbols(monaco, model).then((items) => {
+        const load = async (isRetry: boolean) => {
+          // A cold language worker may take longer than the first request budget.
+          const items = await requestEditorSymbols(monaco, model, isRetry ? 3000 : 1000);
           if (!alive || generation !== request) return;
           setSymbols(items);
-          if (!items.length && retry && model.getLanguageId() !== "plaintext") timer = setTimeout(() => load(false), 600);
-        }); };
-        timer = setTimeout(() => load(true), 300);
+          if (!items.length && !isRetry && model.getLanguageId() !== "plaintext") timer = setTimeout(() => void load(true), 600);
+        };
+        timer = setTimeout(() => void load(false), 300);
       }
     };
     const content = model.onDidChangeContent(schedule); const language = model.onDidChangeLanguage(schedule); schedule();

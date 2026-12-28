@@ -721,3 +721,7 @@ DSSH_DATABASE_STOP_TEST_PORT=32809 DSSH_DATABASE_STOP_TEST_CONTAINER=dssh-pg-sto
 该记录证明失败原因、代码修复、功能回归和 CI 精简；Windows 测试链接与完整双平台运行结果以随后推送产生的 Action Run 为准。既有原生 release 性能阈值、平台安装包与睡眠唤醒未完成项继续保留。
 
 推送 `0832fff` 后的 [CI Run 49059976537](https://github.com/FrankJian/dssh/actions/runs/49059976537) 已全部成功：Windows/macOS 质量检查及双平台安装包均为 `success`，总耗时 14 分 54 秒。原失败的 Windows 严格 Clippy 通过；Windows Rust 功能回归 456 passed / 21 ignored，macOS 为 468 passed / 27 ignored，两个平台的前端生产构建与安装包产物上传也通过。平台测试数量差异来自 `cfg` 条件编译，不代表功能回归被删除。此次 Run 未执行 ignored 性能、数据库压力或手动浏览器采样。
+
+## 2026-12-27 Windows 本地复验
+
+数据库模块 119 项、性能采样工具 12 项、Chromium 181 项通过。覆盖连接表单、事务关闭、跨窗交接、取消、休眠恢复、网格和导出等模拟交互。OpenSpec 对应变更严格校验通过。此处没有真实驱动服务、双窗口原生销毁或 release 内存曲线，仍须按变更验收。

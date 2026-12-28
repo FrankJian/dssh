@@ -1,22 +1,30 @@
 import { expect, test } from "@playwright/test";
 
-test("tool loading failure preserves navigation and draft and can retry", async ({ page }) => {
-  await page.goto("/tests/tool-loading/index.html?theme=light");
-  const alert = page.getByRole("alert");
-  await expect(alert).toContainText("工具暂时无法打开");
-  await expect(alert.locator("code")).toBeHidden();
-  await alert.locator("summary").focus();
-  await page.keyboard.press("Enter");
-  await expect(alert.locator("code")).toHaveText("tool_render_failed");
-  await expect(page.getByText("Importing a module script failed.", { exact: true })).toHaveCount(0);
-  await page.getByLabel("保留的草稿").fill("仍然保留");
-  await page.getByRole("button", { name: "其他工具", exact: true }).click();
-  await expect(page.getByText("其他工具仍可使用")).toBeVisible();
-  await page.getByRole("button", { name: "故障工具", exact: true }).click();
-  await page.getByRole("button", { name: "重试加载工具" }).click();
-  await expect(page.getByLabel("JSON 输入", { exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByLabel("保留的草稿")).toHaveValue("仍然保留");
-});
+for (const [theme, width] of [["light", 1280], ["dark", 480]]) {
+  test(`${theme} tool loading failure preserves navigation and draft and can retry`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto(`/tests/tool-loading/index.html?theme=${theme}`);
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("工具暂时无法打开");
+    await expect(alert.locator("code")).toBeHidden();
+    await alert.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(alert.locator("code")).toHaveText("tool_render_failed");
+    await expect(page.getByText("Importing a module script failed.", { exact: true })).toHaveCount(0);
+    await page.getByLabel("保留的草稿").fill("仍然保留");
+    await page.getByRole("button", { name: "其他工具", exact: true }).click();
+    await expect(page.getByText("其他工具仍可使用")).toBeVisible();
+    await page.getByRole("button", { name: "主页面" }).click();
+    await expect(page.getByText("主导航仍可使用")).toBeVisible();
+    await page.getByRole("button", { name: "故障工具", exact: true }).click();
+    await page.screenshot({ path: testInfo.outputPath("failed.png") });
+    await page.getByRole("button", { name: "重试加载工具" }).click();
+    await expect(page.getByLabel("JSON 输入", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByLabel("保留的草稿")).toHaveValue("仍然保留");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath("recovered.png") });
+  });
+}
 
 test("page crash hides raw error and offers folded diagnostic and recovery", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 440, height: 720 });

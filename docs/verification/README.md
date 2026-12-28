@@ -24,6 +24,7 @@
 
 - [设计评审实施与外观设置集中](design-review-implementation.md)
 
+- [Windows 安装包与本机对照（2026-12-28）](windows-installer-2026-12-28.md)
 - [Windows 环境验证（2026-12-20）](windows-audit-2026-12-20.md)
 
 - [共享浮层与界面尺寸检查](ui-overlays.md)
@@ -62,6 +63,7 @@
 - [文本编辑器验证记录](editor-workspace.md)
 - [远程 Explorer 增强规格](remote-explorer.md)
 - [SFTP 连接库方案](sftp-connections.md)
+- [SSH 首次输出分段测量](ssh-first-output.md)
 - [SFTP 双栏工作台](sftp.md)
 - [终端配色：迁入的实施与验收清单](terminal-appearance-tasks.md)
 - [终端多配色方案与自定义颜色](terminal-appearance.md)

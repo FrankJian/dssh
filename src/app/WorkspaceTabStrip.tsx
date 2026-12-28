@@ -142,7 +142,14 @@ export function WorkspaceTabStrip({
   const drag = useWorkspaceTabDrag(stripRef, tabs.map((tab) => tab.id), onReorder ? reorder : undefined, tabWidth);
   const sshConnectionKeys = tabs.filter(tab => tab.kind === "ssh" && tab.connectionKey).map(tab => tab.connectionKey);
   const groupingEnabled = new Set(sshConnectionKeys).size < sshConnectionKeys.length;
-  const flowTabs = tabs.filter(tab => tab.id !== drag.draggedId || drag.target?.id === drag.draggedId);
+  function startsConnection(index: number) {
+    if (!groupingEnabled || tabs[index].id === drag.draggedId) return false;
+    // Only the dragged tab can leave the flow. Its original slot remains
+    // occupied while it is also the drop target.
+    const skipPrevious = drag.draggedId !== null && tabs[index - 1]?.id === drag.draggedId
+      && drag.target?.id !== drag.draggedId;
+    return hasConnectionBoundary(tabs[index - (skipPrevious ? 2 : 1)], tabs[index]);
+  }
   const previewKey = `${drag.draggedId ?? ""}:${drag.target?.id ?? ""}:${drag.target?.side ?? ""}`;
   const orderKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.connectionKey])) + previewKey;
   const connectionBackgrounds = useWorkspaceConnectionBackgrounds(stripRef, orderKey, Boolean(drag.draggedId), groupingEnabled);
@@ -344,7 +351,7 @@ export function WorkspaceTabStrip({
           title={tab.description ?? (tab.sourceLabel ? `${tab.sourceLabel} · ${tab.title}` : tab.title)}
           className={`tab ${tab.active ? "is-active" : ""} ${
             drag.target?.id === tab.id ? "is-drop-target" : ""
-          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${containsIpAddress(tab.title) ? "tab--address" : ""} ${groupingEnabled && tab.id !== drag.draggedId && hasConnectionBoundary(flowTabs[flowTabs.findIndex(item => item.id === tab.id) - 1], tab) ? "tab--connection-start" : ""}`
+          } ${drag.draggedId === tab.id ? "is-dragging" : ""} ${containsIpAddress(tab.title) ? "tab--address" : ""} ${startsConnection(tabIndex) ? "tab--connection-start" : ""}`
             .replace(/\s+/g, " ")
             .trim()}
           draggable={false}

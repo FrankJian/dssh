@@ -14,7 +14,7 @@
 ## 3. 集成与实机验证
 
 - [x] 3.1 运行 `pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test:shortcuts`、`pnpm test:workspace-tabs` 与相关浏览器回归；运行本变更 OpenSpec 严格校验并记录实际结果。
-- [ ] 3.2 在 macOS / Windows 原生主窗口及独立工作台验证终端、SFTP 等允许上下文的标签切换、焦点与系统热键占用，记录原生子 WebView 的事件边界；未实测平台保持未完成，不以模拟结果代替。
+- [ ] 3.2 在 macOS / Windows 原生主窗口及独立工作台验证终端、SFTP 等允许上下文的标签切换、焦点与系统热键占用，记录原生子 WebView 的事件边界；未实测平台保持未完成，不以模拟结果代替。 [Windows 补测](../../../docs/verification/windows-installer-2026-12-28.md)中，已测主窗口和独立窗口空编辑器标签切换，终端、SFTP 和原生子 WebView 待验。
 
 验证证据见 [Ctrl + 方向键标签切换验证](../../../docs/verification/arrow-tab-shortcuts.md)。3.2 的原生双平台验收尚未执行，不以模拟 IPC 或 user-agent 分支覆盖替代。
 

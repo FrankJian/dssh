@@ -2,7 +2,7 @@
 
 ## 环境与范围
 
-Windows 11 专业版 10.0.26300 x64，Node 26.15.0、pnpm 12.23.0、Rust stable 1.100.1。验证当前源码开发版，包含真实 WebView2 原生观察和使用模拟后端的 Chromium 回归；不代表正式安装包或真实服务器验收。未连接用户已有远端、保存测试连接或改动凭据。实施进度唯一维护于 [变更任务](../../openspec/changes/fix-windows-validation/tasks.md)。
+Windows 11 专业版 10.0.26300 x64，Node 26.15.0、pnpm 12.23.0、Rust stable 1.100.1。验证当前源码开发版，包含真实 WebView2 原生观察和使用模拟后端的 Chromium 回归；不代表正式安装包或真实服务器验收。未连接用户已有远端、保存测试连接或改动凭据。实施进度唯一维护于 [变更任务](../../openspec/changes/archive/2026-12-27-fix-windows-validation/tasks.md)。
 
 ## 失败排查与修复
 

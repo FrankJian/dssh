@@ -21,10 +21,10 @@ test('refresh busy state prevents duplicate activation, preserves dimensions and
  await expect(page.getByRole('button',{name:'普通操作',exact:true})).not.toHaveAttribute('data-press-feedback');
  await expect(page.getByRole('button',{name:'不可用',exact:true})).not.toHaveAttribute('data-press-feedback');
 });
-test('feedback remains visible without motion and fits narrow custom palettes',async({page})=>{
+test('busy feedback keeps its animation and fits narrow custom palettes',async({page})=>{
  await page.goto('/tests/api/feedback-audit.html');await page.setViewportSize({width:380,height:700});await page.emulateMedia({reducedMotion:'reduce'});await page.getByRole('button',{name:'自定义配色',exact:true}).click();
  const refresh=page.getByRole('button',{name:'刷新内容',exact:true});await refresh.click();
- expect(await refresh.locator('svg').evaluate(node=>getComputedStyle(node).animationName)).toBe('none');await expect(refresh).toHaveAttribute('aria-busy','true');
+ expect(await refresh.locator('svg').evaluate(node=>getComputedStyle(node).animationName)).toBe('action-working');await expect(refresh).toHaveAttribute('aria-busy','true');
  await page.evaluate(()=>window.finishRefresh());await expect(page.locator('.toast-host')).toContainText('已刷新');
  for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:`/tmp/dssh-button-feedback-${theme}.png`,animations:'disabled'});const rect=await page.locator('.toast').boundingBox();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(380);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);}
 });

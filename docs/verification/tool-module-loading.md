@@ -1,6 +1,6 @@
 # 工具箱模块加载恢复验证
 
-2026-11-27。任务以 [fix-tool-module-loading](../../openspec/changes/fix-tool-module-loading/tasks.md) 为准。
+2026-11-27。任务以 [fix-tool-module-loading](../../openspec/changes/archive/2026-12-27-fix-tool-module-loading/tasks.md) 为准。
 
 用户报告点击工具箱进入全局错误页，错误为 `Importing a module script failed.`，随后确认重启恢复。事后对运行中的本机 Vite JSON 格式化入口、React 与 JSON/YAML 模块请求得到 HTTP 200。没有捕获原始失败请求或 WebView 堆栈，不能确认缓存、网络或其他具体根因，也不能把重启恢复等同于根因修复。
 
@@ -16,8 +16,12 @@
 - 失败后测试导航可切换到其他工具和主页面；返回后错误状态仍在。点击重试后真实 JsonFormatTool 加载成功，载入示例并格式化得到正确 JSON 结果。
 - 已观察浅色恢复页面、深色错误提示截图；外部草稿在开始重试时仍保留。最后一次深色重试停留在加载状态，后续观察曾因自动审核服务额度失败而未执行，因此不将该次重试视为完成证据；浅色重试已有完整成功证据。
 
+## 2026-12-27 补验
+
+Windows 上运行 `pnpm test:editor-browser tools-feedback`，Chromium 4 项通过。浅色 1280×760 和深色 480×760 下，合成首次加载失败后切换其他工具、主页面并返回，重试加载真实 JSON 工具后草稿值不变，页面未横向溢出。复核深色窄窗截图，错误说明换行、重试按钮可见，恢复后草稿和左右输入、结果区均可见。
+
 ## 未验证范围
 
-后续继续时绑定 Chrome 返回 `cgWindowNotFound`；窄窗口视觉检查、深色重试完成后的草稿观察仍待补齐。原始 WebView 故障未重现，Windows/macOS 安装包的实际失败请求与恢复路径未验证。本次证明的是错误隔离和局部恢复能力，不保证模块网络/浏览器缓存故障都能仅靠局部重试恢复。
+原始 WebView 故障未重现，Windows/macOS 安装包的实际失败请求与恢复路径未验证。本次证明的是错误隔离和局部恢复能力，不保证模块网络/浏览器缓存故障都能仅靠局部重试恢复。
 
 复现局部恢复：`pnpm --config.verify-deps-before-run=false exec vite --mode tools-qa --host 127.0.0.1 --port 1431`，打开 `http://127.0.0.1:1431/tests/tool-loading/?theme=light`（或 dark）。只使用合成失败与示例数据，不访问用户文件或远端。

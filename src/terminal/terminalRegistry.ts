@@ -94,6 +94,13 @@ const welcomeOutput = ["\x1b[1;34mdssh 终端\x1b[0m", "", "请选择左侧 SSH 
  */
 const isWindows = navigator.userAgent.includes("Windows");
 
+// Keep only the original session's renderer during a short round trip.
+// Visible panes take precedence over the oldest detached context.
+const RENDERER_GRACE_MS = 1500;
+const RENDERER_BUDGET = 12;
+const gpuRenderers = new Set<WebglAddon>();
+const parkedRenderers = new Set<() => void>();
+
 const windowsPtyOptions = isWindows ? ({ backend: "conpty" } as const) : undefined;
 
 /**
@@ -994,10 +1001,25 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
   host.addEventListener("contextmenu", handleContextMenu);
 
-  // The GPU renderer holds a WebGL context, and a browser only grants a handful
-  // before it starts dropping the oldest. Only visible terminals get one; a
-  // detached instance falls back to the DOM renderer until it is shown again.
+  let rendererTimer: number | null = null;
+  function cancelRendererRelease() {
+    if (rendererTimer === null) return;
+    window.clearTimeout(rendererTimer);
+    rendererTimer = null;
+    parkedRenderers.delete(releaseRenderer);
+  }
+
+  function releaseRenderer() {
+    cancelRendererRelease();
+    const addon = webgl;
+    if (!addon) return;
+    webgl = null;
+    gpuRenderers.delete(addon);
+    addon.dispose();
+  }
+
   function syncRenderer() {
+    cancelRendererRelease();
     // WebGL hard-codes a one-pixel underline. Use xterm's DOM renderer for
     // the thick variant so its native blink/visibility/scroll semantics remain
     // intact; restore GPU for other shapes and full-screen applications.
@@ -1008,22 +1030,24 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       return;
     }
     if (!wantsGpu) {
-      webgl?.dispose();
-      webgl = null;
+      releaseRenderer();
       scheduleFit();
       return;
+    }
+    if (gpuRenderers.size >= RENDERER_BUDGET) {
+      parkedRenderers.values().next().value?.();
     }
     try {
       const addon = new WebglAddon();
       addon.onContextLoss(() => {
-        addon.dispose();
         if (webgl === addon) {
-          webgl = null;
+          releaseRenderer();
           scheduleFit();
         }
       });
       terminal.loadAddon(addon);
       webgl = addon;
+      gpuRenderers.add(addon);
       scheduleFit();
     } catch {
       // WebGL may be unavailable in the webview; the DOM renderer still works.
@@ -1162,7 +1186,12 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     container = null;
     hideSuggestions();
     host.remove();
-    syncRenderer();
+    if (isWindows && webgl && gpuRenderers.size <= RENDERER_BUDGET) {
+      parkedRenderers.add(releaseRenderer);
+      rendererTimer = window.setTimeout(releaseRenderer, RENDERER_GRACE_MS);
+    } else {
+      releaseRenderer();
+    }
   }
 
   function dispose() {
@@ -1204,8 +1233,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     selectionDisposable.dispose();
     dataDisposable.dispose();
     scrollDisposable.dispose();
-    webgl?.dispose();
-    webgl = null;
+    releaseRenderer();
     terminal.dispose();
     resumeOutputButton.onclick = null;
     host.remove();

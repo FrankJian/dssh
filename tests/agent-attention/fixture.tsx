@@ -14,6 +14,7 @@ import { WorkspaceTabStrip } from "../../src/app/WorkspaceTabStrip";
 import { appPaletteTokens } from "../../src/theme/appPalette";
 import "../../src/theme/global.css";
 const params=new URLSearchParams(location.search);
+if (params.has("solid")) document.documentElement.dataset.reducedTransparency = "true";
 document.documentElement.dataset.theme=params.get("theme")??"dark";
 if(params.has("color")) for(const [key,value] of Object.entries(appPaletteTokens(params.get("color")!,params.get("theme")==="light"?"light":"dark"))) document.documentElement.style.setProperty(key,value);
 const permissionQA = { state: "denied", calls: [] as boolean[], failure: "", hold: false, replies: [] as (() => void)[], settingsOpened: 0 };
@@ -25,7 +26,7 @@ const nativeQA = { focused: true, minimized: false, holdFocus: false, holdOpen: 
 Object.assign(window, { nativeQA });
 if (params.has("native")) {
   Object.assign(globalThis, { isTauri: true });
-  mockWindows("main");
+  mockWindows(params.has("detached") ? "detached-test" : "main");
   mockIPC((command, args) => {
     if (command === "agent_attention_reply") { nativeQA.replies.push(args); return; }
     if (command === "agent_attention_open_settings") { permissionQA.settingsOpened++; return; }

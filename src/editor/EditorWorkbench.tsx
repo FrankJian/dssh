@@ -31,6 +31,7 @@ import { EditorSearchPanel } from "./EditorSearchPanel";
 import { EditorQuickOpen } from "./EditorQuickOpen";
 import type { ScanApi } from "./searchRunner";
 import { EditorSymbolBreadcrumbs } from "./EditorSymbolBreadcrumbs";
+import { EditorCursorStatus } from "./EditorCursorStatus";
 import { EditorProblems } from "./EditorProblems";
 import { useExternalFiles } from "./useExternalFiles";
 import { removeEditorGroup } from "./groupLayout";
@@ -117,7 +118,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const sidebarMenuRef = useRef<HTMLButtonElement>(null);
   const [markdownModes, setMarkdownModes] = useState<Record<string, MarkdownMode>>({});
   const [preferenceOverrides, setPreferenceOverrides] = useState<Partial<EditorOptions>>({});
-  const options = { ...baseOptions, ...preferenceOverrides };
+  const options = useMemo(() => ({ ...baseOptions, ...preferenceOverrides }), [baseOptions, preferenceOverrides]);
   function changePreferences(patch: Partial<EditorOptions>) { if (onPreferencesChange) onPreferencesChange(patch); else setPreferenceOverrides((current) => ({ ...current, ...patch })); }
   const documentRoot = globalThis.document;
   const snapshot = useSyncExternalStore(registry.subscribe, registry.getSnapshot);
@@ -169,7 +170,10 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null);
   const [inlineDiff, setInlineDiff] = useState(false);
   const [languages, setLanguages] = useState<Record<string, string>>({});
-  const [position, setPosition] = useState({ lineNumber: 1, column: 1 });
+  const sourceOptions = useMemo(() => ({
+    ...options, minimap: { enabled: options.minimap }, readOnly: locked || frozen || handoffPending,
+    bracketPairColorization: { enabled: true }, folding: true,
+  }), [options, locked, frozen, handoffPending]);
   const dialogs = useEditorDialogs(title);
   const dialogsRef = useRef(dialogs); dialogsRef.current = dialogs;
   useNativeEditorMenu(rootRef, active && !locked, (id) => runCommand(id), nativeMenuGroups);
@@ -200,6 +204,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const editors = useRef(new Map<string, editor.IStandaloneCodeEditor>());
+  const [views, setViews] = useState(() => new Map(editors.current));
   const richEditors = useRef(new Map<string, RichMarkdownHandle>());
   const [richToolbarHosts, setRichToolbarHosts] = useState<Record<string, HTMLDivElement>>({});
   const richToolbarRefs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
@@ -636,20 +641,26 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     const pathItems = filePath ? editorPathBreadcrumbs(workspace.source, filePath) : [];
 
     const sourceView = file ? <MonacoDocumentView registry={registry} documentId={file.id} viewId={node.id} language={languages[file.id] ?? languageForPath(file.identity?.path ?? "")}
-          options={{ ...options, minimap: { enabled: options.minimap }, readOnly: locked || frozen || handoffPending, bracketPairColorization: { enabled: true }, folding: true }}
+          options={sourceOptions}
           saveShortcut={false} onSave={() => run(actions.save(file.id))} onMount={(instance) => {
             editors.current.set(node.id, instance); for (const item of subscriptions.current.get(node.id) ?? []) item.dispose();
+            setViews(new Map(editors.current));
             subscriptions.current.set(node.id, [instance.onDidChangeCursorPosition((event) => { if (focusRef.current === node.id) {
-              setPosition(event.position); scheduleSnapshot();
-              const location = { id: file.id, path: file.identity?.path ?? null, line: event.position.lineNumber, column: event.position.column };
+              scheduleSnapshot();
+              const location = { id: file.id, path: registry.get(file.id)?.identity?.path ?? null, line: event.position.lineNumber, column: event.position.column };
               const pending = nativeNavigation.current;
-              if (!navigating.current && event.source === "code.jump") { history.current.record(location); nativeNavigation.current = null; }
+              if (!navigating.current && event.source === "code.jump") {
+                history.current.record(location); nativeNavigation.current = null; updateHistory(n => n + 1);
+              }
               else if (!navigating.current && event.source === "api" && pending?.from.id === file.id && pending.expires >= Date.now()) {
-                history.current.record(pending.from); history.current.record(location); nativeNavigation.current = null;
+                history.current.record(pending.from); history.current.record(location); nativeNavigation.current = null; updateHistory(n => n + 1);
               }
               history.current.update(location);
-            } }), instance.onDidFocusEditorText(() => { setFocused(node.id); const position = instance.getPosition(); if (position) setPosition(position); }), instance.onDidScrollChange(scheduleSnapshot), instance.onDidDispose(() => {
-              if (editors.current.get(node.id) === instance) editors.current.delete(node.id);
+            } }), instance.onDidFocusEditorText(() => setFocused(node.id)), instance.onDidScrollChange(scheduleSnapshot), instance.onDidDispose(() => {
+              if (editors.current.get(node.id) !== instance) return;
+              editors.current.delete(node.id);
+              subscriptions.current.delete(node.id);
+              setViews(new Map(editors.current));
             })]);
             const savedLocation = restoreLocations.current?.[node.id];
             if (savedLocation && savedLocation.path === file.identity?.path) {
@@ -657,12 +668,11 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
             }
             const location = pendingLocation.current;
             if (location?.id === file.id) { instance.setPosition({ lineNumber: location.line, column: location.column }); instance.revealPositionInCenter({ lineNumber: location.line, column: location.column }); pendingLocation.current = null; }
-            if (focusRef.current === node.id) setPosition(instance.getPosition() ?? { lineNumber: 1, column: 1 });
             reportReadyWhenMounted();
             if (activeRef.current && node.id === focusRef.current && editorGroups(layoutRef.current).find((g) => g.id === node.id)?.active === file.id) instance.focus();
           }} /> : null;
 
-    return <section className={`editor-group${node.id === focused ? " is-focused" : ""}`} key={node.id} onFocusCapture={() => { previewFocused.current = false; focusRef.current = node.id; setFocused(node.id); const instance = editors.current.get(node.id); if (instance?.getModel() === file?.model) { const position = instance?.getPosition(); if (position) setPosition(position); } }}
+    return <section className={`editor-group${node.id === focused ? " is-focused" : ""}`} key={node.id} onFocusCapture={() => { previewFocused.current = false; focusRef.current = node.id; setFocused(node.id); }}
       onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-duo-editor-tab")) event.preventDefault(); }}
       onDrop={(event) => {
         const raw = event.dataTransfer.getData("application/x-duo-editor-tab"); if (!raw) return;
@@ -717,7 +727,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
             })}
           </ol>
           {file ? <div className="editor-breadcrumb__symbols">
-            <EditorSymbolBreadcrumbs monaco={runtime.monaco} model={file.model} position={node.id === focused ? position : editors.current.get(node.id)?.getPosition() ?? { lineNumber: 1, column: 1 }} enabled={active && !locked && !frozen && !handoffPending && !file.largeFile}
+            <EditorSymbolBreadcrumbs monaco={runtime.monaco} model={file.model} view={views.get(node.id)} enabled={active && !locked && !frozen && !handoffPending && !file.largeFile}
               onSelect={(line, column) => { focusRef.current = node.id; setFocused(node.id); goToDocument(file.id, line, column); }} />
             <EditorActionMenu label="文档符号" icon="tree" disabled={file.largeFile || !active || locked || frozen || handoffPending} items={() => [{ id: "symbols", label: editors.current.get(node.id)?.getAction("editor.action.quickOutline")?.isSupported() ? "转到文档符号…" : "当前语言未提供文档符号", disabled: !editors.current.get(node.id)?.getAction("editor.action.quickOutline")?.isSupported(), run: () => { setFocused(node.id); const instance = editors.current.get(node.id); instance?.focus(); run(instance?.getAction("editor.action.quickOutline")?.run() ?? Promise.resolve()); } }]} />
           </div> : null}
@@ -848,9 +858,10 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         ...[{ id: "editor.action.indentationToSpaces", label: "将缩进转换为空格" }, { id: "editor.action.indentationToTabs", label: "将缩进转换为制表符" }].map((command) => ({ ...command, disabled: !editors.current.get(focused)?.getAction(command.id)?.isSupported(), run: () => runCommand(command.id) })),
       ]} />
       <Button variant="ghost" aria-pressed={options.wordWrap === "on"} onClick={() => changePreferences({ wordWrap: options.wordWrap === "on" ? "off" : "on" })}>自动换行</Button>
-      <Button variant="ghost" aria-pressed={options.renderWhitespace === "all"} onClick={() => changePreferences({ renderWhitespace: options.renderWhitespace === "all" ? "none" : "all" })}>空白</Button><Button variant="ghost" disabled={!document} onClick={() => runCommand("editorGoToLine")}>行 {position.lineNumber}，列 {position.column}</Button>
+      <Button variant="ghost" aria-pressed={options.renderWhitespace === "all"} onClick={() => changePreferences({ renderWhitespace: options.renderWhitespace === "all" ? "none" : "all" })}>空白</Button>
+      <EditorCursorStatus view={views.get(focused)} model={document?.model} onClick={() => runCommand("editorGoToLine")} />
       {document ? <>
-        <SelectMenu ariaLabel="文本语言" disabled={document.largeFile} value={languages[document.id] ?? languageForPath(currentPath ?? "")} options={EDITOR_LANGUAGE_OPTIONS.map((item) => ({ value: item.id, label: item.label }))} searchable onChange={(value) => setLanguages((current) => ({ ...current, [document.id]: value }))} />
+        <SelectMenu ariaLabel="文本语言" disabled={document.largeFile} value={document.largeFile ? "plaintext" : languages[document.id] ?? languageForPath(currentPath ?? "")} options={EDITOR_LANGUAGE_OPTIONS.map((item) => ({ value: item.id, label: item.label }))} searchable onChange={(value) => setLanguages((current) => ({ ...current, [document.id]: value }))} />
         <SelectMenu ariaLabel="文件编码" value={document.metadata.encoding} options={["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "gb18030"].map((id) => ({ value: id, label: id.toUpperCase() }))} onChange={(value) => registry.setMetadata(document.id, { encoding: value as TextEncoding, bom: value === "utf-8-bom" || value.startsWith("utf-16") })} />
         <SelectMenu ariaLabel="文件行尾" value={document.metadata.lineEnding} options={[{ value: "lf", label: "LF" }, { value: "crlf", label: "CRLF" }, ...(document.metadata.lineEnding === "mixed" ? [{ value: "mixed", label: "混合行尾" }] : [])]} onChange={(value) => registry.setMetadata(document.id, { lineEnding: value as "lf" | "crlf" })} />
       </> : null}

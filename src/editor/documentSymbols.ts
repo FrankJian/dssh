@@ -17,7 +17,7 @@ function copySymbols(input: Monaco.languages.DocumentSymbol[], budget: { remaini
   return result;
 }
 /** Version-specific access is isolated here; unavailable registries degrade to native outline. */
-export function requestEditorSymbols(monaco: typeof Monaco, model: Monaco.editor.ITextModel): Promise<EditorSymbol[]> {
+export function requestEditorSymbols(monaco: typeof Monaco, model: Monaco.editor.ITextModel, timeoutMs = 1000): Promise<EditorSymbol[]> {
   if (model.isDisposed() || model.getValueLength() > 2 * 1024 * 1024) return Promise.resolve([]);
   const version = model.getVersionId(); const language = model.getLanguageId();
   const existing = cache.get(model); if (existing?.version === version && existing.language === language) return existing.request;
@@ -30,7 +30,7 @@ export function requestEditorSymbols(monaco: typeof Monaco, model: Monaco.editor
       ]);
       if (model.isDisposed()) return [];
       const providers = StandaloneServices.get(ILanguageFeaturesService).documentSymbolProvider.ordered(model).slice(0, 4);
-      const timeout = new Promise<EditorSymbol[]>((resolve) => { timer = setTimeout(() => { cancellation.cancel(); resolve([]); }, 1000); });
+      const timeout = new Promise<EditorSymbol[]>((resolve) => { timer = setTimeout(() => { cancellation.cancel(); resolve([]); }, timeoutMs); });
       const load = (async () => {
         for (const provider of providers) {
           const symbols = await provider.provideDocumentSymbols(model, cancellation.token);

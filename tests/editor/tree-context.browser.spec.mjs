@@ -67,7 +67,7 @@ test("keyboard context restores focus, closes on handoff and preserves dirty fil
   await file.click({ button: "right" }); await page.evaluate(() => window.workbenchFixture.lock(true)); await expect(menu(page)).toHaveCount(0);
 });
 
-test("context creation failures leave existing files intact and modern chrome respects palettes and reduced motion", async ({ page }) => {
+test("context creation failures preserve files, palette and application transitions", async ({ page }) => {
   await ready(page);
   await page.getByRole("button", { name: "新建文件", exact: true }).click(); await name(page, "a2.ts", false);
   await expect(page.locator(".editor-tree-create__error")).toContainText("目标已存在");
@@ -85,7 +85,8 @@ test("context creation failures leave existing files intact and modern chrome re
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   await page.emulateMedia({ reducedMotion: "reduce" }); await row(page, "/root/a2.ts").dblclick();
-  await expect(page.locator(".editor-content-transition")).toBeHidden();
-  await expect(row(page, "/root/a2.ts")).toHaveCSS("transition-duration", "0s");
-  await row(page, "/root/a2.ts").click({ button: "right" }); await expect(menu(page)).toHaveCSS("animation-name", "none");
+  await expect(page.locator(".editor-content-transition")).toHaveCSS("opacity", "0");
+  await expect(page.locator(".editor-content-transition")).toHaveCSS("pointer-events", "none");
+  expect(await row(page, "/root/a2.ts").evaluate(el => parseFloat(getComputedStyle(el).transitionDuration))).toBeGreaterThan(0);
+  await row(page, "/root/a2.ts").click({ button: "right" }); await expect(menu(page)).toHaveCSS("animation-name", "surface-appear");
 });

@@ -38,6 +38,33 @@ async function mount(page, gpu = false) {
   await expect.poll(() => page.evaluate(() => window.sizes.length)).toBeGreaterThan(0);
 }
 
+test("Windows rapid remount reuses the renderer, then releases it on idle and close", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+  await mount(page, true);
+  const gpu = await page.evaluate(() => {
+    const screen = term.element.querySelector(".xterm-screen");
+    const canvas = screen.querySelector("canvas");
+    if (!canvas) return false;
+    handle.detach(pane);
+    handle.attach(pane, true);
+    if (!screen.contains(canvas)) throw new Error("WebGL canvas replaced on immediate return");
+    handle.detach(pane);
+    return true;
+  });
+  test.skip(!gpu, "No WebGL renderer available");
+  await expect.poll(() => page.evaluate(() => term.element.querySelectorAll(".xterm-screen canvas").length)).toBe(0);
+  const result = await page.evaluate(async () => {
+    const { releaseTerminal } = await import("/src/terminal/terminalRegistry.ts");
+    handle.attach(pane, true);
+    const screen = term.element.querySelector(".xterm-screen");
+    const canvas = screen.querySelector("canvas");
+    handle.detach(pane);
+    releaseTerminal("display");
+    return [Boolean(canvas), screen.contains(canvas)];
+  });
+  expect(result).toEqual([true, false]);
+});
+
 test("wheel zoom wins over scrollback in both directions and batches a frame", async ({ page }) => {
   await mount(page);
   await page.evaluate(() => wheel(-100));
@@ -558,4 +585,24 @@ test("held Backspace accelerates, releases cleanly and leaves TUI input unchange
   await page.keyboard.down("Backspace");
   await page.keyboard.up("Backspace");
   expect(await page.evaluate(() => data)).toEqual(["\x7f", "\x7f"]);
+});
+
+test("switching tabs reports focus only when the remote CLI opts in", async ({ page }) => {
+  await mount(page);
+  const reports = await page.evaluate(async () => {
+    const cycle = async () => {
+      term.focus();
+      data.length = 0;
+      handle.detach(pane);
+      handle.attach(pane, true);
+      await new Promise(requestAnimationFrame);
+      return data.slice();
+    };
+    const initial = await cycle();
+    await write("\x1b[?1004h");
+    const enabled = await cycle();
+    await write("\x1b[?1004l");
+    return [initial, enabled, await cycle()];
+  });
+  expect(reports).toEqual([[], ["\x1b[O", "\x1b[I"], []]);
 });

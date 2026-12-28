@@ -16,8 +16,29 @@ export async function executeDatabaseQuery(request: import("../models/database.t
   const events = new Channel<import("../models/database.ts").DatabaseQueryEvent>(onEvent);
   return invokeCommand<import("../models/database.ts").DatabaseQuerySubscription>("database_execute_query", { request, events });
 }
-export const acknowledgeDatabaseBatch = (ack: import("../models/database.ts").DatabaseBatchAck) => invokeCommand<void>("database_acknowledge_batch", { ack });
-export const cancelDatabaseQuery = (query: import("../models/database.ts").DatabaseQueryControl) => invokeCommand<boolean>("database_cancel_query", { query });
+// Callers may pass a full subscription. Rust rejects response-only fields,
+// including ownerWindow, because ownership comes from the invoking WebView.
+function queryControl({ queryId, sessionGeneration, subscriptionGeneration }: import("../models/database.ts").DatabaseQueryControl) {
+  return { queryId, sessionGeneration, subscriptionGeneration };
+}
+
+// ACKs are cumulative. Concurrent WebView2 invocations can arrive out of order,
+// causing a later ACK to release the credit for an earlier one before it arrives.
+const pendingAcks = new Map<string, Promise<void>>();
+export function acknowledgeDatabaseBatch(ack: import("../models/database.ts").DatabaseBatchAck) {
+  const query = queryControl(ack.query);
+  const key = JSON.stringify(query);
+  const payload = { query, resultSetId: ack.resultSetId, sequence: ack.sequence };
+  const send = () => invokeCommand<void>("database_acknowledge_batch", { ack: payload });
+  const previous = pendingAcks.get(key);
+  const current = previous ? previous.then(send) : send();
+  pendingAcks.set(key, current);
+  return current.finally(() => {
+    if (pendingAcks.get(key) === current) pendingAcks.delete(key);
+  });
+}
+export const cancelDatabaseQuery = (query: import("../models/database.ts").DatabaseQueryControl) =>
+  invokeCommand<boolean>("database_cancel_query", { query: queryControl(query) });
 export const rollbackAndCloseDatabaseSession = (target: import("../models/database.ts").DatabaseQueryTarget) => invokeCommand<import("../models/database.ts").DatabaseRollbackCloseResult>("database_rollback_and_close", {target});
 
 export const getDatabaseDiagnostics = () => invokeCommand<import("../models/database.ts").DatabaseDiagnostics>("database_diagnostics");

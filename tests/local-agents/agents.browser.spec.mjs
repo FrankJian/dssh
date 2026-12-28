@@ -512,6 +512,36 @@ for (const theme of ["light","dark"]) {
   });
 }
 
+for (const local of [false, true]) {
+  test("database mention and explicit approval " + (local ? "local" : "api"), async ({ page }) => {
+    await page.setViewportSize({ width: local ? 360 : 840, height: 700 });
+    await page.goto("/tests/local-agents/index.html?api=1&color=%23347983&theme=" + (local ? "dark" : "light"));
+    if (local) await chooseCodex(page);
+    const input = page.getByLabel("向 AI 提问");
+    await input.fill("@库存");
+    await expect(page.locator(".ai-quick-menu button")).toHaveCount(2);
+    await expect(page.locator(".ai-quick-menu")).toContainText("postgres · two");
+    await input.fill("@报表");
+    await expect(page.locator(".ai-quick-menu button")).toHaveCount(1);
+    await input.press("Enter");
+    await expect(input.locator(".ai-mention")).toHaveText("报表库");
+    await page.keyboard.insertText("查看订单数量");
+    await input.press("Enter");
+    await expect.poll(() => page.evaluate(() => window.agentQA.run()?.message)).toBe("@[数据库 · 报表库] 查看订单数量");
+    await page.evaluate(() => window.agentQA.sendEvent({ kind:"toolCall", callId:"read", toolName:"database_query",
+      args:{ database:"报表库", engine:"sqlite", target:"reports.db", sql:"SELECT COUNT(*) FROM orders" }, needsApproval:true }));
+    const tool = page.locator(".ai-tool");
+    await expect(tool).toContainText("只读查询数据库");
+    await expect(tool).toContainText("reports.db");
+    await expect(tool).toContainText("SELECT COUNT(*) FROM orders");
+    await expect(tool).toContainText("将结果发送给当前 AI 模型");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await tool.getByRole("button", { name: local ? "允许" : "拒绝", exact:true }).click();
+    await expect.poll(() => page.evaluate(() => window.agentQA.calls.find(c=>c.command==="ai_approve_tool")?.args.request.approved)).toBe(local);
+    expect(await page.evaluate(() => window.agentQA.errors)).toEqual([]);
+  });
+}
+
 test("adjacent mentions survive edits and switching sessions", async({page})=>{
   await page.goto("/tests/local-agents/index.html?api=1&width=320px");
   const input=page.getByLabel("向 AI 提问");

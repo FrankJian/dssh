@@ -7,6 +7,30 @@ async function open(page){
 }
 const modelValue=page=>page.evaluate(async()=>{const {loadMonaco}=await import('/src/sftp/monacoLoader.ts');return (await loadMonaco()).editor.getModels().find(m=>m.uri.authority==='dssh-database')?.getValue();});
 const setSql=(page,sql)=>page.evaluate(sql=>window.databaseFixture.setSql(sql),sql);
+test('SQL dirty tracking does not serialize the draft on each edit', async ({ page }) => {
+  await open(page);
+  const reads = await page.evaluate(async () => {
+    const { loadMonaco } = await import('/src/sftp/monacoLoader.ts');
+    const monaco = await loadMonaco();
+    const model = monaco.editor.getModels().find(m => m.uri.authority === 'dssh-database');
+    const original = model.getValue;
+    let count = 0;
+    model.getValue = function (...args) { count++; return original.apply(this, args); };
+    try {
+      for (const text of 'SELECT 23;') {
+        const end = model.getLineMaxColumn(1);
+        model.applyEdits([{ range: new monaco.Range(1, end, 1, end), text }]);
+      }
+      return count;
+    } finally {
+      model.getValue = original;
+    }
+  });
+  expect(reads).toBe(0);
+  await page.getByRole('button', { name: '运行选区 / 脚本', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.databaseFixture.calls.find(c => c.command === 'database_execute_query')?.args.request.sql)).toBe('SELECT 23;');
+});
+
 test('current statement uses exact quoted body and selection/script remains explicit',async({page})=>{
  await open(page);
  const first="DO $body$ BEGIN PERFORM 'a;b'; END $body$;";

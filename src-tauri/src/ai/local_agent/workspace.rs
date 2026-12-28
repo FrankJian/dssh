@@ -110,6 +110,25 @@ mod tests {
     use super::super::types::LocalSelection;
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn denied_workspace_creation_does_not_fall_back_to_another_directory() {
+        // Only this fresh temporary directory denies adding subdirectories.
+        // The rule is not inherited and does not restrict deleting the directory.
+        let root = tempfile::tempdir().unwrap();
+        let acl = std::process::Command::new("icacls.exe")
+            .arg(root.path())
+            .args(["/deny", "*S-1-1-0:(AD)"])
+            .output()
+            .unwrap();
+        assert!(acl.status.success());
+        let error = prepare(root.path(), "denied", Engine::Claude).unwrap_err();
+        assert_eq!(error.code, "local_agent_workspace");
+        assert_eq!(error.details.unwrap()["osError"], 5);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        root.close().unwrap();
+    }
+
     #[test]
     fn managed_directories_are_reused_isolated_and_recreated() {
         let root = tempfile::tempdir().unwrap();

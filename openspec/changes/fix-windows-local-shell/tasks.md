@@ -6,7 +6,7 @@
 ## 2. 工程与实机验证
 
 - [x] 2.1 在 src-tauri 运行 cargo fmt --check、cargo clippy --all-targets -- -D warnings 和 cargo test，记录实际结果与失败边界。
-- [ ] 2.2 在 Windows 完整安装包上对照外部 CMD 验证 npm --version、npm run、pnpm、中文输出、Ctrl+C、分屏、重连和关闭；显式 DSHELL=PowerShell 仍保留执行策略，未知或无效程序不误传参数或静默降级，记录系统与安装包版本。
+- [ ] 2.2 在 Windows 完整安装包上对照外部 CMD 验证 npm --version、npm run、pnpm、中文输出、Ctrl+C、分屏、重连和关闭；显式 DSHELL=PowerShell 仍保留执行策略，未知或无效程序不误传参数或静默降级，记录系统与安装包版本。 [Windows 11 验收](../../../docs/verification/windows-installer-2026-12-28.md)中，安装版已验默认 CMD、分屏、重连、关闭和 DSHELL 覆盖及失败。命令与 Ctrl+C 为独立 ConPTY 对照，仍需安装版键盘输入复验。
 - [ ] 2.3 在 macOS 原生本地终端验证登录环境、常用命令与关闭仍正常，记录结果；未执行的平台验收保持未完成。
 
 ## 验证记录

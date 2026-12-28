@@ -114,7 +114,7 @@
 .editor-workspace-tab[hidden] { display: none; }
 .editor-workspace-tab > .editor-workbench { flex: 1; }
 .editor-workbench { flex: 1; width: 100%; }
-.editor-statusbar { flex-shrink: 0; white-space: nowrap; }
+.editor-statusbar { flex-shrink: 0; flex-wrap: wrap; white-space: nowrap; }
 .editor-statusbar > .select-menu { width: auto; min-width: 76px; flex-shrink: 0; }
 .editor-statusbar .select-menu__trigger { min-height: 24px; height: 24px; gap: var(--space-2); padding: 0 var(--space-2); width: auto; font-size: 11px; }
 .editor-statusbar .select-menu__popover { min-width: 170px; max-width: min(300px, 80vw); }

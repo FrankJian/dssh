@@ -1,3 +1,8 @@
+#[cfg(windows)]
+mod windows_job;
+
+type WorkerCompletion = Option<Result<(), String>>;
+
 use std::{
     collections::{HashMap, VecDeque},
     env,
@@ -104,7 +109,7 @@ struct SessionHandle {
     profile_id: String,
     title: String,
     tx: mpsc::Sender<SessionCommand>,
-    closed: watch::Receiver<bool>,
+    closed: watch::Receiver<WorkerCompletion>,
     closing: bool,
     /// Accumulated terminal output (with ANSI sequences), capped in size, used
     /// to answer AI `read_terminal` requests about the visible session.
@@ -365,6 +370,7 @@ impl SshStartup {
 
 /// Outcome of one connect-and-run attempt for an SSH session.
 enum ConnOutcome {
+    CloseUnconfirmed,
     /// The user explicitly closed the session.
     Closed,
     /// The shell exited after an explicit terminal input.
@@ -563,7 +569,7 @@ impl SessionManager {
         profile: SshProfile,
         startup: SshStartup,
         conversation: Option<String>,
-        restart: Option<(&str, &watch::Receiver<bool>)>,
+        restart: Option<(&str, &watch::Receiver<WorkerCompletion>)>,
     ) -> AppResult<TerminalSession> {
         let status = if restart.is_some() {
             SessionStatus::Reconnecting
@@ -574,7 +580,7 @@ impl SessionManager {
         let profile_id = profile.id.clone();
         let title = profile.name.clone();
         let (tx, rx) = mpsc::channel(256);
-        let (closed_tx, closed) = watch::channel(false);
+        let (closed_tx, closed) = watch::channel(None);
         let mut registry = self.sessions.lock().map_err(lock_error)?;
         if let Some(owner) = &conversation {
             let hidden = registry.values().filter(|session| session.hidden());
@@ -670,6 +676,7 @@ impl SessionManager {
             )
             .await;
 
+            let cleanup = cleanup_result(&result);
             if let Err(error) = result {
                 let failure = ssh_session_failure(&error);
                 publish_status(
@@ -683,7 +690,7 @@ impl SessionManager {
                 );
             }
 
-            finish_session_worker(&sessions, &task_session_id, closed_tx);
+            finish_session_worker(&sessions, &task_session_id, closed_tx, cleanup);
         });
 
         Ok(TerminalSession {
@@ -708,7 +715,7 @@ impl SessionManager {
         &self,
         app_handle: AppHandle,
         size: TerminalSize,
-        restart: Option<(&str, &watch::Receiver<bool>)>,
+        restart: Option<(&str, &watch::Receiver<WorkerCompletion>)>,
     ) -> AppResult<TerminalSession> {
         let status = if restart.is_some() {
             SessionStatus::Reconnecting
@@ -718,7 +725,7 @@ impl SessionManager {
         let session_id = restart.map_or_else(create_session_id, |(id, _)| id.to_owned());
         let title = local_shell_title();
         let (tx, rx) = mpsc::channel(256);
-        let (closed_tx, closed) = watch::channel(false);
+        let (closed_tx, closed) = watch::channel(None);
         let mut registry = self.sessions.lock().map_err(lock_error)?;
         let output = register_session_worker(
             &mut registry,
@@ -756,6 +763,7 @@ impl SessionManager {
                 output,
             );
 
+            let cleanup = cleanup_result(&result);
             if let Err(error) = result {
                 emit_status(
                     &app_handle,
@@ -765,7 +773,7 @@ impl SessionManager {
                 );
             }
 
-            finish_session_worker(&sessions, &task_session_id, closed_tx);
+            finish_session_worker(&sessions, &task_session_id, closed_tx, cleanup);
         });
 
         Ok(TerminalSession {
@@ -1221,7 +1229,7 @@ impl SessionManager {
 fn register_session_worker(
     sessions: &mut HashMap<String, SessionHandle>,
     id: &str,
-    restart: Option<(&str, &watch::Receiver<bool>)>,
+    restart: Option<(&str, &watch::Receiver<WorkerCompletion>)>,
     mut handle: SessionHandle,
 ) -> AppResult<Arc<Mutex<RetainedOutput>>> {
     if let Some((_, worker)) = restart {
@@ -1230,7 +1238,7 @@ fn register_session_worker(
             .filter(|previous| {
                 !previous.closing
                     && previous.closed.same_channel(worker)
-                    && *previous.closed.borrow()
+                    && previous.closed.borrow().is_some()
             })
             .ok_or_else(|| AppError::new("session_changed", "终端已关闭或正在重新连接。"))?;
         handle.output = previous.output.clone();
@@ -1244,10 +1252,18 @@ fn register_session_worker(
     Ok(output)
 }
 
+fn cleanup_result(result: &AppResult<()>) -> Result<(), String> {
+    match result {
+        Err(error) if error.code == "session_cleanup_failed" => Err(error.message.clone()),
+        _ => Ok(()),
+    }
+}
+
 fn finish_session_worker(
     sessions: &Mutex<HashMap<String, SessionHandle>>,
     id: &str,
-    closed: watch::Sender<bool>,
+    closed: watch::Sender<WorkerCompletion>,
+    cleanup: Result<(), String>,
 ) {
     if let Ok(mut sessions) = sessions.lock()
         && let Some(session) = sessions.get(id)
@@ -1257,7 +1273,7 @@ fn finish_session_worker(
             sessions.remove(id);
         }
     }
-    closed.send_replace(true);
+    closed.send_replace(Some(cleanup));
 }
 
 async fn stop_session_worker(handle: &SessionHandle) -> AppResult<()> {
@@ -1265,12 +1281,15 @@ async fn stop_session_worker(handle: &SessionHandle) -> AppResult<()> {
     // Do not lose Close when the input queue is full. Wait for the worker to
     // release its PTY before removing or restarting the retained session.
     tokio::time::timeout(Duration::from_secs(10), async {
-        if !*closed.borrow() {
+        if closed.borrow().is_none() {
             let _ = handle.tx.send(SessionCommand::Close).await;
-            closed
-                .wait_for(|done| *done)
+            let completion = closed
+                .wait_for(Option::is_some)
                 .await
                 .map_err(|_| AppError::new("session_close_error", "终端清理失败，请重试关闭。"))?;
+            if let Some(Err(message)) = &*completion {
+                return Err(AppError::new("session_cleanup_failed", message.clone()));
+            }
         }
         Ok(())
     })
@@ -1298,6 +1317,12 @@ async fn run_ssh_session(
     )
     .await
     {
+        Ok(ConnOutcome::CloseUnconfirmed) => {
+            return Err(AppError::new(
+                "session_cleanup_failed",
+                "未能确认 SSH 通道已关闭，远端任务可能仍在运行。再次关闭可移除标签。",
+            ));
+        }
         Ok(ConnOutcome::Closed) => (SessionStatus::Disconnected, None),
         Ok(ConnOutcome::ShellExited) => (SessionStatus::Exited, None),
         Ok(ConnOutcome::Dropped) => (SessionStatus::Disconnected, Some("SSH 连接已断开。".into())),
@@ -1315,6 +1340,52 @@ enum SshReadEvent {
     Data(Vec<u8>),
     ExtendedData(Vec<u8>),
     End(ShellChannelEnd),
+}
+
+async fn wait_for_peer_end(events: &mut mpsc::Receiver<SshReadEvent>) -> bool {
+    while let Some(event) = events.recv().await {
+        if let SshReadEvent::End(end) = event {
+            return !matches!(end, ShellChannelEnd::TransportLost);
+        }
+    }
+    false
+}
+
+async fn close_shell_channel(
+    writer: &russh::ChannelWriteHalf<client::Msg>,
+    events: &mut mpsc::Receiver<SshReadEvent>,
+) -> ConnOutcome {
+    // Drain output concurrently so a full queue cannot hide the peer response.
+    let send = async {
+        let limit = Duration::from_millis(500);
+        let interrupted = matches!(
+            tokio::time::timeout(limit, writer.data(&b"\x03"[..])).await,
+            Ok(Ok(()))
+        );
+        // Give the PTY time to dispatch Ctrl+C before hanging up the shell.
+        if interrupted {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let hung_up = matches!(
+            tokio::time::timeout(limit, writer.signal(Sig::HUP)).await,
+            Ok(Ok(()))
+        );
+        let eof = matches!(tokio::time::timeout(limit, writer.eof()).await, Ok(Ok(())));
+        let closed = matches!(
+            tokio::time::timeout(limit, writer.close()).await,
+            Ok(Ok(()))
+        );
+        interrupted && hung_up && eof && closed
+    };
+    let (sent, ack) = tokio::join!(
+        send,
+        tokio::time::timeout(Duration::from_secs(4), wait_for_peer_end(events))
+    );
+    if sent && matches!(ack, Ok(true)) {
+        ConnOutcome::Closed
+    } else {
+        ConnOutcome::CloseUnconfirmed
+    }
 }
 
 struct ZmodemFile {
@@ -1631,6 +1702,14 @@ async fn connect_and_run(
         }
     };
     if !startup.prepare_pty(rx, accept_early_input).await? {
+        // An acquired channel still belongs to the pooled transport even if
+        // the tab was closed before the first resize. No shell exists yet.
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(2), channel.close()).await,
+            Ok(Ok(()))
+        ) {
+            return Ok(ConnOutcome::CloseUnconfirmed);
+        }
         return Ok(ConnOutcome::Closed);
     }
     let SshStartup {
@@ -2235,11 +2314,7 @@ async fn connect_and_run(
                     // A pooled transport stays alive after its shell channel
                     // closes. Explicitly interrupt the PTY foreground job and
                     // request shell hangup before releasing only this channel.
-                    let _ = writer.data(&b"\x03"[..]).await;
-                    let _ = writer.signal(Sig::HUP).await;
-                    let _ = writer.eof().await;
-                    let _ = writer.close().await;
-                    break ConnOutcome::Closed;
+                    break close_shell_channel(&writer, &mut read_rx).await;
                 }
             },
             event = read_rx.recv() => match event {
@@ -3430,6 +3505,8 @@ fn run_local_session(
         .slave
         .spawn_command(command)
         .map_err(local_terminal_error)?;
+    #[cfg(windows)]
+    let job = windows_job::ShellJob::attach(&*child);
     drop(pair.slave);
 
     let mut reader = pair
@@ -3527,6 +3604,9 @@ fn run_local_session(
         Ok(())
     })();
 
+    #[cfg(windows)]
+    let cleaned = shell_exited || windows_job::terminate(job.as_ref(), &mut *child);
+    #[cfg(unix)]
     if !shell_exited {
         terminate_local_processes(&*pair.master, &mut *child);
     }
@@ -3553,36 +3633,30 @@ fn run_local_session(
         },
         None,
     );
+    #[cfg(windows)]
+    if !cleaned {
+        return Err(AppError::new(
+            "session_cleanup_failed",
+            "未能确认本地进程树已清空，请检查任务管理器。再次关闭可移除标签。",
+        ));
+    }
     io_result
 }
 
+#[cfg(unix)]
 fn terminate_local_processes(
     master: &dyn portable_pty::MasterPty,
     child: &mut dyn portable_pty::Child,
 ) {
-    #[cfg(unix)]
-    {
-        let foreground = master.as_raw_fd().map(|fd| unsafe { libc::tcgetpgrp(fd) });
-        let shell = child.process_id().and_then(|pid| i32::try_from(pid).ok());
-        for group in [foreground, shell].into_iter().flatten() {
-            // Only terminal-owned process groups; never signal our own group.
-            if group > 1 && group != unsafe { libc::getpgrp() } {
-                unsafe {
-                    libc::killpg(group, libc::SIGHUP);
-                    libc::killpg(group, libc::SIGKILL);
-                }
+    let foreground = master.as_raw_fd().map(|fd| unsafe { libc::tcgetpgrp(fd) });
+    let shell = child.process_id().and_then(|pid| i32::try_from(pid).ok());
+    for group in [foreground, shell].into_iter().flatten() {
+        // Only terminal-owned process groups; never signal our own group.
+        if group > 1 && group != unsafe { libc::getpgrp() } {
+            unsafe {
+                libc::killpg(group, libc::SIGHUP);
+                libc::killpg(group, libc::SIGKILL);
             }
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = master;
-        if let Some(pid) = child.process_id() {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x08000000)
-                .output();
         }
     }
     let _ = child.kill();
@@ -4172,6 +4246,7 @@ fn ssh_session_failure(error: &AppError) -> SshSessionFailure {
     use SshSessionFailureCode::*;
     let message = error.message.to_ascii_lowercase();
     let (code, summary) = match error.code.as_str() {
+        "session_cleanup_failed" => (Session, error.message.as_str()),
         "auth_error" => (
             Authentication,
             "SSH 认证失败，请检查用户名、凭据和服务器允许的认证方式。",
@@ -4490,7 +4565,7 @@ fn check_shell_integration_handle(handle: &SessionHandle) -> AppResult<()> {
         || !matches!(handle.kind, TerminalSessionKind::Ssh)
         || handle.hidden()
         || crate::jumpserver::is_target(&handle.profile_id)
-        || *handle.closed.borrow()
+        || handle.closed.borrow().is_some()
     {
         return Err(AppError::new(
             "shell_integration_session",
@@ -4505,7 +4580,7 @@ fn queue_session_input(
     data: String,
     interactive: bool,
 ) -> AppResult<()> {
-    if *handle.closed.borrow() {
+    if handle.closed.borrow().is_some() {
         return Err(AppError::new(
             "session_closed",
             "终端已关闭，请重新读取活动会话。",
@@ -4696,13 +4771,41 @@ mod tests {
         assert!(!startup.prepare_pty(&mut rx, true).await.unwrap());
     }
 
+    #[tokio::test]
+    async fn terminal_close_reports_cleanup_failure_before_dismissal() {
+        let (handle, mut rx, closed) = interactive_test_session();
+        let worker = async {
+            assert!(matches!(rx.recv().await, Some(SessionCommand::Close)));
+            closed.send(Some(Err("unconfirmed".into()))).unwrap();
+        };
+        let (result, ()) = tokio::join!(super::stop_session_worker(&handle), worker);
+        assert_eq!(result.unwrap_err().code, "session_cleanup_failed");
+        super::stop_session_worker(&handle).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_close_needs_peer_response_after_output() {
+        use super::{ShellChannelEnd::*, SshReadEvent};
+        for (end, expected) in [
+            (Close, true),
+            (ExitSignal, true),
+            (ExitStatus, true),
+            (TransportLost, false),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+            tx.send(SshReadEvent::Data(vec![1])).await.unwrap();
+            tx.send(SshReadEvent::End(end)).await.unwrap();
+            assert_eq!(super::wait_for_peer_end(&mut rx).await, expected);
+        }
+    }
+
     fn interactive_test_session() -> (
         SessionHandle,
         tokio::sync::mpsc::Receiver<SessionCommand>,
-        tokio::sync::watch::Sender<bool>,
+        tokio::sync::watch::Sender<super::WorkerCompletion>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let (closed_tx, closed) = tokio::sync::watch::channel(false);
+        let (closed_tx, closed) = tokio::sync::watch::channel(None);
         let initial_output = "Welcome to JumpServer\nOpt> ";
         let mut initial_delivery = super::OutputDelivery::default();
         initial_delivery.record(initial_output.len());
@@ -4764,7 +4867,7 @@ mod tests {
                 ..
             }
         ));
-        closed.send(true).unwrap();
+        closed.send(Some(Ok(()))).unwrap();
         assert!(super::check_shell_integration_handle(&handle).is_err());
         let (private, _rx, _closed) = background_test_session();
         assert!(super::check_shell_integration_handle(&private).is_err());
@@ -4782,7 +4885,7 @@ mod tests {
     fn background_test_session() -> (
         SessionHandle,
         tokio::sync::mpsc::Receiver<SessionCommand>,
-        tokio::sync::watch::Sender<bool>,
+        tokio::sync::watch::Sender<super::WorkerCompletion>,
     ) {
         let (mut handle, rx, closed) = interactive_test_session();
         handle.background = Some(super::BackgroundOwner {
@@ -5004,7 +5107,7 @@ mod tests {
         let old_output = handle.output.clone();
         let old_delivery = handle.output_delivery.clone();
         let sessions = Mutex::new(std::collections::HashMap::from([("pty".into(), handle)]));
-        super::finish_session_worker(&sessions, "pty", closed);
+        super::finish_session_worker(&sessions, "pty", closed, Ok(()));
 
         let mut sessions = sessions.lock().unwrap();
         let retained = &sessions["pty"];
@@ -5012,7 +5115,7 @@ mod tests {
             retained.status,
             crate::models::terminal::SessionStatus::Exited
         ));
-        assert!(*old_worker.borrow());
+        assert!(old_worker.borrow().is_some());
         let old_input = input_snapshot(retained);
 
         let (replacement, _rx, _closed) = interactive_test_session();
@@ -5041,8 +5144,8 @@ mod tests {
             ("closing".into(), closing),
             ("private".into(), private),
         ]));
-        super::finish_session_worker(&sessions, "closing", closed);
-        super::finish_session_worker(&sessions, "private", private_closed);
+        super::finish_session_worker(&sessions, "closing", closed, Ok(()));
+        super::finish_session_worker(&sessions, "private", private_closed, Ok(()));
 
         let mut sessions = sessions.lock().unwrap();
         assert!(!sessions.contains_key("private"));
@@ -5229,7 +5332,7 @@ mod tests {
         let _ = rx.try_recv().unwrap();
         assert!(queue_approved_input(&mut handle, &snapshot, "1\r".into(), || {}).is_err());
         let snapshot = input_snapshot(&handle);
-        closed_tx.send(true).unwrap();
+        closed_tx.send(Some(Ok(()))).unwrap();
         assert_eq!(
             queue_approved_input(&mut handle, &snapshot, "1\r".into(), || {})
                 .unwrap_err()

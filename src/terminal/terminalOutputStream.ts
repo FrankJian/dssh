@@ -12,6 +12,7 @@ interface Subscription {
   pending: TerminalStreamEvent[];
   registration?: Promise<TerminalOutputSubscription>;
   completed: { end: number; done: boolean }[];
+  head: number;
   ackWanted: number;
   ackSent: number;
   acking: boolean;
@@ -52,11 +53,14 @@ export class TerminalOutputStream {
     }
     this.stop(sessionId);
     const record: Subscription = { token: this.services.token(), nextOffset: null, pending: [],
-      completed: [], ackWanted: 0, ackSent: 0, acking: false, paused: false };
+      completed: [], head: 0, ackWanted: 0, ackSent: 0, acking: false, paused: false };
     this.subscriptions.set(sessionId, record);
     try {
       record.registration = this.services.subscribe(sessionId, record.token, (event) => this.receive(event), afterOffset);
       const snapshot = await record.registration;
+      // A settled registration promise would pin the initial history for the
+      // lifetime of the session, even after the view evicts it.
+      delete record.registration;
       if (this.subscriptions.get(sessionId) !== record) throw new Error("终端订阅已取消。");
       if (snapshot.session.id !== sessionId || !Number.isSafeInteger(snapshot.startOffset)
         || !Number.isSafeInteger(snapshot.endOffset) || snapshot.startOffset < 0
@@ -102,7 +106,17 @@ export class TerminalOutputStream {
       void Promise.resolve(this.onOutput(event)).then(() => {
         if (this.subscriptions.get(event.sessionId) !== record) return;
         completion.done = true;
-        while (record.completed[0]?.done) record.ackWanted = record.completed.shift()!.end;
+        // A slow render can release thousands of completions together. Avoid
+        // moving the whole queue for every acknowledged fragment.
+        while (record.completed[record.head]?.done) {
+          record.ackWanted = record.completed[record.head++].end;
+        }
+        if (record.head === record.completed.length) {
+          record.completed.length = record.head = 0;
+        } else if (record.head >= 512 && record.head * 2 >= record.completed.length) {
+          record.completed = record.completed.slice(record.head);
+          record.head = 0;
+        }
         this.acknowledge(event.sessionId, record);
       }).catch(error => this.fail(event.sessionId, record, error));
     } catch (error) { this.fail(event.sessionId, record, error); }
@@ -133,10 +147,8 @@ export class TerminalOutputStream {
     record.pending = [];
     // An invoke may still be registering. Unsubscribe after it settles too, so
     // cancelling a pending attach cannot leave a backend subscriber behind.
-    if (record.registration) {
-      const remove = () => this.services.unsubscribe(sessionId, record.token);
-      void record.registration.then(remove, remove).catch(() => {});
-    }
+    const remove = () => this.services.unsubscribe(sessionId, record.token);
+    void Promise.resolve(record.registration).then(remove, remove).catch(() => {});
   }
 
   stopAll() {

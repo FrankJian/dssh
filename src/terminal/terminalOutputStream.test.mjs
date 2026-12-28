@@ -23,6 +23,37 @@ function harness() {
   };
 }
 
+test("live subscriptions release the initial history and still unsubscribe once", async () => {
+  const h = harness();
+  const started = h.stream.start("a", () => {});
+  h.registrations[0].resolve(snapshot("a", "x".repeat(262144), 262144));
+  await started;
+  assert.equal(h.stream.subscriptions.get("a").registration, undefined);
+  h.emit("a", "y", 262144, 262145);
+  assert.deepEqual(h.outputs, ["y"]);
+  h.stream.stopAll();
+  await tick();
+  assert.deepEqual(h.unsubscribed, [{ id: "a", token: "subscription-1" }]);
+});
+
+test("compacting a burst never acknowledges across an unfinished fragment", async () => {
+  const h = harness(), gate = defer();
+  const stream = new TerminalOutputStream(h.services, e => e.startOffset === 3000 ? gate.promise : undefined, () => {}, assert.fail);
+  const started = stream.start("a", () => {});
+  h.registrations[0].resolve(snapshot("a", "", 0));
+  await started;
+  for (let i = 0; i < 4096; i++) h.emit("a", "x", i, i + 1);
+  await tick();
+  assert.equal(h.acknowledged.at(-1).endOffset, 3000);
+  gate.resolve();
+  await tick();
+  assert.equal(h.acknowledged.at(-1).endOffset, 4096);
+  h.emit("a", "x", 4096, 4097);
+  await tick();
+  assert.equal(h.acknowledged.at(-1).endOffset, 4097);
+  stream.stopAll();
+});
+
 test("dedicated channel receives early events and joins them to the snapshot once", async () => {
   const h = harness(), seen = [];
   const started = h.stream.start("a", (value) => seen.push(value.data));

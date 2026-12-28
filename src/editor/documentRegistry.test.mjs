@@ -133,11 +133,35 @@ test("read-only writes require save as and cannot overwrite another open documen
   const other = r.open(file({ path: "/other.txt" }));
   await assert.rejects(r.save(d.id, async (s) => saved(s), { identity: other.identity, expectedVersion: "v1" }), /已在此工作区打开/);
 });
+test("a failed buffer snapshot does not reserve the save-as target", async () => {
+  const r = registry(), first = r.createUntitled(), second = r.createUntitled("second");
+  const target = { identity: { source: { kind: "local" }, path: "/out.txt" }, expectedVersion: null };
+  first.model.getValue = () => { throw new Error("snapshot unavailable"); };
+  await assert.rejects(r.save(first.id, assert.fail, target), /snapshot unavailable/);
+  await r.save(second.id, async snapshot => saved(snapshot), target);
+  assert.equal(r.find(target.identity).id, second.id);
+});
+
 test("unexpected save identity cannot corrupt the path index or baseline", async () => {
   const r = registry(); const d = r.open(file()); d.model.edit("draft");
   await assert.rejects(r.save(d.id, async (s) => ({ ...saved(s), path: "/wrong" })), /不匹配/);
   assert.equal(r.find(file()).id, d.id); assert.equal(r.get(d.id).savedContent, "saved\n");
 });
+test("dirty checks skip full reads for length changes and compare equal lengths including BOM", () => {
+  const r = registry(), doc = r.open(file({ content: "\uFEFFabc" }));
+  let reads = 0;
+  doc.model.getValueLength = (_, preserveBOM) => doc.model.content.length - (preserveBOM ? 0 : 1);
+  doc.model.getValue = () => { reads++; return doc.model.content; };
+  doc.model.edit("\uFEFFabcd");
+  assert.equal(isDocumentDirty(doc), true);
+  assert.equal(reads, 0);
+  doc.model.edit("\uFEFFabd");
+  assert.equal(isDocumentDirty(doc), true);
+  doc.model.edit("\uFEFFabc");
+  assert.equal(isDocumentDirty(doc), false);
+  assert.equal(reads, 2);
+});
+
 test("dispose ignores late save callbacks and never resurrects released documents", async () => {
   const r = registry(); const d = r.open(file()); const gate = defer();
   const pending = r.save(d.id, async (s) => { await gate.promise; return saved(s); });

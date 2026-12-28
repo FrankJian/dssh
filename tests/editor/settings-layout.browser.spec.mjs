@@ -1,5 +1,52 @@
 import { expect, test } from "@playwright/test";
 
+test("settings navigation keeps focus when compact mode changes", async ({ page }) => {
+  await page.goto("/tests/sidebar/index.html?reset&theme=dark");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+  const selected = dialog.locator('.settings-nav [aria-current="page"]');
+  await selected.focus();
+  await page.setViewportSize({ width: 490, height: 560 });
+  const compact = dialog.getByRole("button", { name: "设置分类", exact: true });
+  await expect(compact).toBeFocused();
+  await compact.click();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("option").last()).toBeFocused();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(selected).toBeFocused();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("appearance heading and sample stay inside a short window and fonts load on demand", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 460 });
+  await page.goto("/tests/sidebar/index.html?reset&theme=light");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+  await expect(dialog.locator(".appearance-preview .xterm-rows")).toContainText("duo");
+  await expect.poll(() => dialog.evaluate(node => {
+    const heading = node.querySelector(".appearance-settings h3").getBoundingClientRect();
+    const nav = node.querySelector(".appearance-settings__group-nav");
+    const screen = node.querySelector(".appearance-preview .xterm-screen").getBoundingClientRect();
+    const host = node.querySelector(".appearance-preview__body").getBoundingClientRect();
+    return !nav.contains(document.elementFromPoint(heading.left + 4, heading.bottom - 3))
+      && screen.right <= host.right && screen.bottom <= host.bottom;
+  })).toBe(true);
+  await dialog.locator(".settings-content").evaluate(el => { el.scrollTop = 135; });
+  await expect.poll(() => dialog.evaluate(node => {
+    const nav = node.querySelector(".appearance-settings__group-nav");
+    return Math.abs(nav.getBoundingClientRect().top - node.querySelector(".settings-content").getBoundingClientRect().top);
+  })).toBeLessThan(1);
+  const calls = () => page.evaluate(() => window.fontRequests ?? 0);
+  expect(await calls()).toBe(0);
+  for (const name of ["终端", "关于", "文件编辑器"]) {
+    await dialog.getByRole("button", { name: "设置分类", exact: true }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  }
+  await expect.poll(calls).toBe(1);
+});
+
 for (const theme of ["light", "dark"]) {
   test(`settings categories fit wide and narrow layouts (${theme})`, async ({ page }, testInfo) => {
     await page.emulateMedia({ reducedMotion: "reduce" });

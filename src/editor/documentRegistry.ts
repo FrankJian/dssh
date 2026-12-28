@@ -4,7 +4,7 @@ export type { FileSource, TextEncoding, LineEnding, TextMetadata, FileIdentity, 
 export interface Disposable { dispose(): void }
 export interface TextBuffer {
   getValue(eol?: undefined, preserveBOM?: boolean): string;
-  getValueLength?(): number;
+  getValueLength?(eol?: undefined, preserveBOM?: boolean): number;
   setValue(content: string): void;
   onDidChangeContent(listener: () => void): Disposable;
   dispose(): void;
@@ -54,6 +54,7 @@ export function isDocumentDirty<M extends TextBuffer>(document: EditorDocument<M
     || document.metadata.encoding !== document.savedMetadata.encoding
     || document.metadata.bom !== document.savedMetadata.bom
     || document.metadata.lineEnding !== document.savedMetadata.lineEnding
+    || (!!document.model.getValueLength && document.model.getValueLength(undefined, true) !== document.savedContent.length)
     || bufferContent(document.model) !== document.savedContent;
   // Repeated tab/status renders must not rebuild a large string per consumer.
   // Versioning follows the model, so even an older document reference sees edits.
@@ -187,14 +188,14 @@ export class DocumentRegistry<M extends TextBuffer, V = unknown> {
       const targetKey = fileIdentityKey(identity);
       const reservation = this.saveTargets.get(targetKey);
       if (reservation && reservation !== id) throw new Error("目标文件正在由另一个文档保存。");
-      this.saveTargets.set(targetKey, id);
       const content = bufferContent(current.model);
       const metadata = { ...current.metadata };
       const snapshot: SaveSnapshot = { ...identity, ...metadata, content,
         expectedVersion: target ? target.expectedVersion : current.versionToken };
-      entry.document = { ...current, saving: true, error: null };
-      this.emit();
+      this.saveTargets.set(targetKey, id);
       try {
+        entry.document = { ...current, saving: true, error: null };
+        this.emit();
         const saved = await write(snapshot);
         if (this.disposed || this.entries.get(id) !== entry) return;
         if (fileIdentityKey(saved) !== fileIdentityKey(identity)) throw new Error("保存结果与请求的文件不匹配。");

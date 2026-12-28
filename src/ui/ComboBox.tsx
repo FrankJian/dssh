@@ -107,7 +107,12 @@ export function ComboBox({ value, onChange, onSelect, disabled = false, singleLa
             setOpen(hasOptions);
             setActiveIndex(-1);
           }}
-          onFocus={() => { setQuery(""); setOpen(hasOptions); }}
+          onFocus={() => {
+            // A filtered index can point to a different value in the full list.
+            setActiveIndex(-1);
+            setQuery("");
+            setOpen(hasOptions);
+          }}
           onBlur={() => setOpen(false)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}

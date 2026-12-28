@@ -27,6 +27,24 @@ test("real Monaco shares models, preserves undo and independent group positions"
   await expect.poll(() => page.evaluate(() => window.editorFixture.editors.left.getPosition()?.lineNumber)).toBe(42);
 });
 
+test("switching tabs captures the last scroll and selection without a scroll snapshot", async ({ page }) => {
+  const top = await page.evaluate(() => {
+    const editor = window.editorFixture.editors.left;
+    editor.setSelection({ startLineNumber: 48, startColumn: 2, endLineNumber: 48, endColumn: 6 });
+    editor.setScrollTop(720);
+    return editor.getScrollTop();
+  });
+  expect(top).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "文件 B", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.editorFixture.editors.left.getModel()?.getLineCount())).toBe(1);
+  await page.getByRole("button", { name: "文件 A", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const view = window.editorFixture.editors.left;
+    const selection = view.getSelection();
+    return [view.getScrollTop(), selection?.startLineNumber, selection?.startColumn, selection?.endColumn];
+  })).toEqual([top, 48, 2, 6]);
+});
+
 test("closing a group retains the other buffer and remount recovers its view", async ({ page }) => {
   await page.evaluate(() => { window.editorFixture.editors.right.setPosition({ lineNumber: 35, column: 2 }); });
   await page.getByRole("button", { name: "切换右组" }).click();

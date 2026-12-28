@@ -40,7 +40,16 @@ window.addEventListener("unhandledrejection", e => issue(String(e.reason)));
 mockWindows("main");
 const materialFixture = { reduced: false, unsupported: false, fail: false, expanded: false, calls: [] as unknown[] };
 Object.assign(window, { materialFixture });
+let locked = query.has("lockQA");
+let attempts = 0;
 mockIPC((command, args) => {
+  if (query.has("lockQA") && (command === "get_app_lock_status" || command === "unlock_app")) {
+    if (command === "unlock_app") {
+      if (++attempts === 1) throw { code: "app_lock_password", message: "无法解锁，请重试。" };
+      locked = false;
+    }
+    return { locked, settings: { enabled: true, hasPassword: true, autoLockEnabled: false, timeoutMinutes: 15 } };
+  }
   if (["database_list_profiles", "database_list_sessions", "database_list_capabilities"].includes(command)) return [];
   if (["database_list_saved_queries", "database_list_history"].includes(command)) return { items: [], nextCursor: null };
   if (query.has("dockQA") && command === "ai_save_conversation") return;
@@ -148,7 +157,11 @@ mockIPC((command, args) => {
   if (connectionList && command === "list_rdp_profiles") {
     return [{ ...emptyRdpProfile(), id: "rdp-test", name: "Windows 测试机", host: "desktop.example.test", username: "qa", skipCertificateVerification: true }];
   }
-  if (command === "list_system_font_families") return ["Fixture Mono"];
+  if (command === "list_system_font_families") {
+    const fixture = window as Window & { fontRequests?: number };
+    fixture.fontRequests = (fixture.fontRequests ?? 0) + 1;
+    return ["Fixture Mono"];
+  }
   if (command === "list_jumpserver_profiles") return [{ id: "fixture-jms", name: "JumpServer 验收", coreUrl: "https://fixture.invalid", keyId: "", orgId: "fixture", hasCredential: false, authKind: "password", username: "fixture", sshProfileId: null }];
   if (command === "jumpserver_identity") return { userId: "fixture", username: "fixture", orgId: "fixture", generation: "fixture-generation" };
   if (command === "jumpserver_list_nodes") return { results: [{ id: "fixture-node", name: "验收目录", key: "1" }], count: 1, hasMore: false };

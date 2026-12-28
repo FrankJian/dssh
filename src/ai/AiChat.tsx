@@ -129,7 +129,7 @@ export function AiChat({
     pendingFocus.current = {id,caret:text.length};
     setDraft(text);
   },references,settings,images,setImage,
-    !localAgent && isConfigured && !locked && !resetting && !isRunning);
+    isConfigured && !locked && !resetting && !isRunning, Boolean(localAgent));
   const scheduledServer=servers.find(s=>s.id===schedule?.target);
   useEffect(()=>{setSchedule(undefined);setEditing(false);setImage(undefined);},[id,localAgent?.engine,resetting,locked]);
   useEffect(()=>{if(!images)setImage(undefined);},[images]);
@@ -216,7 +216,7 @@ export function AiChat({
       : !conversation
       ? "请先新建会话"
     : isConfigured
-      ? localAgent ? "描述你的目标" : "描述目标，@ 引用文件，/ 快捷指令"
+      ? localAgent ? "描述目标，@ 引用数据库" : "描述目标，@ 引用连接或文件，/ 快捷指令"
       : "请先配置模型后端";
 
   return (
@@ -641,6 +641,7 @@ function ToolCardView({
   const external = item.toolName.startsWith("mcp__");
   const label = external ? "MCP · " + item.toolName.replace(/^mcp__(?:\d+_)?/, "") : TOOL_LABELS[item.toolName] ?? item.toolName;
   const browserTool = item.toolName.startsWith("browser_");
+  const databaseTool = item.toolName === "database_query" || item.toolName === "database_catalog";
   const command = useMemo(() => extractCommand(item.args), [item.args]);
   const jumpserverLogin = item.toolName === "jumpserver_login" && typeof item.args.platformId === "string"
     ? { id: item.args.platformId, name: typeof item.args.platformName === "string" ? item.args.platformName : "" }
@@ -674,9 +675,10 @@ function ToolCardView({
         onClick={() => setOpen((value) => !value)}
         type="button"
       >
-        <Icon name={browserTool ? "globe" : ["open_ssh_session", "open_jumpserver_asset", "jumpserver_login"].includes(item.toolName) ? "ssh" : "terminalTool"} height="15" width="15" />
+        <Icon name={databaseTool ? "database" : browserTool ? "globe" : ["open_ssh_session", "open_jumpserver_asset", "jumpserver_login"].includes(item.toolName) ? "ssh" : "terminalTool"} height="15" width="15" />
         <span className="ai-tool__name">{label}</span>
-        {terminalInput ? <span className="ai-tool__preview">{terminalInput.terminal} · {terminalInput.input} ↵</span> : jumpserverTarget ? (
+        {databaseTool ? <span className="ai-tool__preview">{String(item.args.database)}</span>
+          : terminalInput ? <span className="ai-tool__preview">{terminalInput.terminal} · {terminalInput.input} ↵</span> : jumpserverTarget ? (
           <span className="ai-tool__preview">{jumpserverTarget.label}</span>
         ) : sshConnection ? (
           <span className="ai-tool__preview">{sshConnection.username}@{sshConnection.host}:{sshConnection.port}</span>
@@ -698,7 +700,8 @@ function ToolCardView({
       {expanded ? (
         <>
           {browserTool ? <pre className="ai-tool__command">{JSON.stringify(item.args, null, 2)}</pre> : null}
-          {terminalInput ? <pre className="ai-tool__command">{terminalInput.input}{"\n↵ 回车"}</pre> : !userQuestion && !jumpserverTarget && command ? <pre className="ai-tool__command">{command}</pre> : null}
+          {databaseTool ? <pre className="ai-tool__command">{String(item.args.database)} · {String(item.args.engine)}{"\n"}{String(item.args.target)}{"\n\n"}{databaseOperation(item.args)}</pre>
+            : terminalInput ? <pre className="ai-tool__command">{terminalInput.input}{"\n↵ 回车"}</pre> : !userQuestion && !jumpserverTarget && command ? <pre className="ai-tool__command">{command}</pre> : null}
           {userQuestion ? (
             <UserQuestionChoices
               answered={!questionInProgress || item.result !== null}
@@ -716,7 +719,7 @@ function ToolCardView({
           ) : needsApproval ? (
             <div className="ai-tool__approval">
               <span className="ai-tool__approval-hint">
-                {external ? "允许将以上参数发送给该 MCP 服务，并将结果返回模型吗？" : browserTool
+                {databaseTool ? "允许只读访问此数据库并将结果发送给当前 AI 模型吗？" : external ? "允许将以上参数发送给该 MCP 服务，并将结果返回模型吗？" : browserTool
                   ? item.toolName === "browser_read" ? "是否允许将此页面的可见正文和元素发送给当前 AI 模型？" : "是否允许执行以上浏览器操作？点击可能提交表单或产生外部副作用。"
                   : terminalInput
                   ? `是否允许向终端“${terminalInput.terminal}”（${terminalInput.sessionId}）输入以上内容并按回车？`
@@ -873,6 +876,8 @@ function UserQuestionChoices({
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  database_catalog: "查看数据库结构",
+  database_query: "只读查询数据库",
   browser_list_pages: "列出浏览器页面",
   browser_open: "打开浏览器页面",
   browser_read: "读取浏览器页面",
@@ -901,6 +906,12 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: "已拒绝",
   error: "出错",
 };
+
+function databaseOperation(args: Record<string, unknown>) {
+  if (typeof args.sql === "string") return args.sql;
+  const sections: Record<string, string> = { databases: "数据库", schemas: "模式", objects: "表和视图", columns: "列", indexes: "索引", foreignKeys: "外键", ddl: "建表语句" };
+  return [sections[String(args.section)] ?? args.section, args.schema, args.object, args.after && "从 " + args.after + " 之后读取"].filter(Boolean).join(" · ");
+}
 
 function extractCommand(args: Record<string, unknown>): string | null {
   const command = args.command;

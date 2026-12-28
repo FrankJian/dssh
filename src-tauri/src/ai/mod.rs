@@ -16,6 +16,7 @@ pub mod background;
 pub mod client;
 pub mod connection;
 mod context;
+mod database;
 pub(crate) mod diagnostics;
 mod failure;
 pub mod headers;

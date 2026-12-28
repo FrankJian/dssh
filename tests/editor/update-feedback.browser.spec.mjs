@@ -4,7 +4,14 @@ async function about(page, query) {
   await page.goto(`/tests/sidebar/index.html?reset&${query}`);
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  await dialog.getByRole("button", { name: "关于", exact: true }).click();
+  const compact = dialog.getByRole("button", { name: "设置分类", exact: true });
+  await expect(dialog).toBeVisible();
+  if (await compact.isVisible()) {
+    await compact.click();
+    await page.getByRole("option", { name: "关于", exact: true }).click();
+  } else {
+    await dialog.getByRole("button", { name: "关于", exact: true }).click();
+  }
   return dialog;
 }
 

@@ -34,6 +34,21 @@ impl ApplicationExit {
     pub fn allowed(&self) -> bool {
         self.allowed.load(Ordering::SeqCst)
     }
+    // Windows requests an implicit exit after the last window has already
+    // closed. There is no owner left to answer the normal quit handshake.
+    #[cfg(windows)]
+    pub fn allow_last_window_exit(&self, no_windows: impl FnOnce() -> bool) -> bool {
+        matches!(
+            self.try_after_window_creation(|| {
+                if !no_windows() {
+                    return false;
+                }
+                self.allowed.store(true, Ordering::SeqCst);
+                true
+            }),
+            Ok(Some(true))
+        )
+    }
     fn after_window_creation<T>(&self, action: impl FnOnce() -> T) -> AppResult<T> {
         let _guard = self
             .window_creation
@@ -264,6 +279,19 @@ impl ApplicationExit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn last_window_exit_requires_empty_window_list_and_no_build_in_progress() {
+        let state = ApplicationExit::default();
+        assert!(!state.allow_last_window_exit(|| false));
+        let building = state.window_creation.lock().unwrap();
+        assert!(!state.allow_last_window_exit(|| true));
+        drop(building);
+        assert!(!state.allowed());
+        assert!(state.allow_last_window_exit(|| true));
+        assert!(state.with_window_creation(|| Ok(())).is_err());
+    }
+
     #[test]
     fn window_creation_is_rejected_without_side_effects_until_exit_is_cancelled() {
         let state = ApplicationExit::default();

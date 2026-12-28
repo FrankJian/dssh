@@ -17,15 +17,8 @@
 
 能力与变更同名时，`openspec show` / `validate` 明确传 `--type spec` 或 `--type change`。只看当前状态使用 `openspec status --change <name>`；实际执行进度看 `openspec instructions apply --change <name> --json`，planning complete 不代表 tasks complete。
 
-## 当前变更
+## 查询进度
 
-| 变更 | 文档 | 状态 |
-| --- | --- | --- |
-| VNC 工作区 | [proposal](../openspec/changes/vnc-workspace/proposal.md) · [tasks](../openspec/changes/vnc-workspace/tasks.md) | 尚未实现；31 项未完成，Phase 5 可选 |
-| 原生窗口材质 | [proposal](../openspec/changes/native-window-material/proposal.md) · [tasks](../openspec/changes/native-window-material/tasks.md) | 液态玻璃与原生材质实施及发布验收见该变更任务 |
+运行 `openspec list` 查看全部活动变更及勾选数，按各变更的 `tasks.md` 区分剩余实施和验收。已完成的变更见[归档目录](../openspec/changes/archive/)。
 
 纯文档整理不新增产品行为时可设置 `skip_specs: true`，不要为通过校验虚构需求。主规格首次导入有依据的已有行为属于建立基线；未来行为继续用 change 的增量规格管理。
-
-## 已归档变更
-
-- **2026-11-21 文档迁移**： [proposal](../openspec/changes/archive/2026-11-21-migrate-docs-to-openspec/proposal.md) · [tasks](../openspec/changes/archive/2026-11-21-migrate-docs-to-openspec/tasks.md)；20/20 任务完成，spec-driven，无增量规格待同步。

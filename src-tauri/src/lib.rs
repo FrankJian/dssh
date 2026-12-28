@@ -378,6 +378,14 @@ pub fn run() {
                 if code != Some(tauri::RESTART_EXIT_CODE)
                     && !app.state::<application_exit::ApplicationExit>().allowed() =>
             {
+                #[cfg(windows)]
+                if code.is_none()
+                    && app
+                        .state::<application_exit::ApplicationExit>()
+                        .allow_last_window_exit(|| app.windows().is_empty())
+                {
+                    return;
+                }
                 api.prevent_exit();
                 application_exit::ApplicationExit::request(app, code.unwrap_or(0));
             }

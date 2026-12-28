@@ -18,7 +18,19 @@ export interface CommandOutputRecord {
 
 // Recognition is deliberately conservative; these are exclusion signals, not
 // a claim that arbitrary terminal output can be automatically made secret-free.
-const interaction = /password|passphrase|verification\s*code|one.time\s*(password|code)|\botp\b|密码|口令|验证码|\[y\/n\]|\(yes\/no\)|press .* (key|enter)|请输入|请选择/i;
+const interaction = /password|passphrase|verification\s*code|one.time\s*(password|code)|\botp\b|密码|口令|验证码|\[y\/n\]|\(yes\/no\)|请输入|请选择/i;
+
+function isInteraction(text: string) {
+  if (interaction.test(text)) return true;
+  // Only the first "press " on a line needs a suffix search. Retrying a
+  // greedy wildcard at every occurrence is quadratic on repeated text.
+  if (!/press /i.test(text)) return false;
+  return text.split(/[\r\n\u2028\u2029]/).some(line => {
+    const start = line.search(/press /i);
+    return start >= 0 && / (key|enter)/i.test(line.slice(start + 6));
+  });
+}
+
 const excluded = /(?:^|[\s;&|/])(?:vim?|nvim|nano|emacs|top|htop|less|more|ssh|sftp|telnet|su|bash|zsh|fish|sh|pwsh|powershell|read|select|login|mysql|psql|python[\d.]*|node)(?:\s|$)|password|passwd|passphrase|token|secret|api[_-]?key|authorization|private[_-]?key/i;
 const encoder = new TextEncoder();
 
@@ -27,6 +39,8 @@ class TextCapture {
   private chunks: string[] = [];
   private block = '';
   private line = '';
+  private edits: string[] | null = null;
+  private extraUnits = 0;
   private cursor = 0;
   private bytes = 0;
   private lineBytes = 0;
@@ -40,11 +54,41 @@ class TextCapture {
 
   write(text: string): boolean {
     const inspected = this.tail + text;
-    if (interaction.test(inspected)) return false;
+    if (isInteraction(inspected)) return false;
     this.tail = inspected.slice(-512);
     if (this.frozen) return true;
     if (this.unsupportedRewrite && text !== '\r' && text !== '\n') return false;
-    if (this.cursor === this.line.length && !/[\r\n\b\t]/.test(text)) {
+    // Tokens are either one control or a run of ordinary text. Only ASCII
+    // lines can move backwards, so the untouched suffix is always ASCII.
+    const length = this.edits?.length ?? this.line.length;
+    if (text === '\r') {
+      this.unsupportedRewrite = this.lineBytes !== length;
+      this.cursor = 0;
+      return true;
+    }
+    if (text === '\b') {
+      if (this.lineBytes !== length) return false;
+      this.cursor = Math.max(0, this.cursor - 1);
+      return true;
+    }
+    if (text === '\n') {
+      if (this.bytes + this.lineBytes + 1 > this.limit) { this.freeze(); return true; }
+      this.block += this.currentLine() + '\n';
+      if (this.block.length >= 16384) { this.chunks.push(this.block); this.block = ''; }
+      this.bytes += this.lineBytes + 1;
+      this.line = ''; this.edits = null; this.extraUnits = 0;
+      this.lineBytes = 0; this.cursor = 0; this.unsupportedRewrite = false;
+      return true;
+    }
+    if (text === '\t') {
+      const width = 8 - ((this.cursor + this.extraUnits) % 8);
+      if (this.bytes + this.lineBytes + Math.max(0, this.cursor + width - length) > this.limit) {
+        this.freeze();
+        return true;
+      }
+      text = ' '.repeat(width);
+    }
+    if (!this.edits && this.cursor === length) {
       const encoded = encoder.encode(text);
       const remaining = this.limit - this.bytes - this.lineBytes;
       if (encoded.length <= remaining) {
@@ -57,48 +101,48 @@ class TextCapture {
       }
       return true;
     }
+    // Allocate cells only on an actual overwrite, never for ordinary CRLF.
+    if (!this.edits) {
+      this.edits = this.line.split('');
+      this.line = '';
+    }
     for (const char of text) {
-      if (char === '\r') { this.unsupportedRewrite = /[^\x00-\x7f]/.test(this.line); this.cursor = 0; continue; }
-      if (char === '\b') {
-        if (/[^\x00-\x7f]/.test(this.line)) return false;
-        const previous = this.line.charCodeAt(this.cursor - 1);
-        this.cursor = Math.max(0, this.cursor - (previous >= 0xdc00 && previous <= 0xdfff ? 2 : 1)); continue;
-      }
-      if (this.frozen) continue;
-      if (char === '\n') {
-        if (this.bytes + this.lineBytes + 1 > this.limit) { this.freeze(); continue; }
-        this.block += this.line + '\n';
-        // Fixed-size committed blocks avoid both per-line objects and repeated
-        // joins of the entire retained prefix during floods of short lines.
-        if (this.block.length >= 16384) { this.chunks.push(this.block); this.block = ''; }
-        this.bytes += this.lineBytes + 1;
-        this.line = ''; this.lineBytes = 0; this.cursor = 0; this.unsupportedRewrite = false;
-        continue;
-      }
-      const width = char === '\t' ? 8 - (this.cursor % 8) : 1;
-      const value = char === '\t' ? ' '.repeat(width) : char;
-      // Cursor indices use UTF-16, but never split a code point when advancing.
-      const old = this.line.codePointAt(this.cursor);
-      const oldWidth = old === undefined ? 0 : old > 0xffff ? 2 : 1;
-      const next = this.line.slice(0, this.cursor) + value + this.line.slice(this.cursor + (char === '\t' ? width : oldWidth));
-      const delta = encoder.encode(value).length - encoder.encode(this.line.slice(this.cursor, this.cursor + (char === '\t' ? width : oldWidth))).length;
-      if (this.bytes + this.lineBytes + delta > this.limit) { this.freeze(); continue; }
-      this.line = next; this.lineBytes += delta; this.cursor += value.length;
+      const code = char.codePointAt(0)!;
+      const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      const delta = width - (this.cursor < this.edits.length ? 1 : 0);
+      if (this.bytes + this.lineBytes + delta > this.limit) { this.freeze(); break; }
+      this.edits[this.cursor++] = char;
+      this.extraUnits += char.length - 1;
+      this.lineBytes += delta;
     }
     return true;
   }
 
   eraseLine(mode: string): boolean {
     if (this.frozen) return true;
-    if (mode === '' || mode === '0') this.line = this.line.slice(0, this.cursor);
-    else if (mode === '2' && !/[^\x00-\x7f]/.test(this.line)) { this.line = ' '.repeat(this.cursor); this.unsupportedRewrite = false; }
-    else return false;
-    this.lineBytes = encoder.encode(this.line).length;
+    if (mode === '' || mode === '0') {
+      if (this.edits) {
+        this.lineBytes = this.cursor ? this.lineBytes - (this.edits.length - this.cursor) : 0;
+        this.edits.length = this.cursor;
+        if (!this.cursor) this.extraUnits = 0;
+      } else {
+        if (this.cursor < this.line.length) {
+          this.line = this.line.slice(0, this.cursor);
+          this.lineBytes = this.cursor;
+        }
+      }
+    } else if (mode === '2' && this.lineBytes === (this.edits?.length ?? this.line.length)) {
+      this.edits = null;
+      this.line = ' '.repeat(this.cursor);
+      this.lineBytes = this.cursor;
+      this.unsupportedRewrite = false;
+    } else return false;
     return true;
   }
 
+  private currentLine() { return this.edits?.join('') ?? this.line; }
   private freeze() { this.frozen = true; this.truncated = true; }
-  text() { return this.chunks.join('') + this.block + this.line; }
+  text() { return this.chunks.join('') + this.block + this.currentLine(); }
 }
 
 export interface CommandIntegrationStatus {
@@ -210,7 +254,7 @@ export class CommandOutputTracker {
       // The echoed Enter precedes OSC C. Do not include it in the command.
       if (text === '\r' || text === '\n') return;
       if (text === '\b') { this.echo = dropLastCodePoint(this.echo); return; }
-      if (this.echo.length + text.length > 4096 || interaction.test(this.echo + text)) this.echoValid = false;
+      if (this.echo.length + text.length > 4096 || isInteraction(this.echo + text)) this.echoValid = false;
       else this.echo += text;
     } else if (this.phase === 'running' && this.candidate) {
       if (!this.candidate.capture.write(text)) this.invalidate();

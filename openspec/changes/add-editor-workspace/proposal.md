@@ -35,3 +35,7 @@ Duo SSH 已有嵌入 SFTP 的 Monaco 文本编辑、本地文件读写和远程�
 - Rust：在现有本地文件操作和 `SftpManager` 边界内提供版本元数据、编码读写、内容搜索和受保护保存；同步 DTO/TypeScript/service 的 camelCase 契约。默认不调用远端 shell，不扩大 JumpServer 权限。
 - 数据：新增独立本机编辑偏好与工作区元数据，不改连接配置、导入导出或旧存储键；不持久化正文、秘密或未保存草稿。若确需数据库结构变化，使用编号迁移。
 - 验证：新增编辑状态/搜索/保存回归，保留 SFTP、快捷键、工作区和代码图片工具回归；真实 SSH 与 macOS/Windows 安装包单独验收。实际实施进度以任务文件为准，验证证据与未完成范围见 `docs/verification/editor-workspace.md`。
+
+## 编辑器输入与选区反馈（原 optimize-editor-feedback）
+
+补齐源码编辑器选区反馈，减少移动光标、滚动及输入时的重复工作，保留文档、保存与关闭的既有语义。

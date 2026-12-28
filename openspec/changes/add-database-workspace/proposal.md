@@ -40,3 +40,7 @@ Duo SSH 已有 SSH 连接池、转发、凭据后端和多窗口工作台，但�
 - 依赖候选为 `tokio-postgres`、`mysql_async`、已有 `rusqlite`/`keyring`/`zeroize` 与 `@tanstack/react-virtual`；版本、TLS feature 和打包兼容在实施时固定，不承诺未经验证的性能。
 - 与 `add-editor-workspace`、`group-and-reorder-workspace-tabs`、`native-window-material` 叠加，不覆盖其任务或已实现行为；不扩大 JumpServer 仅交互终端的授权。
 - 参考 dbdelve 的驱动/结果机制和 locus 的布局/保护/批次协议，固定参考提交见 design；独立实现，直接复用前逐文件核对许可证。当前处于实施中；完成情况只维护在 tasks，构建和模拟检查不代表发布或两平台实机验收。
+
+## 数据库连接反馈与刷新（原 refine-database-connect）
+
+解决临时密码错误被对话框遮挡、连接配置字段过窄及窗口恢复重复请求，保留连接配置和凭据保存语义。

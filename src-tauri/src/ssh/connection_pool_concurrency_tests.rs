@@ -313,6 +313,29 @@ impl server::Handler for SessionLimitServer {
         Ok(())
     }
 
+    async fn pty_request(
+        &mut self,
+        channel: russh::ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(russh::Pty, u32)],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: russh::ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        session.data(channel, b"fixture ready".to_vec())
+    }
+
     async fn data(
         &mut self,
         channel: russh::ChannelId,
@@ -324,7 +347,7 @@ impl server::Handler for SessionLimitServer {
     }
 }
 
-async fn limited_pool(limit: usize, profile: super::SshProfile) -> super::SshConnectionPool {
+async fn timed_peer(limit: usize) -> (client::Handle<super::SshClient>, Duration, Duration) {
     let key =
         russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let pinned = super::SshClient::test_pinned(key.public_key().clone());
@@ -346,11 +369,18 @@ async fn limited_pool(limit: usize, profile: super::SshProfile) -> super::SshCon
         .unwrap()
         .await;
     });
+    let start = Instant::now();
     let mut client = client::connect_stream(Arc::new(client::Config::default()), client_io, pinned)
         .await
         .unwrap();
+    let handshake = start.elapsed();
+    let start = Instant::now();
     assert!(client.authenticate_none("fixture").await.unwrap().success());
-    super::SshConnectionPool::test_authenticated(profile, client)
+    (client, handshake, start.elapsed())
+}
+
+async fn limited_pool(limit: usize, profile: super::SshProfile) -> super::SshConnectionPool {
+    super::SshConnectionPool::test_authenticated(profile, timed_peer(limit).await.0)
 }
 
 #[tokio::test]
@@ -451,5 +481,59 @@ async fn jumpserver_and_replacement_refusals_do_not_loop() {
         );
         assert!(!first.is_closed().await);
         drop((channel, guard, first));
+    }
+}
+
+/// Measures the client transport boundary, excluding WebView rendering and network RTT.
+#[tokio::test]
+#[ignore = "manual in-memory SSH timing baseline"]
+async fn ssh_first_output_baseline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut samples = [const { Vec::<Duration>::new() }; 4];
+    for _ in 0..30 {
+        let row = tokio::time::timeout(Duration::from_secs(10), async {
+            let (client, handshake, auth) = timed_peer(8).await;
+            let mut streams = Vec::new();
+            let mut first = Duration::ZERO;
+            for index in 0..8 {
+                let start = Instant::now();
+                let channel = client.channel_open_session().await.unwrap();
+                channel
+                    .request_pty(true, "xterm-256color", 80, 24, 0, 0, &[])
+                    .await
+                    .unwrap();
+                channel.request_shell(true).await.unwrap();
+                let mut stream = channel.into_stream();
+                let mut banner = [0; 13];
+                stream.read_exact(&mut banner).await.unwrap();
+                if index == 0 {
+                    first = start.elapsed();
+                }
+                assert_eq!(&banner, b"fixture ready");
+                streams.push(stream);
+            }
+            let batch = Instant::now();
+            for (i, stream) in streams.iter_mut().enumerate() {
+                stream.write_all(&[i as u8; 1024]).await.unwrap();
+            }
+            for (i, stream) in streams.iter_mut().enumerate() {
+                let mut bytes = [0; 1024];
+                stream.read_exact(&mut bytes).await.unwrap();
+                assert_eq!(bytes, [i as u8; 1024]);
+            }
+            [handshake, auth, first, batch.elapsed()]
+        })
+        .await
+        .unwrap();
+        for (column, value) in samples.iter_mut().zip(row) {
+            column.push(value);
+        }
+    }
+    for (label, mut column) in ["handshake", "auth", "channel_to_output", "eight_echoes"]
+        .into_iter()
+        .zip(samples)
+    {
+        column.sort_unstable();
+        println!("{label} n=30 p50={:?} p95={:?}", column[14], column[28]);
     }
 }

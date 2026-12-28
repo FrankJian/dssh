@@ -76,7 +76,9 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   const cancelRef = useRef<() => void>(() => {});
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<editor.IStandaloneCodeEditor | null>(null);
-  const draft = useRef(initialSql);
+  // After mount Monaco owns the draft. Only materialize text when an operation needs it.
+  const seed = useRef(initialSql);
+  const readSql = () => view.current?.getModel()?.getValue() ?? seed.current;
   const seedApplied=useRef(!!initialSql);
   const frozen=useRef(false);
   const dirty = useRef(false);
@@ -85,7 +87,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   const gridHasPending=()=>[...gridPending.current.values()].some(item=>item.count>0||item.busy);
   function gridPendingChanged(id:string,count:number,busy:boolean){gridPending.current.set(id,{count,busy});dirtyCallback.current(session.id,dirty.current||gridHasPending());}
 
-  useLayoutEffect(()=>{if(!initialSql||seedApplied.current)return;seedApplied.current=true;if(dirty.current||draft.current)return;draft.current=initialSql;view.current?.getModel()?.setValue(initialSql);dirty.current=true;dirtyCallback.current(session.id,true);},[initialSql,session.id]);
+  useLayoutEffect(()=>{if(!initialSql||seedApplied.current)return;seedApplied.current=true;if(dirty.current||seed.current)return;seed.current=initialSql;view.current?.getModel()?.setValue(initialSql);dirty.current=true;dirtyCallback.current(session.id,true);},[initialSql,session.id]);
   const runRef = useRef<() => void>(() => {});
   const epoch = useRef(0);
   const mounted = useRef(false);
@@ -115,7 +117,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   const captureHandoff=useRef<()=>string>(()=>{throw new Error("数据库页面尚未准备好。");});
   const paneIdentity=useRef(Symbol());
   const closingBusy=useRef(false);closingBusy.current=running;
-  useImperativeHandle(ref,()=>({insertSql:sql=>{setPaneView("query");insertSql(sql);},identity:()=>paneIdentity.current,revision:()=>view.current?.getModel()?.getVersionId()??0,busy:()=>gridHasPending()||closingBusy.current||submittingRef.current,snapshotHandoff:()=>captureHandoff.current(),freeze:()=>{frozen.current=true;view.current?.updateOptions({readOnly:true});},thaw:()=>{frozen.current=false;view.current?.updateOptions({readOnly:false});},detach:()=>{frozen.current=true;epoch.current++;setRunning(false);setCancelling(false);setSubmitting(false);submittingRef.current=false;view.current?.updateOptions({readOnly:true});},getSql:()=>{const value=draft.current;if(value.length>2*1024*1024||new TextEncoder().encode(value).byteLength>2*1024*1024)throw new Error("SQL 草稿超过复制上限，原标签保留。");return value;},focusSql:()=>view.current?.focus(),run:action=>{if(action==="run")runRef.current();else if(action==="script")void run("selectionOrScript",true);else if(action==="current")currentRef.current();else if(action==="cancel")cancelRef.current();else if(action==="explain")void explain("plan");else if(action==="save")saveRef.current();else exportRef.current();},openObject:(table,schema)=>{if(openTableRef.current){openTableRef.current(schema,table);return;}setStructureTarget({schema,table});setPaneView("structure");},openSaved:id=>{void openSaved(id);},openHistory:id=>{void openHistory(id);}}),[]);
+  useImperativeHandle(ref,()=>({insertSql:sql=>{setPaneView("query");insertSql(sql);},identity:()=>paneIdentity.current,revision:()=>view.current?.getModel()?.getVersionId()??0,busy:()=>gridHasPending()||closingBusy.current||submittingRef.current,snapshotHandoff:()=>captureHandoff.current(),freeze:()=>{frozen.current=true;view.current?.updateOptions({readOnly:true});},thaw:()=>{frozen.current=false;view.current?.updateOptions({readOnly:false});},detach:()=>{frozen.current=true;epoch.current++;setRunning(false);setCancelling(false);setSubmitting(false);submittingRef.current=false;view.current?.updateOptions({readOnly:true});},getSql:()=>{const value=readSql();if(value.length>2*1024*1024||new TextEncoder().encode(value).byteLength>2*1024*1024)throw new Error("SQL 草稿超过复制上限，原标签保留。");return value;},focusSql:()=>view.current?.focus(),run:action=>{if(action==="run")runRef.current();else if(action==="script")void run("selectionOrScript",true);else if(action==="current")currentRef.current();else if(action==="cancel")cancelRef.current();else if(action==="explain")void explain("plan");else if(action==="save")saveRef.current();else exportRef.current();},openObject:(table,schema)=>{if(openTableRef.current){openTableRef.current(schema,table);return;}setStructureTarget({schema,table});setPaneView("structure");},openSaved:id=>{void openSaved(id);},openHistory:id=>{void openHistory(id);}}),[]);
   useEffect(()=>{if(!active||!browseRequest)return;setObjectBrowser(true);},[active,browseRequest]);
   useEffect(()=>{if(structureTarget)setPaneView("structure");},[structureTarget]);
   useEffect(()=>{
@@ -140,7 +142,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   captureHandoff.current=()=>{
     if(running||submittingRef.current||formatter.current||!ready)throw new Error("数据库标签仍有运行任务，请稍后移窗。");
     const position=view.current?.getPosition();
-    const snapshot:DatabasePaneSnapshot={version:1,sql:draft.current,submittedSql:store.submittedSql,results:store.capture(),layout:{ratio,setId,resultView,line:position?.lineNumber??1,column:position?.column??1,scrollTop:view.current?.getScrollTop()??0,scrollLeft:view.current?.getScrollLeft()??0}};
+    const snapshot:DatabasePaneSnapshot={version:1,sql:readSql(),submittedSql:store.submittedSql,results:store.capture(),layout:{ratio,setId,resultView,line:position?.lineNumber??1,column:position?.column??1,scrollTop:view.current?.getScrollTop()??0,scrollLeft:view.current?.getScrollLeft()??0}};
     const text=JSON.stringify(snapshot);parseDatabasePaneSnapshot(text);
     frozen.current=true;view.current?.updateOptions({readOnly:true});return text;
   };
@@ -169,7 +171,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
     let completion: {dispose():void}|null = null;
     void loadMonaco().then(monaco => {
       if (disposed || !host.current) return;
-      model = monaco.editor.createModel(draft.current, "sql", monaco.Uri.parse(`inmemory://dssh-database/${crypto.randomUUID()}.sql`));
+      model = monaco.editor.createModel(seed.current, "sql", monaco.Uri.parse(`inmemory://dssh-database/${crypto.randomUUID()}.sql`));
       instance = monaco.editor.create(host.current, { model, readOnly:frozen.current, automaticLayout: true, minimap: { enabled: false }, fontSize: 13, lineHeight: 21, scrollBeyondLastLine: false, wordWrap: "off", renderLineHighlight:"all", quickSuggestions:{other:true,comments:false,strings:false}, quickSuggestionsDelay:150, suggestOnTriggerCharacters:true, snippetSuggestions:"bottom",suggestSelection:"first",wordBasedSuggestions:"off", suggest:{showWords:false}, ariaLabel: "数据库 SQL 编辑器", tabSize: 2 });
       view.current = instance;
       if(handoffSnapshot){instance.setPosition({lineNumber:handoffSnapshot.layout.line,column:handoffSnapshot.layout.column});instance.setScrollPosition({scrollTop:handoffSnapshot.layout.scrollTop,scrollLeft:handoffSnapshot.layout.scrollLeft});}
@@ -182,7 +184,16 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
       };
       completion=registerDatabaseCompletion(monaco,model,completionSource.current);
       instance.onDidCompositionStart(()=>{composing.current=true;});instance.onDidCompositionEnd(()=>{composing.current=false;});
-      instance.onDidChangeModelContent(() => { markInputStart(); seedApplied.current=true; draft.current = model?.getValue() ?? "";  const next = !!draft.current; if (dirty.current !== next) { dirty.current = next; dirtyCallback.current(session.id, next||gridHasPending()); } requestAnimationFrame(()=>markInputVisible()); });
+      instance.onDidChangeModelContent(() => {
+        markInputStart();
+        seedApplied.current = true;
+        const next = !!model?.getValueLength();
+        if (dirty.current !== next) {
+          dirty.current = next;
+          dirtyCallback.current(session.id, next || gridHasPending());
+        }
+        requestAnimationFrame(() => markInputVisible());
+      });
       instance.addAction({ id: "dssh.database.run", label: "运行 SQL 选区或脚本", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: () => runRef.current() });
       instance.addAction({id:"dssh.database.current",label:"运行当前语句",run:()=>currentRef.current()});
       instance.addAction({id:"dssh.database.format",label:"格式化",run:()=>formatRef.current()});
@@ -316,7 +327,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
   }
   formatRef.current=()=>{void formatSql();};
   currentRef.current=()=>{if(active && !composing.current)void run("current");};
-  saveRef.current=()=>{if(profile&&ready&&!submitting)setLibrary({initialSql:view.current?.getModel()?.getValue()??draft.current});};
+  saveRef.current=()=>{if(profile&&ready&&!submitting)setLibrary({initialSql:readSql()});};
   exportRef.current=()=>{if(active&&!running)window.dispatchEvent(new Event("dssh:database-export-open"));};
   function insertSql(sql:string){
     const instance=view.current;const model=instance?.getModel();
@@ -457,7 +468,7 @@ export function DatabaseQueryPane({ outputHost, session, profile, active, onDirt
     <DatabaseMessages store={store} active={active && resultView==="messages"} />
     </div>
     </DatabaseOutputPortal></div>
-    {active&&library&&profile?<DatabaseQueryLibrary profile={profile} initialSql={library.initialSql} initialTab={library.initialTab} readDraft={()=>({version:view.current?.getModel()?.getVersionId()??null,hasText:!!draft.current.trim()})} onOpen={(sql,version)=>{if(frozen.current)throw new Error("SQL 会话正在关闭，当前草稿保留。");const instance=view.current;const model=instance?.getModel();if(!instance||!model||model.getVersionId()!==version)throw new Error("SQL 已变化，请重新打开收藏或历史。");instance.pushUndoStop();instance.executeEdits("database-library",[{range:model.getFullModelRange(),text:sql,forceMoveMarkers:true}]);instance.pushUndoStop();}} onClose={()=>setLibrary(null)}/>:null}
+    {active&&library&&profile?<DatabaseQueryLibrary profile={profile} initialSql={library.initialSql} initialTab={library.initialTab} readDraft={()=>({version:view.current?.getModel()?.getVersionId()??null,hasText:!!readSql().trim()})} onOpen={(sql,version)=>{if(frozen.current)throw new Error("SQL 会话正在关闭，当前草稿保留。");const instance=view.current;const model=instance?.getModel();if(!instance||!model||model.getVersionId()!==version)throw new Error("SQL 已变化，请重新打开收藏或历史。");instance.pushUndoStop();instance.executeEdits("database-library",[{range:model.getFullModelRange(),text:sql,forceMoveMarkers:true}]);instance.pushUndoStop();}} onClose={()=>setLibrary(null)}/>:null}
     {active&&objectBrowser?<DatabaseObjectBrowser key={`${browseRequest?.nonce??0}:${browseRequest?.schema??""}:${browseRequest?.table??""}`} session={session} engine={profile?.config.engine??"postgres"} initial={browseRequest?{schema:browseRequest.schema,table:browseRequest.table}:undefined} onInsert={sql=>{insertSql(sql);setObjectBrowser(false);}} onClose={()=>{setBrowseRequest(null);setObjectBrowser(false);}}/>:null}
     {active && showCapabilities?<DatabaseCapabilitiesDialog title="当前连接能力" items={engineInfo?[engineInfo]:[]} loading={capabilityLoading} error={capabilityError} onRefresh={()=>void refreshCapabilities()} onClose={()=>setShowCapabilities(false)}/>:null}
     <footer className="database-query-status" role="status">{planMode?`${planMode==="analyze"?"实际执行分析":"查看计划"} · `:""}{running ? store.phase==="queued"?"排队中":"执行中" : terminal ? outcomeLabels[terminal.outcome] : "就绪"}{terminal ? ` · ${terminal.rowsRead} 行 · ${(Number(terminal.elapsedMicros) / 1000).toFixed(1)} ms · ${transactionLabels[terminal.transactionState]}` : ""}{terminal?.truncation ? ` · 结果已截断（${truncationLabels[terminal.truncation]}）` : ""}</footer>

@@ -6798,10 +6798,11 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
 }
 
 .settings-content {
+  --settings-inset: clamp(var(--space-3), 3vw, var(--space-6));
   min-width: 0;
   flex: 1;
   overflow: auto;
-  padding: clamp(var(--space-3), 3vw, var(--space-6));
+  padding: var(--settings-inset);
   container: settings-content / inline-size;
   background: var(--bg-panel);
 }
@@ -6811,9 +6812,10 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
 .appearance-settings__panel[hidden] { display: none; }
 .appearance-settings__group-nav { position: sticky; top: 0; z-index: 2; padding-block: var(--space-1); margin-block: calc(-1 * var(--space-1)); background: var(--bg-panel); }
 .appearance-settings__group-nav > .segmented-control { display: grid; width: 100%; }
-/* Paint the scrollport's top padding too, so terminal text cannot show above
-   the pinned navigation when a short settings window scrolls. */
-.appearance-settings__group-nav::before { content: ""; position: absolute; inset-inline: 0; top: -24px; height: 24px; background: var(--bg-panel); pointer-events: none; }
+/* Keep the initial inset inside the scrolling section. The pinned navigation
+   can then reach the top without painting over the heading before scrolling. */
+.settings-content:has(> .appearance-settings) { padding-block-start: 0; scroll-padding-block-start: 52px; }
+.settings-content > .appearance-settings { padding-block-start: var(--settings-inset); }
 .appearance-settings__panel .terminal-settings__background { border: 0; padding: 0; background: transparent; }
 .appearance-settings__panel .terminal-settings__ranges { display: grid; grid-template-columns: minmax(0, 1fr); }
 .appearance-settings__panel .window-material-settings { border-block-start: 0; padding-top: 0; }
@@ -6958,11 +6960,13 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
 .terminal-color-preview__surface {
   width: 100%;
   height: 100%;
-  padding: 5px 7px;
   background: var(--bg-sunken);
 }
 
 .terminal-color-preview__surface .xterm {
+  /* FitAddon subtracts the terminal's padding from its parent's full width. */
+  box-sizing: border-box;
+  padding: 5px 7px;
   height: 100%;
 }
 

@@ -44,6 +44,17 @@
 - **WHEN** 未挂载视图已处理有界缓存后首次显示
 - **THEN** 只回放保留历史，不假称恢复已淘汰日志或完整 TUI。
 
+### Requirement: 快速切换时复用同一终端的绘制资源
+Windows 客户端 SHALL 在有限时间与资源预算内复用同一终端的 WebGL 渲染器，保留会话内容与焦点归属，活动窗格优先于隐藏窗格。
+
+#### Scenario: 切走后立即返回
+- **WHEN** 用户在暂存期限内返回未被淘汰的终端且渲染选项仍兼容
+- **THEN** 使用原渲染器刷新当前输出，无需重建连接。
+
+#### Scenario: 关闭或长期隐藏
+- **WHEN** 终端关闭或超过暂存期限
+- **THEN** 回收该终端的暂存渲染资源，关闭时取消待执行的清理。
+
 ## Sources and verification
 
 - [terminal-output-flow-control](../../../docs/architecture/terminal-output-flow-control.md)

@@ -9,7 +9,7 @@
 - [x] 2.3 记录使用方法、实际验证及局限，并校验 OpenSpec。
 
 ## 3. 实机验收
-- [ ] 3.1 macOS / Windows 正式包验证 TLS、内网请求、主题、窄布局和多窗口。
+- [ ] 3.1 macOS / Windows 正式包验证 TLS、内网请求、主题、窄布局和多窗口。 [Windows 11 验收](../../../docs/verification/windows-installer-2026-12-28.md)中，已验回环 HTTP、取消、TLS 拒绝及指定 CA、深色概览和最大化还原，内网与跨窗待验。
 
 ## 4. Bruno 对齐扩展
 - [x] 4.1 独立导航及工作区生命周期，验证导航、后台快捷键和页面保留。
@@ -76,7 +76,7 @@
 ## 17. CI HTTP 测试服务器跨平台修复
 - [x] 17.1 排查 main CI #161 的 macOS 代理回归失败，显式将 accept 返回的连接设为阻塞模式，保留监听器非阻塞轮询及读取超时，并补充分段请求回归；不改变产品 HTTP 行为。
 - [x] 17.2 Windows 本地验证：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；HTTP transport 回归 6/6 通过；`cargo test` 为 487 passed / 21 ignored / 0 failed；`openspec validate add-api-workspace --type change --strict --no-interactive` 通过。
-- [ ] 17.3 推送修复后确认 macOS CI 的代理与分段请求回归通过；当前未推送，本机 Windows 结果不能代替 macOS 验证。原失败运行：https://github.com/FrankJian/dssh/actions/runs/50588642069 。
+- [x] 17.3 修复 9dff20e 已包含在 origin/main 的 66e651b 中。[macOS CI](https://github.com/FrankJian/dssh/actions/runs/52050435877/job/160939957844) 的 Run Rust tests 通过，cargo test 默认包含代理和分段请求两项回归。[原失败运行](https://github.com/FrankJian/dssh/actions/runs/50588642069)。
 
 ## 18. 响应正文与紧凑操作
 - [x] 18.1 文本/二进制下载统一原生保存对话框与受限写入，取消无错误、失败可读，浏览器保留下载能力。

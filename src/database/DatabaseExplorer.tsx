@@ -21,8 +21,9 @@ const formatCount=(value:number)=>value.toLocaleString('zh-CN');
  * deliberately reads metadata only; opening a table is a separate explicit
  * action and expanding nodes never executes user SQL.
  */
-export function DatabaseExplorer({profiles,sessions,engines=[],busy,refreshing=false,search,onSearch,selectedProfile,onSelect,onConnect,onConsolePicker,onOpen,onOpenDatabase,selectedSessionId,onManage,onRefresh,onNew}:{
+export function DatabaseExplorer({profiles,matches,sessions,engines=[],busy,refreshing=false,search,onSearch,selectedProfile,onSelect,onConnect,onConsolePicker,onOpen,onOpenDatabase,selectedSessionId,onManage,onRefresh,onNew}:{
   profiles:DatabaseProfile[];
+  matches:DatabaseProfile[];
   sessions:DatabaseSession[];
   engines:DatabaseEngineInfo[];
   busy:boolean;
@@ -50,13 +51,13 @@ export function DatabaseExplorer({profiles,sessions,engines=[],busy,refreshing=f
   useEffect(()=>{if(searchOpen)searchRef.current?.focus({preventScroll:true});},[searchOpen]);
 
   const filtered=useMemo(()=>{
-    const matches=profiles.filter(profile=>`${profile.config.name} ${profile.config.engine} ${profile.config.target.kind==='network'?profile.config.target.host:profile.config.target.path}`.toLocaleLowerCase().includes(needle));
+    if(matches.length)return matches;
     // A table search that matches no connection keeps live roots visible so
     // the same query can filter objects inside already-expanded schemas.
     if(!needle)return profiles;
     const hasSession=(profile:DatabaseProfile)=>sessions.some(session=>session.profileId===profile.id&&['ready','running','cancelling'].includes(session.status));
-    return matches.length?matches:profiles.filter(hasSession);
-  },[profiles,sessions,needle]);
+    return profiles.filter(hasSession);
+  },[profiles,matches,sessions,needle]);
 
   // Roots stay virtualized for large connection libraries. Children are lazy
   // and bounded by their catalog pages rather than mounting a full database.
@@ -138,7 +139,7 @@ function ConnectionNode({profile,session,sessionRevision,bodyId,open,selected,on
   const [catalogError,setCatalogError]=useState('');
   const [visibleSchemas,setVisibleSchemas]=useState<Set<string>>(()=>new Set());
   const [pickerOpen,setPickerOpen]=useState(false);
-  const [pickerPosition,setPickerPosition]=useState<{left:number;top:number;width:number}|null>(null);
+  const [pickerPosition,setPickerPosition]=useState<{left:number;top?:number;bottom?:number;width:number;maxHeight:number}|null>(null);
   const pickerFocus=useRef<HTMLElement|null>(null);
   const badgeRef=useRef<HTMLButtonElement|null>(null);
   const pickerRef=useRef<HTMLDivElement|null>(null);
@@ -191,12 +192,19 @@ function ConnectionNode({profile,session,sessionRevision,bodyId,open,selected,on
 
   useEffect(()=>{
     if(!pickerOpen||!badgeRef.current)return;
-    const place=()=>{
+    const place=(event?: Event)=>{
+      if (event?.target instanceof Node && pickerRef.current?.contains(event.target)) return;
       const rect=badgeRef.current?.getBoundingClientRect();
       if(!rect)return;
-      const width=Math.min(320,Math.max(232,window.innerWidth-24));
+      const width = Math.min(320, Math.max(0, window.innerWidth - 24));
       const left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12));
-      setPickerPosition({left,top:rect.bottom+4,width});
+      const below = window.innerHeight - rect.bottom - 16;
+      const above = rect.top - 16;
+      if (above > below && below < 400) {
+        setPickerPosition({ left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: above });
+      } else {
+        setPickerPosition({ left, width, top: rect.bottom + 4, maxHeight: below });
+      }
     };
     place();
     window.addEventListener('resize',place);
@@ -270,7 +278,7 @@ function ConnectionNode({profile,session,sessionRevision,bodyId,open,selected,on
         :<div className="database-tree-note database-tree-note--inline">尚未连接</div>
     }</div>:null}
     {pickerOpen&&pickerPosition?createPortal(
-      <div ref={pickerRef} className="database-schema-picker is-glass-overlay" role="dialog" aria-label="选择显示的数据库" style={{left:pickerPosition.left,top:pickerPosition.top,width:pickerPosition.width}}>
+      <div ref={pickerRef} className="database-schema-picker is-glass-overlay" role="dialog" aria-label="选择显示的数据库" style={pickerPosition}>
         <div className="database-schema-picker__header">
           <label className="database-schema-picker__option">
             <input type="checkbox" checked={allVisible} ref={element=>{if(element)element.indeterminate=someVisible;}} onChange={()=>setVisibleSchemas(allVisible?new Set():new Set(schemas))}/>

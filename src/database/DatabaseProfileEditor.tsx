@@ -1,5 +1,5 @@
 import {useVirtualizer} from '@tanstack/react-virtual';
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DatabaseConfig, DatabaseEngineInfo, DatabasePasswordUpdate, DatabaseProfile, DatabaseTarget, DatabaseTlsMode } from "../models/database";
 import { saveDatabaseProfile, testDatabaseConnection } from "../services/database";
 import { Button } from "../ui/Button";
@@ -29,7 +29,10 @@ export function DatabaseProfileEditor({ profiles=[], onChoose, profile, copy = f
 }) {
   const sourceScroll=useRef<HTMLDivElement>(null);
   const [sourceSearch,setSourceSearch]=useState('');
-  const visibleSources=profiles.filter(item=>item.config.name.toLocaleLowerCase().includes(sourceSearch.toLocaleLowerCase()));
+  const sourceNeedle = sourceSearch.trim().toLocaleLowerCase();
+  const visibleSources = useMemo(() => sourceNeedle
+    ? profiles.filter(item => item.config.name.toLocaleLowerCase().includes(sourceNeedle))
+    : profiles, [profiles, sourceNeedle]);
   const sourceRows=useVirtualizer({count:visibleSources.length,getScrollElement:()=>sourceScroll.current,estimateSize:()=>34,overscan:4,getItemKey:index=>visibleSources[index].id});
   useEffect(()=>{if(profile){const index=visibleSources.findIndex(item=>item.id===profile.id);if(index>=0)sourceRows.scrollToIndex(index,{align:'auto'});}},[]);
   const [tab,setTab]=useState("general");
@@ -85,7 +88,7 @@ export function DatabaseProfileEditor({ profiles=[], onChoose, profile, copy = f
       {error||testResult?<div className="database-connection-feedback" data-kind={error?'error':'success'} role={error?'alert':'status'} aria-atomic="true">
         <Icon name={error?'close':'check'} width="20" height="20"/><div><strong>{error?errorTitle:testResult?.title}</strong>{error?<span>{error}</span>:<span>{testResult?.elapsed}{testResult?.tls?<><span aria-hidden="true"> · </span><span className="database-connection-feedback__tls" data-unverified={testResult.unverified}>{testResult.tls}</span></>:null}</span>}</div>
       </div>:null}
-      <Button className="database-test-connection" variant="ghost" disabled={busy || !supported} onClick={() => void test()}>{busy ? "处理中…" : "测试连接"}</Button><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" disabled={busy || !supported} onClick={() => void save()}>保存</Button></>}>
+      <Button className="database-test-connection" variant="ghost" busy={busy} disabled={!supported} onClick={() => void test()}>{busy ? "处理中…" : "测试连接"}</Button><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" disabled={busy || !supported} onClick={() => void save()}>保存</Button></>}>
     <div className="database-source-settings">
       <aside className="database-source-list"><strong>数据源</strong><button type="button" aria-label="新建数据源" disabled={busy} onClick={()=>void choose(null)}><Icon name="plus"/></button><input aria-label="搜索数据源" placeholder="搜索" value={sourceSearch} onChange={event=>{setSourceSearch(event.target.value);sourceRows.scrollToOffset(0);}}/><div ref={sourceScroll} className="database-source-items" tabIndex={0}><div style={{height:sourceRows.getTotalSize(),position:'relative'}}>{sourceRows.getVirtualItems().map(row=>{const item=visibleSources[row.index];return <button type="button" key={item.id} style={{position:'absolute',insetInline:0,top:row.start,height:row.size}} aria-pressed={!copy&&profile?.id===item.id} disabled={busy} onClick={()=>void choose(item)}><DatabaseEngineIcon engine={item.config.engine}/><span>{item.config.name}</span></button>;})}</div></div></aside>
       <div className="database-source-detail">
@@ -100,14 +103,14 @@ export function DatabaseProfileEditor({ profiles=[], onChoose, profile, copy = f
         ]} /></label>
         {target ? <>
           <div className="database-form__pair"><label>主机<input value={target.host} maxLength={253} onChange={e => updateTarget({ host: e.target.value })} /></label><label>端口<input type="number" min={1} max={65535} value={target.port || ""} onChange={e => updateTarget({ port: Number(e.target.value) })} /></label></div>
-          <div className={config.engine==="postgres"?"database-form__pair":undefined}><label>数据库<input placeholder="可选，留空显示所有数据库" value={target.database} maxLength={4096} onChange={e => updateTarget({ database: e.target.value })} /></label>{config.engine==="postgres"?<label>Schema<input value={target.schema ?? ""} maxLength={4096} onChange={e => updateTarget({ schema: e.target.value || null })} /></label>:null}</div>
+          <div className={config.engine==="postgres"?"database-form__pair database-form__scope":undefined}><label>数据库<input placeholder="可选，留空显示所有数据库" value={target.database} maxLength={4096} onChange={e => updateTarget({ database: e.target.value })} /></label>{config.engine==="postgres"?<label>Schema<input value={target.schema ?? ""} maxLength={4096} onChange={e => updateTarget({ schema: e.target.value || null })} /></label>:null}</div>
           <label>用户名<input autoComplete="off" value={target.username} maxLength={4096} onChange={e => updateTarget({ username: e.target.value })} /></label>
         </> : config.target.kind==="file"?<label>SQLite 文件<div className="database-file-path"><input aria-label="SQLite 文件路径" value={config.target.path} maxLength={4096} onChange={event=>update({target:{kind:"file",path:event.target.value}})}/><Button variant="ghost" onClick={()=>void pickFile()}>选择文件</Button></div></label>:null}
       {target ? <>
-        <label>密码<SelectMenu ariaLabel="密码保存方式" value={passwordAction} onChange={action => { setPasswordAction(action as DatabasePasswordUpdate["action"]); setPassword(""); setTestResult(null); }} options={[
+        <label>密码<SelectMenu ariaLabel="密码保存方式" value={passwordAction} onChange={action => { setPasswordAction(action as DatabasePasswordUpdate["action"]); setPassword(""); setTestResult(null); setError(""); }} options={[
           { value: "keep", label: profile?.hasPassword && !copy ? "保留已保存密码" : "不保存密码" }, { value: "replace", label: "保存新密码到系统凭据库" }, { value: "clear", label: "清除已保存密码" },
         ]} /></label>
-        {passwordAction === "replace" ? <label>新密码<input type="password" autoComplete="new-password" value={password} maxLength={65536} onChange={e => { setPassword(e.target.value); setTestResult(null); }} /></label> : null}
+        {passwordAction === "replace" ? <label>新密码<input type="password" autoComplete="new-password" value={password} maxLength={65536} onChange={e => { setPassword(e.target.value); setTestResult(null); setError(""); }} /></label> : null}
       </>:null}
       </fieldset>
       {target ? <fieldset disabled={busy} hidden={tab!=='transport'} className="database-form database-source-fields">

@@ -36,6 +36,11 @@ let services: McpService[] = params.has("mcp") ? [
 const broadcast = (event: AiEvent) => emit("ai-event", event);
 mockIPC(async (command, args) => {
   calls.push({ command, args });
+  if (command === "database_list_profiles") return [
+    { id: "reports", config: { name: "报表库", engine: "sqlite" } },
+    { id: "one", config: { name: "库存", engine: "mysql" } },
+    { id: "two", config: { name: "库存", engine: "postgres" } },
+  ];
   if (command === "ai_mcp_list") return services;
   if (command === "ai_mcp_save") {
     const draft = args?.service as McpService;

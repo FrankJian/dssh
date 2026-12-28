@@ -222,6 +222,8 @@ mockIPC(async(command,args:Record<string,unknown>)=>{
     case "database_delete_profile":profiles=profiles.filter(p=>p.id!==args.id);return false;
     case "database_retry_credential_cleanup":return false;
     case "database_open_session": {
+      if (query.has("rejectFirstOpen") && calls.filter(call => call.command === "database_open_session").length === 1)
+        throw {code:"database_auth",message:"合成连接认证失败，请重新输入。"};
       const r=args.request as {profileId:string;expectedRevision:string;database?:string};
       const session:DatabaseSession={...structuredClone(databaseContractFixture.session),id:`session-${databaseSessionSequence++}`,profileId:r.profileId,profileRevision:r.expectedRevision,transactionState:query.has("transaction")?"open":"idle"};sessions.push(session);sessionDatabases.set(session.id,r.database??(query.has("emptyDatabase")?(initialEngine==="postgres"?"postgres":""):"fixture"));return structuredClone(session);
     }
