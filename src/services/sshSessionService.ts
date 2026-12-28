@@ -132,8 +132,8 @@ export function resizeSshSession(request: ResizeSshSessionRequest) {
   return invokeCommand<void>("resize_ssh_session", { request });
 }
 
-export function closeSshSession(sessionId: string) {
-  return invokeCommand<void>("close_ssh_session", { sessionId });
+export function closeSshSession(sessionId: string, cleanupForeground = false) {
+  return invokeCommand<void>("close_ssh_session", { sessionId, cleanupForeground });
 }
 
 export function reconnectSshSession(sessionId: string, size: ResizeSshSessionRequest["size"]) {

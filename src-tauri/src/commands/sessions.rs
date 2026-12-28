@@ -185,12 +185,18 @@ pub async fn close_ssh_session(
     state: State<'_, AppState>,
     attention: State<'_, crate::terminal::attention::AgentAttention>,
     session_id: String,
+    cleanup_foreground: Option<bool>,
 ) -> AppResult<()> {
-    attention.invalidate(&session_id);
-    // Tear down any port forwards bound to this session before closing the
-    // shell so tunnels never outlive the SSH connection that spawned them.
-    state.forwards.stop_session(&session_id).await;
-    state.sessions.close_session(&session_id).await
+    let result = state
+        .sessions
+        .close_session_with_cleanup(&session_id, cleanup_foreground.unwrap_or(false))
+        .await;
+    // A rejected cleanup leaves the terminal live, including its forwards.
+    if !matches!(&result, Err(error) if error.code == "foreground_unverified") {
+        attention.invalidate(&session_id);
+        state.forwards.stop_session(&session_id).await;
+    }
+    result
 }
 
 #[tauri::command]

@@ -35,6 +35,7 @@ function Fixture() {
     for (const tab of items) if (await confirmClose([tab.id], tab.title)) close([tab.id]);
   };
   Object.assign(window, { tabFixture: {
+    closeRemote: async () => { if (await confirmClose(["A1"], "A1", () => {})) close(["A1"]); },
     add: (connection = "A") => { const id = `${connection}${sequence++}`; setTabs(current => [...current, ssh(id, connection)]); },
     running: (ids: string[]) => setRunning(new Set(ids)),
     disconnected: (ids: string[]) => setDisconnected(new Set(ids)),

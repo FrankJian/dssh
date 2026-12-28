@@ -977,3 +977,27 @@ test('background terminal completion shows a green dot until selected and never 
   await page.evaluate(() => { window.tabFixture.disconnected(['B1']); window.tabFixture.running([]); });
   await expect(dot).toHaveCount(0);
 });
+
+test('SSH foreground cleanup always requires approval and Escape keeps the tab', async ({ page }) => {
+  await open(page);
+  for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+    await page.setViewportSize({ width, height: 420 });
+    await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      window.tabFixture.palette(theme === 'light' ? '#db923d' : null);
+      void window.tabFixture.closeRemote();
+    }, theme);
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('远端清理命令');
+    await expect(dialog.getByRole('button', { name: '保留窗口' })).toBeFocused();
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: '普通断开' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    const confirm = dialog.getByRole('button', { name: '关闭并中断任务' });
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press(theme === 'dark' ? 'Escape' : 'Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(tab(page, 'A1')).toHaveCount(theme === 'dark' ? 1 : 0);
+  }
+});

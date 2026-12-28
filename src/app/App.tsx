@@ -1354,10 +1354,18 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     }
   }
 
+  function remoteCleanupTargets(ids: string[]) {
+    return new Set(allSessions.filter((session) =>
+      ids.includes(session.id) && session.kind === "ssh" && session.status === "connected"
+      && !isJumpServerSource(session.profileId)
+    ).map((session) => session.id));
+  }
+
   async function closeTerminalSessions(sessionIds: string[], title: string) {
-    if (!await confirmClose(sessionIds, title)) return false;
+    const remote = remoteCleanupTargets(sessionIds);
+    if (!await confirmClose(sessionIds, title, remote.size ? () => remote.clear() : undefined)) return false;
     try {
-      await Promise.all(sessionIds.map((id) => closeSession(id)));
+      await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id))));
       return true;
     } catch (error) {
       toast(error instanceof Error ? error.message : "关闭终端失败，请重试。", "error");
@@ -1948,6 +1956,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     closingWindowRef.current = true;
     const tabIds = editorTabs.map((tab) => tab.id).join("\n");
     const sessionIds = visibleSessions.map((session) => session.id);
+    const remote = remoteCleanupTargets(sessionIds);
     let databasePlan:Awaited<ReturnType<DatabaseWorkspaceHandle["prepareWindowClose"]>>=null;
     try {
       if(databaseVisited&&!databaseWorkspace.current)throw new Error("数据库工作区正在加载，请稍后关闭。");
@@ -1956,9 +1965,9 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       const prepared = await prepareEditorWindowClose({
         editors: closeHandles(),
         allowed: () => !editorLocked.current && editorTabsRef.current.map((tab) => tab.id).join("\n") === tabIds && exitSessionIds.current.join("\n") === sessionIds.join("\n"),
-        confirmTerminals: () => confirmClose(sessionIds, title),
+        confirmTerminals: () => confirmClose(sessionIds, title, remote.size ? () => remote.clear() : undefined),
         commit: async () => {
-          await Promise.all(sessionIds.map((id) => closeSession(id)));
+          await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id))));
           for (const tab of editorTabs) await closeEditorWorkspace(tab.workspace.id);
           for (const tab of browserTabs) await closeBrowserTab(tab.id);
           await aiChat.flush();
