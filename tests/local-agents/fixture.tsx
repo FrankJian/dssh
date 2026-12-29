@@ -81,6 +81,7 @@ mockIPC(async (command, args) => {
   }
   if (command === "ai_select_local_agent") {
     const choice = args?.selection as AiLocalAgentChoice | null;
+    if (!choice && params.has("slowSwitch")) await new Promise(resolve=>setTimeout(resolve,300));
     if (choice && workspaceFailures > 0) { workspaceFailures--; throw { message: "无法准备 AI 会话专属目录，请检查应用数据目录的访问权限。", code: "local_agent_workspace" }; }
     const selection: AiLocalAgentSelection | null = choice ? { ...choice, cwd: `/app-data/local-agent-workspaces/${args?.conversationId}/${choice.engine}` } : null;
     conversations = conversations.map((entry) => entry.id === args?.conversationId ? { ...entry, localAgent: selection } : entry);

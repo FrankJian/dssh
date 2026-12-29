@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { editor } from "monaco-editor";
 import type { OnMount } from "@monaco-editor/react";
@@ -37,8 +38,9 @@ function useMonacoReady() {
 }
 
 function LoadMessage({ failed, retry }: { failed?: boolean; retry: () => void }) {
-  return <div role={failed ? "alert" : "status"} className="remote-file-editor__message">
-    {failed ? <>编辑器加载失败。<Button onClick={retry}>重试</Button></> : "正在加载编辑器…"}
+  if (!failed) return <WorkspaceLoading name="编辑器" />;
+  return <div role="alert" className="remote-file-editor__message">
+    编辑器加载失败。<Button onClick={retry}>重试</Button>
   </div>;
 }
 
@@ -95,6 +97,7 @@ function DocumentView({ registry, documentId, viewId, language, options, onSave,
   if (!loaded.ready) return <LoadMessage failed={loaded.failed} retry={loaded.retry} />;
   return <Suspense fallback={<LoadMessage retry={loaded.retry} />}>
     <Editor
+      loading={<WorkspaceLoading name="编辑器" />}
       path={document.uri}
       language={document.largeFile ? "plaintext" : language}
       keepCurrentModel
@@ -138,7 +141,7 @@ export function MonacoComparisonView({ original, modified, language, inline = fa
   }, []);
   if (!loaded.ready) return <LoadMessage failed={loaded.failed} retry={loaded.retry} />;
   return <Suspense fallback={<LoadMessage retry={loaded.retry} />}>
-    <DiffEditor original={original} modified={modified} language={language} theme={loaded.theme}
+    <DiffEditor loading={<WorkspaceLoading name="编辑器" />} original={original} modified={modified} language={language} theme={loaded.theme}
       keepCurrentOriginalModel keepCurrentModifiedModel
       options={{ automaticLayout: true, unicodeHighlight, readOnly: true, originalEditable: false,
         renderSideBySide: !inline, accessibilitySupport: "on" }}

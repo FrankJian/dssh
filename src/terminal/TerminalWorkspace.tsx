@@ -1,4 +1,4 @@
-import { Suspense, useCallback } from "react";
+import { useCallback } from "react";
 import type { TerminalSession } from "../models";
 import type { ConnectionProfile } from "../ssh/connectionTypes";
 import type { RightClickAction } from "../settings/settings";
@@ -78,27 +78,25 @@ export function TerminalWorkspace({
       {activeSession ? (
         <>
           <div className="terminal-stage">
-            <Suspense fallback={<div className="terminal-loading">正在加载终端...</div>}>
-              <LazyTerminalView
-                copyOnSelect={copyOnSelect}
-                fontFamily={fontFamily}
-                fontSize={fontSize}
-                letterSpacing={letterSpacing}
-                lineHeight={lineHeight}
-                getBacklog={getBacklog}
-                gpuAcceleration={gpuAcceleration}
-                backgroundAlpha={backgroundAlpha}
-                hasWallpaper={hasWallpaper}
-                isLocalShell={activeSession.kind === "local"}
-                rightClick={rightClick}
-                onKey={(event) => onTerminalKey(activeSession.id, event)}
-                onData={handleData}
-                onFontSizeChange={onFontSizeChange}
-                onResize={handleResize}
-                sessionId={activeSession.id}
-                subscribeOutput={subscribeOutput}
-              />
-            </Suspense>
+            <LazyTerminalView
+              copyOnSelect={copyOnSelect}
+              fontFamily={fontFamily}
+              fontSize={fontSize}
+              letterSpacing={letterSpacing}
+              lineHeight={lineHeight}
+              getBacklog={getBacklog}
+              gpuAcceleration={gpuAcceleration}
+              backgroundAlpha={backgroundAlpha}
+              hasWallpaper={hasWallpaper}
+              isLocalShell={activeSession.kind === "local"}
+              rightClick={rightClick}
+              onKey={(event) => onTerminalKey(activeSession.id, event)}
+              onData={handleData}
+              onFontSizeChange={onFontSizeChange}
+              onResize={handleResize}
+              sessionId={activeSession.id}
+              subscribeOutput={subscribeOutput}
+            />
           </div>
         </>
       ) : (

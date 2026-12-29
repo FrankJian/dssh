@@ -81,6 +81,7 @@ export function useAiChat(windowLabel: string) {
   const runs = useRef(new Map<string, Run>());
   const appActionHandler = useRef<AppActionHandler | null>(null);
   const appActions = useRef(new Map<string, AppAction>());
+  const backendChanges = useRef(new Set<string>());
   const saves = useRef(new Map<string, Promise<void>>());
   const timers = useRef(new Map<string, number>());
   const titleAttempts = useRef(new Map<string, string>());
@@ -305,7 +306,7 @@ export function useAiChat(windowLabel: string) {
     const trimmed = message.trim();
     const conversation = conversationsRef.current.find((item) => item.id === activeId);
     if (!trimmed || !isHistoryReady || !eventsReady || !conversation || closingRef.current ||
-      resets.current.has(conversation.id) || [...runs.current.values()].some((run) => run.conversationId === conversation.id)) return;
+      resets.current.has(conversation.id) || backendChanges.current.has(conversation.id) || [...runs.current.values()].some((run) => run.conversationId === conversation.id)) return;
     if (!conversation.localAgent && !provider) return;
     const id = conversation.id;
     const history = conversation.items.flatMap((item) =>
@@ -443,9 +444,18 @@ export function useAiChat(windowLabel: string) {
   const configureLocalAgent = async (selection: AiLocalAgentChoice | null, transferHistory = false, newSession = false) => {
     const current = conversationsRef.current.find((item) => item.id === activeId);
     if (!current || closingRef.current || resets.current.has(current.id) || [...runs.current.values()].some((run) => run.conversationId === current.id)) return;
-    await persist(current);
-    const localAgent = await selectLocalAgent(current.id, selection, transferHistory, newSession);
-    update(current.id, (conversation) => ({ ...conversation, localAgent }));
+    if (backendChanges.current.has(current.id)) return;
+    backendChanges.current.add(current.id);
+    try {
+      await persist(current);
+      const selected = await selectLocalAgent(current.id, selection, transferHistory, newSession);
+      const localAgent = selection === null ? null : selected;
+      update(current.id, (conversation) => ({ ...conversation, localAgent }));
+      const latest = conversationsRef.current.find(item => item.id === current.id);
+      if (latest) await persist(latest);
+    } finally {
+      backendChanges.current.delete(current.id);
+    }
   };
   const setSelection = (selection: AiModelSelection) => {
     if (activeId && !closingRef.current && !resets.current.has(activeId)) update(activeId, (current) => ({ ...current, selection }));

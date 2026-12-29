@@ -126,10 +126,13 @@ export class AgentAttentionDetector {
     this.screen.write(data, () => {
       this.queued -= data.length;
       if (this.disposed || this.invalid) return;
+      // Keep looking for the initial banner before it scrolls away. Once
+      // identified, inspect the last screen of a burst. OSC stays synchronous.
+      if (this.queued > 0 && this.agent) return;
       if (!this.atShellPrompt) this.agent = agentScreenIdentity(this.text()) ?? this.agent;
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => {
-        if (this.disposed || this.invalid) return;
+        if (this.disposed || this.invalid || this.queued > 0) return;
         const text = this.text();
         if (!this.atShellPrompt && this.agent === "claude" && !this.screenWasWorking && /esc to interrupt/i.test(text.trimEnd().split("\n").slice(-5).join("\n"))) {
           this.screenWasWorking = true;

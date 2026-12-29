@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { Component, Suspense, lazy, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Button } from "../ui/Button";
 import { ErrorDetails } from "../ui/ErrorDetails";
@@ -22,7 +23,7 @@ export function lazyTool<P extends object>(load: () => Promise<{ default: Compon
     const [attempt, setAttempt] = useState(0);
     const Loaded = useMemo(() => lazy(load), [attempt]);
     return <ToolBoundary key={attempt} onRetry={() => setAttempt(value => value + 1)}>
-      <Suspense fallback={<p role="status">正在加载工具…</p>}><Loaded {...props} /></Suspense>
+      <Suspense fallback={<WorkspaceLoading name="工具" />}><Loaded {...props} /></Suspense>
     </ToolBoundary>;
   };
 }

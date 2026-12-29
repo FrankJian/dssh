@@ -173,6 +173,16 @@ pub async fn ai_send_message(
         owned
             .profiles
             .require_ai_conversation(window.label(), &request.conversation_id)?;
+        let selected_local = owned
+            .profiles
+            .local_agent_session(window.label(), &request.conversation_id)?
+            .is_some();
+        if request.local_agent != selected_local {
+            return Err(AppError::new(
+                "ai_backend_changed",
+                "助手引擎已切换，请重新发送本条消息。",
+            ));
+        }
         tauri::async_runtime::spawn(run_agent(window, owned, request, handles));
         Ok(())
     })

@@ -1,5 +1,6 @@
 import { AiExtrasDialog, inspection, loadSettings, useQuickInput, type Attachment, type Schedule } from "./AiShortcuts";
 import { AiRequestError } from "./AiRequestError";
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { MentionInput, MentionText, hasMention } from "./AiMention";
 import { AiMcpDialog, useMcpChanges } from "./AiMcpDialog";
 import "./assistantTools.css";
@@ -212,7 +213,7 @@ export function AiChat({
   const placeholder = locked
     ? "请先解锁 Duo SSH"
     : !isHistoryReady
-      ? "正在加载会话…"
+      ? ""
       : !conversation
       ? "请先新建会话"
     : isConfigured
@@ -272,7 +273,7 @@ export function AiChat({
       <div className="ai-chat__body" ref={listRef} key={conversation?.id}>
         {!isHistoryReady ? (
           <div className="ai-chat__empty">
-            {chat.loading ? "正在加载会话…" : <Button onClick={chat.retryLoad}>重新加载会话</Button>}
+            {chat.loading ? <WorkspaceLoading name="会话" /> : <Button onClick={chat.retryLoad}>重新加载会话</Button>}
           </div>
         ) : !conversation ? (
           <div className="ai-chat__empty">

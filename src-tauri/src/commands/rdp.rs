@@ -17,14 +17,22 @@ fn trusted(app: &AppHandle, webview: &Webview) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn rdp_engine_status(app: AppHandle, webview: Webview) -> AppResult<RdpEngineStatus> {
-    trusted(&app, &webview)?;
-    Ok(rdp::engine_status(&app))
+pub async fn rdp_engine_status(app: AppHandle, webview: Webview) -> AppResult<RdpEngineStatus> {
+    super::blocking(move || {
+        trusted(&app, &webview)?;
+        Ok(rdp::engine_status(&app))
+    })
+    .await
 }
 #[tauri::command]
-pub fn list_rdp_profiles(app: AppHandle, webview: Webview) -> AppResult<Vec<RdpProfile>> {
-    trusted(&app, &webview)?;
-    app.state::<AppState>().profiles.list_rdp_profiles()
+pub async fn list_rdp_profiles(app: AppHandle, webview: Webview) -> AppResult<Vec<RdpProfile>> {
+    // Every workbench refreshes on focus. SQLite can wait for a writer
+    // even when the user has never opened an RDP tab.
+    super::blocking(move || {
+        trusted(&app, &webview)?;
+        app.state::<AppState>().profiles.list_rdp_profiles()
+    })
+    .await
 }
 #[tauri::command]
 pub async fn save_rdp_profile(
@@ -51,9 +59,12 @@ pub async fn delete_rdp_profile(app: AppHandle, webview: Webview, id: String) ->
     .map_err(|_| AppError::new("rdp_task", "RDP 删除任务异常。"))?
 }
 #[tauri::command]
-pub fn list_rdp_sessions(app: AppHandle, webview: Webview) -> AppResult<Vec<RdpSession>> {
-    trusted(&app, &webview)?;
-    Ok(app.state::<AppState>().rdp.list(webview.label()))
+pub async fn list_rdp_sessions(app: AppHandle, webview: Webview) -> AppResult<Vec<RdpSession>> {
+    super::blocking(move || {
+        trusted(&app, &webview)?;
+        Ok(app.state::<AppState>().rdp.list(webview.label()))
+    })
+    .await
 }
 #[tauri::command]
 pub async fn start_rdp_session(

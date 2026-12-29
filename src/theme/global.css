@@ -4931,13 +4931,35 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
   background: transparent;
 }
 
-.terminal-loading {
+.workspace-loading {
   display: grid;
+  flex: 1 1 auto;
+  height: 100%;
+  align-self: stretch;
+  justify-self: stretch;
   min-width: 0;
   min-height: 0;
   place-items: center;
-  padding: 24px;
+  overflow: hidden;
+  pointer-events: none;
   color: var(--text-muted);
+}
+.session-manager__content:has(> .workspace-loading:only-child) { align-content: stretch; }
+.workspace-loading::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-top-color: currentColor;
+  animation: workspace-loading-enter 140ms ease-out 200ms backwards, ui-spin 850ms linear 200ms infinite;
+}
+@keyframes workspace-loading-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-loading::before { animation: workspace-loading-enter 1ms step-end 200ms backwards; }
 }
 
 /* Wallpaper and its terminal-colour overlay sit below xterm's transparent
@@ -11698,7 +11720,9 @@ summary.connection-form-group__heading:hover { background: var(--bg-hover); }
   border-radius: 50%;
 }
 
-.startup-spinner { animation: ui-spin 850ms linear infinite; }
+@media (prefers-reduced-motion: no-preference) {
+  .startup-spinner { animation: ui-spin 850ms linear infinite; }
+}
 
 .detached-unavailable {
   display: grid;

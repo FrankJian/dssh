@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "./WorkspaceLoading";
 import { Component, Suspense, lazy, useMemo, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "./Button";
 import { createLazyResource } from "./lazyResource";
@@ -24,7 +25,7 @@ export function lazyFeature<P extends object>(name: string, loader: () => Promis
       return lazy(resource.load);
     }, [attempt]);
     return <FeatureBoundary key={attempt} name={name} retry={() => setAttempt(value => value + 1)}>
-      <Suspense fallback={<div className="feature-load-state" role="status">正在加载{name}…</div>}><Loaded {...props} /></Suspense>
+      <Suspense fallback={<WorkspaceLoading name={name} />}><Loaded {...props} /></Suspense>
     </FeatureBoundary>;
   }
   return Object.assign(DeferredFeature, { preload: resource.load });

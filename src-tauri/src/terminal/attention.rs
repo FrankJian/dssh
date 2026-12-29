@@ -410,19 +410,23 @@ pub async fn agent_attention_update(
     {
         return Err(failure());
     }
-    let desktop_allowed = request.desktop
+    let desktop_allowed = request.pending
+        && request.desktop
         && notification_permission(&app, false)
             .await
             .unwrap_or(NotificationPermission::Unavailable)
             == NotificationPermission::Granted;
+    // Wry getters wait for the UI thread, which can itself be waiting for
+    // the workspace lock in a synchronous command. Sample before locking.
+    let background = desktop_allowed
+        && (webview.window().is_minimized().unwrap_or(true)
+            || !webview.window().is_focused().unwrap_or(false));
     state
         .detached_workspaces
         .with_terminal_owner(webview.label(), &request.session_id, || {
             if request.pending {
                 live(&state, &request.session_id)?;
             }
-            let background = webview.window().is_minimized().unwrap_or(true)
-                || !webview.window().is_focused().unwrap_or(false);
             let mut registry = store.0.lock().map_err(|_| failure())?;
             #[cfg(windows)]
             let clear = !request.pending

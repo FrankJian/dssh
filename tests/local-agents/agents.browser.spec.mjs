@@ -598,3 +598,28 @@ test("general shortcuts prepare editable requests in planning mode",async({page}
   await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.planOnly)).toBe(true);
   expect(await page.evaluate(()=>window.agentQA.run().message)).toContain("保留原意");
 });
+
+test("first request after switching from Codex back to built-in uses the API",async({page})=>{
+  await page.goto("/tests/local-agents/index.html?api=1&slowSwitch=1");
+  await chooseCodex(page);
+  const input=page.getByLabel("向 AI 提问");
+  await input.fill("用第三方回答");
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.localAgent)).toBe(true);
+  await page.evaluate(async()=>{
+    await window.agentQA.sendEvent({kind:"localText",messageId:"native",text:"第三方回答",finalMessage:true});
+    await window.agentQA.sendEvent({kind:"done"});
+  });
+  await page.getByLabel("选择助手引擎").click();
+  await page.getByRole("option",{name:"内置",exact:true}).click();
+  await input.fill("现在由内置回答");
+  await input.press("Enter");
+  expect(await page.evaluate(()=>window.agentQA.run()?.message)).toBe("用第三方回答");
+  await expect(page.getByLabel("选择助手引擎")).toContainText("内置");
+  await expect(page.getByRole("button",{name:"发送",exact:true})).toBeEnabled();
+  await input.press("Enter");
+  await expect.poll(()=>page.evaluate(()=>window.agentQA.run()?.message)).toBe("现在由内置回答");
+  expect(await page.evaluate(()=>window.agentQA.run().localAgent)).toBe(false);
+  expect(await page.evaluate(()=>window.agentQA.run().providerId)).toBe("fixture-service");
+  expect(await page.evaluate(()=>window.agentQA.state()[0].localAgent)).toBeNull();
+});

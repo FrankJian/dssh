@@ -1,14 +1,14 @@
 import { test, expect } from "@playwright/test";
 
-async function mount(page, gpu = false) {
+async function mount(page, gpu = false, isLocalShell = false) {
   await page.goto("/tests/terminal/index.html");
-  await page.evaluate(async gpuAcceleration => {
+  await page.evaluate(async ({ gpuAcceleration, isLocalShell }) => {
     await import("/src/theme/global.css");
     const { loadTerminalAddons } = await import("/src/terminal/terminalAddonLoader.ts");
     await loadTerminalAddons();
     const { acquireTerminal } = await import("/src/terminal/terminalRegistry.ts");
     const pane = document.querySelector(".terminal-view");
-    const handle = acquireTerminal({ sessionId: "display", transparent: false, isLocalShell: false });
+    const handle = acquireTerminal({ sessionId: "display", transparent: false, isLocalShell });
     const term = handle.terminal;
     const sizes = [], fonts = [], keys = [], data = [];
     const props = {
@@ -34,7 +34,7 @@ async function mount(page, gpu = false) {
     };
     Object.assign(window, { term, pane, handle, initial, sizes, data, keys, fonts, write, wheel });
     await write("输出\r\n".repeat(100) + "A中文B中文C");
-  }, gpu);
+  }, { gpuAcceleration: gpu, isLocalShell });
   await expect.poll(() => page.evaluate(() => window.sizes.length)).toBeGreaterThan(0);
 }
 
@@ -605,4 +605,85 @@ test("switching tabs reports focus only when the remote CLI opts in", async ({ p
     return [initial, enabled, await cycle()];
   });
   expect(reports).toEqual([[], ["\x1b[O", "\x1b[I"], []]);
+});
+
+test("Windows keeps DOM rendering after context loss across rapid tab switches", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+  await mount(page, true);
+  const canvas = page.locator(".xterm-screen canvas").first();
+  test.skip(!await canvas.count(), "No WebGL renderer available");
+  await page.locator(".xterm-screen canvas").evaluateAll(nodes => {
+    const surface = nodes.find(node => node.getContext("webgl2"));
+    if (!surface) throw new Error("Missing WebGL surface");
+    surface.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+  });
+  await expect(canvas).toHaveCount(0, { timeout: 6000 });
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) {
+      handle.detach(pane);
+      handle.attach(pane, true);
+      await write("\r\nClaude Code " + i);
+    }
+  });
+  await expect(canvas).toHaveCount(0);
+  await expect(page.locator(".xterm-rows")).toContainText("Claude Code 3");
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(() => {
+    handle.update({ gpuAcceleration: false });
+    handle.update({ gpuAcceleration: true });
+  });
+  await expect(canvas).toHaveCount(1);
+});
+
+for (const gpu of [true, false]) {
+  test(`Claude Code incremental deletion restores the empty composer (GPU: ${gpu})`, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+    await mount(page, gpu, true);
+    // Reproduce the cursor movement, inverse space and EL from Claude Code 2.1.358.
+    // The CLI input was collected on a macOS PTY, not through real ConPTY.
+    await page.evaluate(async () => {
+      pane.style.width = "1050px"; pane.style.height = "610px";
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await write("\x1b[?1049h\x1b[?25l\x1b[28;1H❯\u00a0\x1b[7m \x1b[27m\x1b[K\x1b[28;3H");
+    });
+    if (gpu) await expect(page.locator(".xterm-screen canvas").first()).toBeAttached();
+    const clip = await page.evaluate(() => {
+      const rect = pane.querySelector(".xterm-screen").getBoundingClientRect();
+      return { x: rect.left, y: rect.top + 27 * rect.height / term.rows, width: 100, height: rect.height / term.rows };
+    });
+    const pixels = async () => {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      return page.screenshot({ clip });
+    };
+    const baseline = await pixels();
+    for (const input of ["a", "中文", "a中"]) {
+      await page.evaluate(async input => {
+        await write("\x1b[H\r\x1b[2C\x1b[27B" + input + "\x1b[7m \r\x1b[38C\x1b[2B\x1b[27m\x1b[K\x1b[30;1H");
+      }, input);
+      expect((await pixels()).equals(baseline)).toBe(false);
+      await page.evaluate(async () => {
+        await write("\x1b[H\r\x1b[2C\x1b[27B\x1b[7m ");
+        await write("\x1b[27m\x1b[K\r\x1b[38C\x1b[2B\x1b[38;5;248m · ← for agents\x1b[39m\x1b[30;1H\x1b[28;3H");
+      });
+      expect(await page.evaluate(() => term.buffer.active.getLine(27).translateToString(true).trimEnd())).toBe("❯");
+      expect((await pixels()).equals(baseline), input).toBe(true);
+    }
+  });
+}
+
+test("Claude Code immediate Backspace after a Chinese commit keeps the input order", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async () => {
+    const input = term.textarea;
+    input.value = "prefix";
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(new CompositionEvent("compositionupdate", { data: "z", bubbles: true }));
+    input.value = "prefixz";
+    await new Promise(resolve => setTimeout(resolve, 5));
+    input.dispatchEvent(new CompositionEvent("compositionupdate", { data: "中文", bubbles: true }));
+    input.value = "prefix中文";
+    input.dispatchEvent(new CompositionEvent("compositionend", { data: "中文", bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", keyCode: 8, bubbles: true, cancelable: true }));
+  });
+  await expect.poll(() => page.evaluate(() => data), { timeout: 1000 }).toEqual(["中文", "\x7f"]);
 });

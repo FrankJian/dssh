@@ -12,12 +12,12 @@ test("Windows main window waits for lock status or a recoverable error", async t
 
   for (const scenario of ["locked", "unlocked", "retry", "slow", "entry"]) {
     const locked = scenario === "locked";
-    const width = locked ? 960 : 1440;
+    const width = locked ? 960 : scenario === "retry" ? 700 : 1440;
     const page = await browser.newPage({
       viewport: { width, height: locked ? 640 : 900 },
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
       reducedMotion: locked ? "reduce" : "no-preference",
-      colorScheme: locked ? "dark" : "light",
+      colorScheme: locked || scenario === "retry" ? "dark" : "light",
     });
     await page.addInitScript(scenario => {
       localStorage.setItem("dssh.app.paletteColor", "#6b72c4");
@@ -76,8 +76,34 @@ test("Windows main window waits for lock status or a recoverable error", async t
       await page.locator(".app-root").waitFor();
     }
     if (!locked) {
+      const delayed = scenario === "slow" || scenario === "retry";
+      const gate = Promise.withResolvers();
+      if (delayed) {
+        await page.emulateMedia({ reducedMotion: scenario === "retry" ? "reduce" : "no-preference" });
+        await page.route("**/assets/SessionManager-*.js", async route => {
+          await gate.promise;
+          await route.continue();
+        });
+      }
       await page.getByText("打开连接管理", { exact: true }).first().click();
+      if (delayed) {
+        try {
+          const loading = page.getByRole("status", { name: "正在加载连接管理" });
+          await loading.waitFor({ timeout: 3000 });
+          assert.equal(await loading.innerText(), "");
+          await page.waitForFunction(() => {
+            const el = document.querySelector(".workspace-loading");
+            return el && getComputedStyle(el, "::before").opacity === "1";
+          }, null, { timeout: 2000 });
+          if (process.env.LOADING_SCREENSHOTS) await page.screenshot({ path: `${process.env.LOADING_SCREENSHOTS}/loading-${scenario}.png` });
+          const motion = await loading.evaluate(el => getComputedStyle(el, "::before").animationName);
+          assert.equal(motion.includes("ui-spin"), scenario === "slow");
+        } finally {
+          gate.resolve();
+        }
+      }
       await page.locator(".session-manager").first().waitFor({ timeout: 4000 });
+      assert.equal(await page.locator(".workspace-loading").count(), 0);
     }
     assert.equal(await spinner.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.signals), [scenario]);

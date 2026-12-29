@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { Component, cloneElement, isValidElement, lazy, Suspense, useRef, type ReactNode } from "react";
 import type { OnMount } from "@monaco-editor/react";
 import type { MonacoDocuments } from "./MonacoDocumentView";
@@ -41,7 +42,7 @@ export function MarkdownDocumentView({ source, mode, onModeChange, ...props }: O
   return <div className="editor-markdown-document" ref={root}>
     {tooLarge && mode === "rich" ? <div role="status" className="editor-rich-notice">此文档超过富文本编辑预算，已使用源码编辑。</div> : null}
     {mode === "rich" && !tooLarge ? <RichBoundary onSource={() => change("source")}>
-      <Suspense fallback={<div className="editor-empty" role="status">正在加载 Markdown 编辑器…</div>}><RichView key={props.documentId} {...props} onSource={() => change("source")} onSourceCommand={(id) => { sourceCommand.current = id === "editorRevealSource" ? null : id; change("source"); }} /></Suspense>
+      <Suspense fallback={<WorkspaceLoading name="Markdown 编辑器" />}><RichView key={props.documentId} {...props} onSource={() => change("source")} onSourceCommand={(id) => { sourceCommand.current = id === "editorRevealSource" ? null : id; change("source"); }} /></Suspense>
     </RichBoundary> : sourceView}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { TerminalSession } from "../models";
@@ -36,7 +37,7 @@ export function JumpServerWorkspace({ profile, loading = false, error, onBack, o
       <IconButton label="返回连接管理" onClick={onBack}><Icon name="arrowLeft" width="16" height="16" /></IconButton>
     </WorkspaceToolbar>
     {error && <JumpServerError failure={{ summary: "无法加载 JumpServer 连接，请返回连接管理后重试。", code: "jumpserver_profiles_failed" }} />}
-    {loading ? <p className="jumpserver__empty" role="status">正在加载连接…</p> : profile ?
+    {loading ? <WorkspaceLoading name="JumpServer 连接" /> : profile ?
       <Platform sidebarVisible={sidebarVisible} key={profile.id} profile={profile} onTerminal={onTerminal} onEdit={onEdit} onDelete={onDelete} /> :
       <div className="jumpserver__empty"><Icon name="stackedHexagon" width="28" height="28" />
         <h2>尚未选择 JumpServer 连接</h2><p>从连接管理选择一个平台，或新建 JumpServer 连接后浏览授权资产。</p>

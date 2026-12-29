@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import type { S3Profile } from "../models";
 import { useMemo, useState } from "react";
 import { Icon } from "../ui/Icon";
@@ -97,12 +98,12 @@ export function S3ProfileSidebar(props: Props) {
       />
       <div className="sidebar__meta">
         <span>{props.profiles.length} / {props.totalCount} 个配置</span>
-        <span>{props.isLoading ? "加载中" : "点击打开标签页"}</span>
+        <span>点击打开标签页</span>
       </div>
       {props.errorMessage ? <div className="sidebar__error">{props.errorMessage}</div> : null}
       <div className="profile-list" role="list">
-        {props.isLoading ? (
-          <div className="profile-list__empty">正在加载配置...</div>
+        {props.isLoading && !props.totalCount ? (
+          <WorkspaceLoading name="S3 配置" />
         ) : groups.length ? (
           groups.map((group) => {
             const isCollapsed = !isSearching && collapsedGroups.has(group.key);

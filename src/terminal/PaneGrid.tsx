@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { TerminalSession, TerminalSize } from "../models";
 import type { RightClickAction } from "../settings/settings";
 import { LazyTerminalView } from "./LazyTerminalView";
@@ -149,28 +149,26 @@ export function PaneGrid({
         >
           {attentionSessionIds?.has(node.sessionId) ? <span className="agent-attention-pane" role="status">需要处理</span> : null}
           <div className="pane__body">
-            <Suspense fallback={<div className="terminal-loading">正在加载终端...</div>}>
-              <LazyTerminalView
-                autoFocus={node.sessionId === focusedPaneId}
-                backgroundAlpha={backgroundAlpha}
-                copyOnSelect={copyOnSelect}
-                fontFamily={fontFamily}
-                fontSize={fontSize}
-                letterSpacing={letterSpacing}
-                lineHeight={lineHeight}
-                getBacklog={getBacklog}
-                gpuAcceleration={gpuAcceleration}
-                hasWallpaper={hasWallpaper}
-                isLocalShell={session?.kind === "local"}
-                onKey={(event) => onTerminalKey(node.sessionId, event)}
-                onData={(data) => onPaneData(node.sessionId, data)}
-                onFontSizeChange={onFontSizeChange}
-                onResize={(size) => onPaneResize(node.sessionId, size)}
-                rightClick={rightClick}
-                sessionId={node.sessionId}
-                subscribeOutput={subscribeOutput}
-              />
-            </Suspense>
+            <LazyTerminalView
+              autoFocus={node.sessionId === focusedPaneId}
+              backgroundAlpha={backgroundAlpha}
+              copyOnSelect={copyOnSelect}
+              fontFamily={fontFamily}
+              fontSize={fontSize}
+              letterSpacing={letterSpacing}
+              lineHeight={lineHeight}
+              getBacklog={getBacklog}
+              gpuAcceleration={gpuAcceleration}
+              hasWallpaper={hasWallpaper}
+              isLocalShell={session?.kind === "local"}
+              onKey={(event) => onTerminalKey(node.sessionId, event)}
+              onData={(data) => onPaneData(node.sessionId, data)}
+              onFontSizeChange={onFontSizeChange}
+              onResize={(size) => onPaneResize(node.sessionId, size)}
+              rightClick={rightClick}
+              sessionId={node.sessionId}
+              subscribeOutput={subscribeOutput}
+            />
           </div>
         </div>
       );

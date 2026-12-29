@@ -227,3 +227,17 @@ test('an explicit completion followed by a late busy redraw and final footer onl
   d.output('\x1b[2J\x1b[HClaude Code\r\n✻ Working...\r\nesc to interrupt');await pause(380);
   d.output('\x1b[2J\x1b[H'+claudeCompletedTurn);await pause(380);assert.equal(found.length,1);d.dispose();
 });
+
+test('Claude redraw bursts scan the final screen and retain split control notices', async t => {
+  const found = [];
+  const detector = new AgentAttentionDetector(prompt => found.push(prompt));
+  t.after(() => detector.dispose());
+  await detector.restore('Claude Code\r\n', false);
+  const scans = t.mock.method(detector, 'text');
+  for (let i = 0; i < 16; i++) detector.output('\r\x1b[2KWorking ' + i);
+  detector.output('\x1b]9;Claude Code needs ');
+  detector.output('input\x07');
+  assert.deepEqual(found, [{ agent: 'claude', kind: 'question' }]);
+  await pause(380);
+  assert.equal(scans.mock.callCount(), 2);
+});

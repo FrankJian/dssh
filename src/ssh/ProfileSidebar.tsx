@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { useMemo, useState } from "react";
 import type { SshProfile } from "../models";
 import { Icon } from "../ui/Icon";
@@ -77,12 +78,12 @@ export function ProfileSidebar({
         <span>
           {profiles.length} / {totalProfileCount} 个配置
         </span>
-        <span>{isLoading ? "加载中" : `${activeSessionCount} 个会话`}</span>
+        <span>{activeSessionCount} 个会话</span>
       </div>
       {errorMessage ? <div className="sidebar__error">{errorMessage}</div> : null}
       <div className="profile-list" role="list">
-        {isLoading ? (
-          <div className="profile-list__empty">正在加载配置...</div>
+        {isLoading && !totalProfileCount ? (
+          <WorkspaceLoading name="配置" />
         ) : groups.length > 0 ? (
           groups.map((group) => {
             const isCollapsed = !isSearching && collapsedGroups.has(group.key);

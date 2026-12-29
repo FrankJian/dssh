@@ -86,6 +86,22 @@ const WELCOME_KEY = "\u0000welcome";
 
 const welcomeOutput = ["\x1b[1;34mdssh 终端\x1b[0m", "", "请选择左侧 SSH 配置并连接。", ""];
 
+// xterm 6 records the preedit end on a timer. A keydown immediately after
+// compositionend forces a synchronous commit using the previous preedit length.
+// Correct only that pending range. xterm still owns the commit and key event.
+function syncPendingCompositionEnd(terminal: Terminal) {
+  const helper = (terminal as unknown as {
+    _core?: { _compositionHelper?: {
+      _isSendingComposition?: boolean;
+      _isComposing?: boolean;
+      _compositionPosition?: { start: number; end: number };
+    } };
+  })._core?._compositionHelper;
+  const range = helper?._compositionPosition;
+  if (!helper?._isSendingComposition || helper._isComposing || !range || !terminal.textarea) return;
+  range.end = Math.max(range.start, terminal.textarea.value.length);
+}
+
 /**
  * Windows local shells run behind ConPTY, which rewrites the screen on resize
  * instead of emitting the reflow a Unix PTY would. xterm needs to be told so it
@@ -249,6 +265,9 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   let container: HTMLElement | null = null;
   let lastSize: TerminalSize | null = null;
   let webgl: WebglAddon | null = null;
+  // A Windows display handoff can leave WebGL unavailable across tab switches.
+  // Retry on a later attach or an explicit setting change, never on a timer.
+  let gpuRetryAfter = 0;
   let resizeFrame: number | null = null;
   let cursorRestoreTimer: number | null = null;
   let fitDeferred = false;
@@ -704,6 +723,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     // Leave those keys to the native IME without cancelling browser handling.
     if (event.keyCode === 229) return true;
     if (event.isComposing) return false;
+    syncPendingCompositionEnd(terminal);
 
     // Shortcuts owned by the app window (e.g. the ⌘K/Ctrl+K palette) must not
     // be consumed here: xterm would call stopPropagation() and the global
@@ -1025,7 +1045,8 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     // intact; restore GPU for other shapes and full-screen applications.
     const thickUnderline = terminal.buffer.active.type === "normal"
       && getTerminalCursorPreferences().cursorStyle === "thick-underline";
-    const wantsGpu = (props.gpuAcceleration ?? true) && container !== null && !thickUnderline;
+    const wantsGpu = (props.gpuAcceleration ?? true) && container !== null && !thickUnderline
+      && performance.now() >= gpuRetryAfter;
     if (wantsGpu === (webgl !== null)) {
       return;
     }
@@ -1041,6 +1062,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       const addon = new WebglAddon();
       addon.onContextLoss(() => {
         if (webgl === addon) {
+          if (isWindows) gpuRetryAfter = performance.now() + 30_000;
           releaseRenderer();
           scheduleFit();
         }
@@ -1051,6 +1073,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       scheduleFit();
     } catch {
       // WebGL may be unavailable in the webview; the DOM renderer still works.
+      if (isWindows) gpuRetryAfter = performance.now() + 30_000;
       webgl = null;
     }
   }
@@ -1058,6 +1081,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   function update(next: TerminalLiveProps) {
     const previous = props;
     props = next;
+    if (previous.gpuAcceleration === false && next.gpuAcceleration !== false) gpuRetryAfter = 0;
 
     // A detached DOM renderer would measure glyphs at zero width. Reapply
     // pending settings once the host has a layout box again.

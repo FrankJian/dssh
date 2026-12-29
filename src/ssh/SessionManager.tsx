@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { isWindows } from "../platform";
 import type { ConnectionGroupRequest } from "../app/connectionPalette";
 import { RenameFolderDialog } from "./RenameFolderDialog";
@@ -379,8 +380,8 @@ export function SessionManager({
 
           <div className="session-manager__content">
             {errorMessage ? <div className="sidebar__error">{errorMessage}</div> : null}
-            {isLoading ? (
-              <div className="session-manager__empty">正在加载连接...</div>
+            {isLoading && profiles.length === 0 ? (
+              <WorkspaceLoading name="连接" />
             ) : profiles.length === 0 ? (
               <div className="session-manager__empty">
                 <Icon name="connections" height="28" width="28" />
