@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TerminalCommandActivityTracker } from "./commandActivity.ts";
 
+test("CMD returns to idle after changing drives and directories", () => {
+  const tracker = new TerminalCommandActivityTracker();
+  tracker.observeOutput("C:\\Users\\demo>");
+  assert.equal(tracker.observeInput("d:\r"), "running");
+  assert.equal(tracker.observeOutput("d:\r\n\r\nD:\\work\\"), null);
+  assert.equal(tracker.observeOutput("dssh>"), "idle");
+  assert.equal(tracker.observeInput("cd \\项目 A\r"), "running");
+  assert.equal(tracker.observeOutput("cd \\项目 A\r\n\r\nD:\\项目 A>"), "idle");
+  assert.equal(tracker.observeInput("cd \\\r"), "running");
+  assert.equal(tracker.observeOutput("cd \\\r\n\r\nD:\\>"), "idle");
+  assert.equal(tracker.observeInput("build\r"), "running");
+  assert.equal(tracker.observeOutput("build\r\nprogress>"), null);
+  assert.equal(tracker.observeOutput("\r\nD:\\>"), "idle");
+});
+
 test("OSC 133 command markers track command completion", () => {
   const tracker = new TerminalCommandActivityTracker();
   assert.equal(tracker.observeOutput("\x1b]133;C\x07"), "running");

@@ -102,6 +102,85 @@ function syncPendingCompositionEnd(terminal: Terminal) {
   range.end = Math.max(range.start, terminal.textarea.value.length);
 }
 
+// xterm 6 exposes cursor visibility and the mutable viewport only internally.
+function terminalCore(terminal: Terminal) {
+  return (terminal as unknown as { _core?: {
+    coreService?: { isCursorHidden?: boolean };
+    buffers?: { active?: {
+      y: number;
+      ybase: number;
+      ydisp: number;
+      lines: { splice(start: number, count: number): void };
+    } };
+  } })._core;
+}
+
+// ConPTY parks a hidden cursor at the lower right after repainting. xterm
+// would push the top of the screen into history just to retain empty rows.
+// Only discount trailing blanks during the synchronous resize itself.
+function fitConpty(terminal: Terminal, fit: () => void) {
+  const core = terminalCore(terminal);
+  const active = core?.buffers?.active;
+  const buffer = terminal.buffer.active;
+  const limit = terminal.options.scrollback;
+  if (!core?.coreService?.isCursorHidden || !active?.lines?.splice || buffer.type !== "normal"
+    || !limit || active.ybase !== buffer.baseY || active.ydisp !== buffer.viewportY
+    || buffer.getLine(buffer.length - 1)?.translateToString(true) !== "") {
+    fit();
+    return;
+  }
+  // A marker follows reflow of earlier history, including wrapped wide text.
+  // Only reclaim rows that came from this screen, never earlier shell output.
+  const top = terminal.registerMarker(-buffer.cursorY);
+  // Keep a full scrollback from evicting real lines before we can discount
+  // the blank footer. This is a temporary xterm capacity, not a preference.
+  const reserve = buffer.baseY + terminal.rows > limit;
+  try {
+    if (reserve) terminal.options.scrollback = limit + terminal.rows;
+    fit();
+    if (!top || top.isDisposed || buffer.baseY <= top.line) return;
+    let end = buffer.length;
+    const shift = buffer.baseY - top.line;
+    while (end > buffer.length - shift && buffer.getLine(end - 1)?.translateToString(true) === "") end--;
+    const blanks = buffer.length - end;
+    if (!blanks) return;
+    active.lines.splice(end, blanks);
+    active.ybase -= blanks;
+    active.ydisp = Math.min(active.ydisp, active.ybase);
+    active.y = Math.min(active.y + blanks, terminal.rows - 1);
+    terminal.refresh(0, terminal.rows - 1);
+  } finally {
+    if (reserve) terminal.options.scrollback = limit;
+    top?.dispose();
+  }
+}
+
+function findPreeditCaret(terminal: Terminal) {
+  if (!terminalCore(terminal)?.coreService?.isCursorHidden) return;
+  const buffer = terminal.buffer.active;
+  if (buffer.viewportY !== buffer.baseY) return;
+  let end = terminal.rows;
+  for (let row = terminal.rows - 1; row >= 0; row--) {
+    const prefix = buffer.getLine(buffer.baseY + row)?.translateToString(false, 0, 8).trimStart() ?? "";
+    if (/^─{3}/.test(prefix)) end = row;
+    if (!/^❯\s/.test(prefix)) continue;
+
+    // Include continuation rows, counting a wide glyph as one inverse cell.
+    const cell = buffer.getNullCell();
+    let caret: { x: number; y: number } | undefined;
+    for (let y = row; y < end; y++) {
+      const line = buffer.getLine(buffer.baseY + y);
+      if (!line) return;
+      for (let x = 0; x < terminal.cols; x++) {
+        if (!line.getCell(x, cell) || !cell.getWidth() || !cell.isInverse()) continue;
+        if (caret) return;
+        caret = { x, y };
+      }
+    }
+    return caret;
+  }
+}
+
 /**
  * Windows local shells run behind ConPTY, which rewrites the screen on resize
  * instead of emitting the reflow a Unix PTY would. xterm needs to be told so it
@@ -840,6 +919,22 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       return;
     }
 
+    if (isWindows && isLocalShell) fitConpty(terminal, fitGrid);
+    else fitGrid();
+
+    const nextSize = { cols: terminal.cols, rows: terminal.rows };
+    // Pixel-sized inset changes can move the overlay without changing rows
+    // or columns, so placement must update even when no PTY resize is needed.
+    positionSuggestions();
+    if (lastSize?.cols === nextSize.cols && lastSize.rows === nextSize.rows) {
+      return;
+    }
+
+    lastSize = nextSize;
+    void Promise.resolve(props.onResize?.(nextSize)).catch(() => {});
+  }
+
+  function fitGrid() {
     fitAddon.fit();
 
     // FitAddon derives the row count from the cell height xterm reports, which
@@ -852,17 +947,6 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     if (element && screen && terminal.rows > 1 && screen.offsetHeight > element.clientHeight) {
       terminal.resize(terminal.cols, terminal.rows - 1);
     }
-
-    const nextSize = { cols: terminal.cols, rows: terminal.rows };
-    // Pixel-sized inset changes can move the overlay without changing rows
-    // or columns, so placement must update even when no PTY resize is needed.
-    positionSuggestions();
-    if (lastSize?.cols === nextSize.cols && lastSize.rows === nextSize.rows) {
-      return;
-    }
-
-    lastSize = nextSize;
-    void Promise.resolve(props.onResize?.(nextSize)).catch(() => {});
   }
 
   function scheduleFit() {
@@ -915,23 +999,36 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   // xterm consumes wheel events when it can scroll in that direction or
   // report mouse input. Intercept zoom before the viewport sees the event.
   let wheelFrame: number | null = null;
+  let wheelTimer: number | null = null;
   let pendingSize = FONT_SIZE_DEFAULT;
+  function commitWheel() {
+    wheelFrame = null;
+    wheelTimer = null;
+    if (pendingSize !== (props.fontSize ?? FONT_SIZE_DEFAULT)) {
+      props.onFontSizeChange?.(pendingSize);
+    }
+  }
   function handleWheel(event: WheelEvent) {
     if (!event.deltaY || !matchesWheelShortcut(event, "adjustTerminalFontWheel")) return;
     event.preventDefault();
     event.stopPropagation();
-    if (wheelFrame === null) {
+    if (wheelFrame === null && wheelTimer === null) {
       pendingSize = props.fontSize ?? FONT_SIZE_DEFAULT;
-      wheelFrame = requestAnimationFrame(() => {
-        wheelFrame = null;
-        if (pendingSize !== (props.fontSize ?? FONT_SIZE_DEFAULT)) {
-          props.onFontSizeChange?.(pendingSize);
-        }
-      });
     }
     pendingSize = clampFontSize(pendingSize - Math.sign(event.deltaY) * FONT_SIZE_STEP);
+    if (wheelFrame !== null) return;
+    // Each ConPTY resize can repaint an entire TUI at the previous dimensions.
+    if (wheelTimer !== null || isWindows && isLocalShell && (terminal.buffer.active.type === "alternate"
+      || terminalCore(terminal)?.coreService?.isCursorHidden)) {
+      if (wheelTimer !== null) window.clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(commitWheel, 120);
+    } else {
+      wheelFrame = requestAnimationFrame(commitWheel);
+    }
   }
   function cancelWheel() {
+    if (wheelTimer !== null) window.clearTimeout(wheelTimer);
+    wheelTimer = null;
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
     wheelFrame = null;
   }
@@ -947,13 +1044,24 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
   host.addEventListener("compositionstart", startPreedit, true);
 
-  // xterm has already measured the preedit and copied its geometry to the
-  // native textarea. Shift both together only when the run crosses the edge.
+  // xterm repeats its inline positioning on a timer. Keep both elements
+  // anchored through that second pass without changing the buffer cursor.
   function alignPreedit() {
     const input = terminal.textarea;
     if (!input || !preeditScreen || !preeditView) return;
     const width = parseFloat(preeditScreen.style.width);
-    const room = width - parseFloat(input.style.left);
+    const height = parseFloat(preeditScreen.style.height);
+    const caret = findPreeditCaret(terminal);
+    let left = parseFloat(input.style.left);
+    if (caret && Number.isFinite(width) && Number.isFinite(height)) {
+      left = caret.x * width / terminal.cols;
+      host.dataset.imeCaret = "";
+      host.style.setProperty("--terminal-ime-left", left + "px");
+      host.style.setProperty("--terminal-ime-top", (caret.y * height / terminal.rows) + "px");
+    } else {
+      resetPreeditCaret();
+    }
+    const room = width - left;
     if (!Number.isFinite(room)) return;
     // Only a run spanning the entire grid can overflow. Keep its typed end
     // visible on narrow splits without forcing layout for short compositions.
@@ -963,7 +1071,14 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
       host.style.setProperty("--terminal-ime-room", value);
     }
   }
+  function resetPreeditCaret() {
+    if (!host.hasAttribute("data-ime-caret")) return;
+    delete host.dataset.imeCaret;
+    host.style.removeProperty("--terminal-ime-left");
+    host.style.removeProperty("--terminal-ime-top");
+  }
   function clearPreedit() {
+    resetPreeditCaret();
     preeditRender?.dispose();
     preeditRender = undefined;
     preeditScreen = null;

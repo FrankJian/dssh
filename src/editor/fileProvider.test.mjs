@@ -62,3 +62,17 @@ test('late image responses cannot populate a closed provider', async () => {
   const pending = provider.image('/a'); await provider.close(); complete({ dataUrl: 'abc' });
   await assert.rejects(pending, /已关闭/);
 });
+test("PDF reads use the editor workspace and discard responses after close", async () => {
+  let resolve;
+  const provider = new EditorFileProvider({ id: "scope", source: { kind: "sftp", profileId: "host" } }, {
+    pdf: (id, path) => {
+      assert.deepEqual([id, path], ["scope", "/book.PDF"]);
+      return new Promise(done => { resolve = done; });
+    },
+    close: async () => {},
+  });
+  const pending = provider.pdf("/book.PDF");
+  await provider.close();
+  resolve(new ArrayBuffer(4));
+  await assert.rejects(pending, /已关闭/);
+});

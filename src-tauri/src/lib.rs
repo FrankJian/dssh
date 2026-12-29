@@ -168,6 +168,7 @@ pub fn run() {
             commands::editor::editor_list,
             commands::editor::editor_read_text,
             commands::editor::editor_read_image,
+            commands::editor::editor_read_pdf,
             commands::editor::editor_inspect_file,
             commands::editor::editor_watch_files,
             commands::editor::editor_start_scan,

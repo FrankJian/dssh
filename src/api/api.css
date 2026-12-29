@@ -411,8 +411,6 @@
 .api-overview h3 { font-weight:600; margin-bottom:14px; }
 .api-overview-actions { display:flex; flex-wrap:wrap; gap:12px; margin-bottom:32px; }
 .api-overview-actions .button { min-height:36px; padding:8px 16px; color:var(--accent); border:1px solid var(--accent-border); background:var(--accent-soft); }
-.api-overview-section { display:flex; justify-content:space-between; align-items:center; max-width:760px; }
-.api-overview-section h3 { margin:0; }
 .api-overview-collections { display:grid; max-width:760px; margin-top:12px; }
 .api-overview-collection { display:flex; align-items:center; gap:12px; padding:15px 12px; color:var(--text-base); background:transparent; border:0; border-bottom:1px solid var(--border-subtle); border-radius:var(--radius-sm); text-align:left; cursor:pointer; }
 .api-overview-collection:hover { background:var(--bg-hover); }

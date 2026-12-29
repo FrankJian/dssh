@@ -131,6 +131,18 @@ for (const mac of [true, false]) test.describe(mac ? 'Mac tab integration' : 'Wi
     await dialog.getByRole('button', {name:'快捷键',exact:true}).click();
     const next=dialog.getByRole('button',{name:/^修改快捷键：下一个标签，/});
     const previous=dialog.getByRole('button',{name:/^修改快捷键：上一个标签，/});
+    const search=dialog.getByRole('searchbox',{name:'搜索快捷键'});
+    await expect(dialog.locator('.shortcut-group')).toHaveCount(6);
+    await expect(dialog.locator('.shortcut-reset')).toHaveCount(0);
+    await search.fill('数据库');
+    await expect(dialog.locator('.shortcut-row')).toHaveCount(6);
+    await search.fill('保存 SQL');
+    await expect(dialog.locator('.shortcut-row')).toHaveCount(1);
+    await search.fill(mac ? '⌃⇧→' : 'ctrl+shift+→');
+    await expect(next).toBeVisible();
+    await search.fill('不存在的操作');
+    await expect(dialog.getByRole('status')).toHaveText('没有匹配的快捷键');
+    await search.clear();
     await expect(next.locator('kbd')).toHaveText([mac?'⌃':'Ctrl',mac?'⇧':'Shift','→']);
     const active = await activeId(page);
     await next.focus(); await page.keyboard.press('Control+Shift+ArrowRight');
@@ -150,12 +162,17 @@ for (const mac of [true, false]) test.describe(mac ? 'Mac tab integration' : 'Wi
     await dialog.getByRole('button',{name:'快捷键',exact:true}).click();
     await expect(next.locator('kbd')).toHaveText([mac?'⌃':'Ctrl',mac?'⌥':'Alt','Y']);
     await dialog.getByRole('button',{name:'恢复默认快捷键：下一个标签',exact:true}).click();
+    await expect(dialog.locator('.shortcut-reset')).toHaveCount(0);
     await expect(next.locator('kbd')).toHaveText([mac?'⌃':'Ctrl',mac?'⇧':'Shift','→']);
     for (const theme of ['light','dark']) for (const width of [1280,490]) {
       await page.setViewportSize({width,height:800});
       await page.evaluate(theme => { document.documentElement.dataset.theme=theme; },theme);
       await previous.focus();
       await expect(previous).toBeFocused();
+      const rows = dialog.locator('.shortcut-group__rows').first();
+      expect(await rows.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(width===490?1:2);
+      await search.focus();
+      await dialog.locator('.settings-content').evaluate(el=>el.scrollTop=0);
       expect(await dialog.locator('.settings-content').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
       await dialog.screenshot({path:testInfo.outputPath(`control-${mac?'mac':'win'}-${theme}-${width}.png`),animations:'disabled'});
     }

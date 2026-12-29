@@ -1,13 +1,14 @@
 import type { EditorWorkspace, LoadedText, SaveSnapshot, TextEncoding } from "../models/editor.ts";
-import { closeEditorWorkspace, listEditorFiles, readEditorText, saveEditorText, inspectEditorFile, readEditorImage, EditorFileError } from "../services/editorService.ts";
+import { closeEditorWorkspace, listEditorFiles, readEditorText, saveEditorText, inspectEditorFile, readEditorImage, readEditorPdf, EditorFileError } from "../services/editorService.ts";
 import { fileIdentityKey } from "./documentRegistry.ts";
 
 const services = { close: closeEditorWorkspace, list: listEditorFiles, read: readEditorText, save: saveEditorText, inspect: inspectEditorFile };
+type EditorIO = typeof services & { image?: typeof readEditorImage; pdf?: typeof readEditorPdf };
 
 /** A provider is bound to an opaque Rust workspace, never to arbitrary caller-supplied profiles. */
 export class EditorFileProvider {
   readonly workspace: EditorWorkspace;
-  private io: typeof services & { image?: typeof readEditorImage };
+  private io: EditorIO;
   private closed = false;
   private images = new Map<string, { image: Awaited<ReturnType<typeof readEditorImage>>; expires: number }>();
   private imageRequests = new Map<string, Promise<Awaited<ReturnType<typeof readEditorImage>>>>();
@@ -21,7 +22,15 @@ export class EditorFileProvider {
     return cached.image;
   }
   invalidateImages() { this.images.clear(); this.imageBytes = 0; }
-  constructor(workspace: EditorWorkspace, io: typeof services & { image?: typeof readEditorImage } = services) { this.workspace = workspace; this.io = io; }
+  constructor(workspace: EditorWorkspace, io: EditorIO = services) { this.workspace = workspace; this.io = io; }
+
+  async pdf(path: string) {
+    this.ensureOpen();
+    const bytes = await (this.io.pdf ?? readEditorPdf)(this.workspace.id, path);
+    this.ensureOpen();
+    // The PDF worker takes ownership of the buffer, so never cache or share it.
+    return new Uint8Array(bytes);
+  }
 
   async list(path: string) { this.ensureOpen(); const listing = await this.io.list(this.workspace.id, path); this.ensureOpen(); return listing; }
   async image(path: string, refresh = false) {

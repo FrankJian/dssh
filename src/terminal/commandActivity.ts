@@ -212,6 +212,7 @@ function looksLikeShellPrompt(line: string): boolean {
 
   return /[\w./~:@\]-][#$]$/.test(trimmed)
     || /[%❯➜]$/.test(trimmed)
+    || /^[A-Za-z]:\\[^<>:"|?*]*>$/.test(trimmed)
     || /^PS\s+.+>$/.test(trimmed);
 }
 

@@ -12,10 +12,11 @@ import {
   shortcutDisplayParts,
   type ShortcutBinding,
   type ShortcutDefinition,
+  type ShortcutCategory,
   type ShortcutId,
 } from "../app/shortcuts";
 import { Button } from "../ui/Button";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 
 function ShortcutRecorder({
   binding,
@@ -92,16 +93,32 @@ function ShortcutRecorder({
   );
 }
 
-const categoryColumns = [
-  ["全局", "工作区"],
-  ["分屏", "终端", "编辑器"],
-] as const;
+const categoryIcons = {
+  全局: "command",
+  工作区: "panelLeft",
+  分屏: "columns",
+  终端: "terminalTool",
+  编辑器: "code",
+  数据库: "database",
+} satisfies Record<ShortcutCategory, IconName>;
+
+function searchText(text: string) {
+  return text.toLowerCase().replace(/\s+/g, "");
+}
 
 export function ShortcutSettingsSection({ disabled = false }: { disabled?: boolean }) {
   const [bindings, setBindings] = useState(getShortcutBindings);
   const [message, setMessage] = useState<string | null>(null);
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
+  const [query, setQuery] = useState("");
+  const filter = searchText(query);
   const definitions = getShortcutDefinitions();
+  const groups = (Object.keys(categoryIcons) as ShortcutCategory[]).map(category => ({
+    category,
+    items: definitions.filter(item => item.category === category && (
+      !filter || [category, item.label, formatShortcut(bindings[item.id])].some(value => searchText(value).includes(filter))
+    )),
+  })).filter(group => group.items.length);
   useEffect(() => { if (disabled) setRecordingId(null); }, [disabled]);
 
   function updateBinding(id: ShortcutId, binding: ShortcutBinding) {
@@ -131,60 +148,70 @@ export function ShortcutSettingsSection({ disabled = false }: { disabled?: boole
 
   return (
     <section className="settings-section" aria-label="快捷键设置">
-      <div className="settings-section__head shortcuts-section__head">
-        <h3>快捷键</h3>
-        <Button disabled={disabled} onClick={resetAll} title="恢复全部默认快捷键" variant="ghost">
-          <Icon name="refresh" height="14" width="14" />
-          <span>恢复默认</span>
-        </Button>
+      <div className="shortcuts-section__toolbar">
+        <div className="shortcuts-section__head">
+          <label className="shortcuts-section__search">
+            <Icon name="search" width="16" height="16" />
+            <input
+              type="search"
+              aria-label="搜索快捷键"
+              placeholder="搜索操作或快捷键"
+              value={query}
+              disabled={disabled}
+              onFocus={() => setRecordingId(null)}
+              onChange={event => { setQuery(event.target.value); setMessage(null); }}
+            />
+          </label>
+          <Button disabled={disabled} onClick={resetAll} title="恢复全部默认快捷键" variant="ghost">
+            <Icon name="refresh" height="16" width="16" />
+            <span>全部恢复默认</span>
+          </Button>
+        </div>
+        {message ? <p className="shortcut-settings__message" role="status">{message}</p> : null}
       </div>
-      {message ? <p className="shortcut-settings__message" role="status">{message}</p> : null}
-
-      <div className="shortcuts-section__groups">
-        {categoryColumns.map((categories) => (
-          <div className="shortcuts-section__column" key={categories[0]}>
-            {categories.map((category) => {
-              const items = definitions.filter((definition) => definition.category === category);
+      {groups.length === 0 && <p className="shortcuts-section__empty" role="status">没有匹配的快捷键</p>}
+      {groups.map(({ category, items }) => (
+        <div className="shortcut-group" key={category}>
+          <h4>
+            <Icon name={categoryIcons[category]} width="16" height="16" />
+            {category}
+            <span>{items.length}</span>
+          </h4>
+          <div className="shortcut-group__rows">
+            {items.map((definition) => {
+              const binding = bindings[definition.id];
               return (
-                <div className="shortcut-group" key={category}>
-                  <h4>{category}</h4>
-                  <div>
-                    {items.map((definition) => {
-                      const binding = bindings[definition.id];
-                      return (
-                        <div className="shortcut-row" key={definition.id}>
-                          <span className="shortcut-row__label" title={definition.description}>{definition.label}</span>
-                          <div className="shortcut-row__actions">
-                            <ShortcutRecorder
-                              binding={binding}
-                              definition={definition}
-                              recording={recordingId === definition.id}
-                              disabled={disabled}
-                              onChange={(next) => updateBinding(definition.id, next)}
-                              onStart={() => setRecordingId(definition.id)}
-                              onStop={() => setRecordingId(null)}
-                            />
-                            <button
-                              aria-label={`恢复默认快捷键：${definition.label}`}
-                              className="shortcut-reset"
-                              disabled={disabled}
-                              onClick={() => resetBinding(definition.id)}
-                              title="恢复默认快捷键"
-                              type="button"
-                            >
-                              <Icon name="refresh" height="13" width="13" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                <div className="shortcut-row" key={definition.id}>
+                  <span className="shortcut-row__label" title={definition.description}>{definition.label}</span>
+                  <div className="shortcut-row__actions">
+                    <ShortcutRecorder
+                      binding={binding}
+                      definition={definition}
+                      recording={recordingId === definition.id}
+                      disabled={disabled}
+                      onChange={(next) => updateBinding(definition.id, next)}
+                      onStart={() => setRecordingId(definition.id)}
+                      onStop={() => setRecordingId(null)}
+                    />
+                    {binding !== definition.defaultBinding && (
+                      <button
+                        aria-label={`恢复默认快捷键：${definition.label}`}
+                        className="shortcut-reset"
+                        disabled={disabled}
+                        onClick={() => resetBinding(definition.id)}
+                        title="恢复默认快捷键"
+                        type="button"
+                      >
+                        <Icon name="refresh" height="16" width="16" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
-        ))}
-      </div>
+        </div>
+      ))}
     </section>
   );
 }

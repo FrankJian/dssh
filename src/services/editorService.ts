@@ -42,6 +42,7 @@ export const mutateEditorFiles = (workspaceId: string, operationId: string, acti
 export const previewEditorDelete = (workspaceId: string, path: string) => editorCommand<import("../models/editor").EditorDeletePreview>("editor_delete_preview", { workspaceId, path });
 
 export const readEditorImage = (workspaceId: string, path: string) => editorCommand<{ dataUrl: string }>("editor_read_image", { workspaceId, path });
+export const readEditorPdf = (workspaceId: string, path: string) => editorCommand<ArrayBuffer>("editor_read_pdf", { workspaceId, path });
 
 export const detachEditorWorkspace = (workspaceId: string, reference: import("../editor/layoutReferences").EditorWorkspaceReference) => editorCommand<{ workspace: import("../models/workspace").DetachedWorkspace; handoffId: string }>("editor_detach_workspace", { workspaceId, reference });
 export const editorHandoffReady = (handoffId: string, ready: boolean) => editorCommand<void>("editor_handoff_ready", { handoffId, ready });

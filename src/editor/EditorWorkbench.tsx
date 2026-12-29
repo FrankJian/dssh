@@ -46,7 +46,8 @@ import { markdownModeKey, type MarkdownMode } from "./markdownMode";
 import { RICH_MARKDOWN_LIMIT } from "./richMarkdownLimit";
 import { mapEditorLayout, parseEditorLayoutReference, type EditorLayoutReference } from "./layoutReferences";
 import { editorBaseName, editorParentPath, editorWithinRoot, editorPathBreadcrumbs } from "./editorPaths";
-import { isEditorImage } from "./fileTypes";
+import { isEditorPdf, previewId, previewPathForId } from "./fileTypes";
+import { EditorPdfPreview } from "./EditorPdfPreview";
 import { useNativeEditorMenu } from "./useNativeEditorMenu";
 import "./editor.css";
 
@@ -164,7 +165,6 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const pendingLocation = useRef<{ id: string; line: number; column: number } | null>(null);
   const [frozen, setFrozen] = useState(false);
   const [comparison, setComparison] = useState<{ id: string; original: string; modified: string } | null>(null);
-  const imagePathForId = (id: string | null) => id?.startsWith("image:") ? id.slice(6) : null;
   const markdownPreviews = useMarkdownPreviews(registry);
   const previewFocused = useRef(false);
   const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null);
@@ -251,7 +251,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   }, [layout, snapshot]);
   const currentGroup = groups.find((group) => group.id === focused) ?? groups[0];
   const document = currentGroup?.active ? registry.get(currentGroup.active) : undefined;
-  const currentPath = document?.identity?.path ?? imagePathForId(currentGroup?.active ?? null);
+  const currentPath = document?.identity?.path ?? previewPathForId(currentGroup?.active ?? null);
   const external = useExternalFiles(registry, provider, groups.map((group) => group.active).filter((id): id is string => !!id && !registry.get(id)?.largeFile), active && !locked && !frozen, !supplied);
   const externalNotice = document ? external.notices.find((notice) => notice.id === document.id) : undefined;
   const focusRef = useRef(focused); focusRef.current = focused;
@@ -287,7 +287,8 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   }
   async function openFile(path: string, fixed = false, targetGroup?: string) {
     if (mutationBusyRef.current || !allowed.current) return;
-    if (isEditorImage(path)) { show(`image:${path}`, true, targetGroup); return; }
+    const preview = previewId(path);
+    if (preview) { show(preview, true, targetGroup); return; }
     pendingOperations.current++;
     try {
       const document = await actions.open(path);
@@ -398,6 +399,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
 
   function snapshotReferences(includeDiscarded = false): EditorLayoutReference | null {
     const pathFor = (id: string) => {
+      if (id.startsWith("pdf:")) return previewPathForId(id);
       const file = registry.get(id); return file?.identity && !file.saving && (includeDiscarded || !isDocumentDirty(file)) ? file.identity.path : null;
     };
     const locations: EditorLayoutReference["locations"] = {};
@@ -416,6 +418,8 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     void (async () => {
       const ids = new Map<string, string>();
       for (const path of new Set(editorGroups(reference.layout).flatMap((group) => group.documents))) {
+        const preview = previewId(path);
+        if (preview) { ids.set(path, preview); continue; }
         const file = await actions.open(path); if (!alive) return;
         if (!file) throw new Error("恢复文件已取消，源工作区仍保留。 ");
         ids.set(path, file.id);
@@ -423,8 +427,9 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
       if (!alive) return;
       let next = mapEditorLayout(reference.layout, (path) => ids.get(path) ?? null);
       if (workspace.initialFile) {
-        const file = await actions.open(workspace.initialFile); if (!alive) return;
-        if (file) next = updateGroup(next, reference.focused, (group) => openGroupDocument(group, file.id, false, dirty));
+        const id = previewId(workspace.initialFile) ?? (await actions.open(workspace.initialFile))?.id;
+        if (!alive) return;
+        if (id) next = updateGroup(next, reference.focused, (group) => openGroupDocument(group, id, false, dirty));
       }
       setLayout(next);
       setFocused(reference.focused); focusRef.current = reference.focused;
@@ -435,7 +440,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   }, [restore, locked, frozen]);
   function reportReadyWhenMounted() {
     if (!restore || !restored.current || readyReported.current) return;
-    const initialized = editorGroups(layoutRef.current).every((group) => !group.active || !!imagePathForId(group.active) || richEditors.current.get(group.id)?.documentId === group.active || editors.current.get(group.id)?.getModel() === registry.get(group.active)?.model);
+    const initialized = editorGroups(layoutRef.current).every((group) => !group.active || !!previewPathForId(group.active) || richEditors.current.get(group.id)?.documentId === group.active || editors.current.get(group.id)?.getModel() === registry.get(group.active)?.model);
     if (initialized) { readyReported.current = true; onReady?.(true); }
   }
   useEffect(reportReadyWhenMounted, [layout, restoring]);
@@ -462,14 +467,14 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     const before = editorGroups(layoutRef.current);
     const target = before.find((item) => item.id === group.id); if (!target) return false;
     const closing = ids.filter((id) => target.documents.includes(id));
-    const affected = closing.filter((id) => !imagePathForId(id) && !before.some((other) => other.id !== group.id && other.documents.includes(id)));
+    const affected = closing.filter((id) => !previewPathForId(id) && !before.some((other) => other.id !== group.id && other.documents.includes(id)));
     closingFilesRef.current = true; setClosingFiles(true);
     try {
       const plan = await actions.prepareClose(affected);
       if (!plan || !mounted.current || !allowed.current || handoffState.current || !actions.validClose(plan)) return false;
       const current = layoutRef.current; const currentGroups = editorGroups(current);
       const live = currentGroups.find((item) => item.id === group.id); if (!live) return false;
-      const newlyUnique = closing.some((id) => !imagePathForId(id) && live.documents.includes(id) && !currentGroups.some((other) => other.id !== group.id && other.documents.includes(id)) && !plan.documents.some((item) => item.id === id));
+      const newlyUnique = closing.some((id) => !previewPathForId(id) && live.documents.includes(id) && !currentGroups.some((other) => other.id !== group.id && other.documents.includes(id)) && !plan.documents.some((item) => item.id === id));
       if (newlyUnique || (removeGroup && (live.documents.length !== target.documents.length || live.documents.some((id) => !target.documents.includes(id))))) {
         setError("分组中的文件已变化，请重新关闭。"); return false;
       }
@@ -493,7 +498,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     return EDITOR_SHORTCUT_IDS.filter((id) => {
       if ((id === "editorQuickOpen" || id === "editorSearch") && !workspace.rootPath) return false;
       if ((id === "editorSplitHorizontal" || id === "editorSplitVertical") && groups.length >= MAX_EDITOR_GROUPS) return false;
-      return !["editorSave", "editorSaveAs", "editorCloseFile", "editorFind", "editorReplace", "editorGoToLine"].includes(id) || !!document || (id === "editorCloseFile" && !!imagePathForId(currentGroup?.active ?? null)) || (id === "editorCloseFile" && previewFocused.current && !!markdownPreviews.activeId);
+      return !["editorSave", "editorSaveAs", "editorCloseFile", "editorFind", "editorReplace", "editorGoToLine"].includes(id) || !!document || (id === "editorCloseFile" && !!previewPathForId(currentGroup?.active ?? null)) || (id === "editorCloseFile" && previewFocused.current && !!markdownPreviews.activeId);
     });
   }
   function runCommand(id: string) {
@@ -633,11 +638,12 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         onKeyDown={(event) => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) { event.preventDefault(); setLayout((current) => resizeEditorSplit(current, node.id, event.key === "Home" ? 0.1 : event.key === "End" ? 0.9 : node.ratio + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -0.02 : 0.02))); } }} />
       <div className="editor-split__child" style={{ flex: 1 - node.ratio }}>{renderLayout(node.children[1])}</div>
     </div>;
-    const imagePath = imagePathForId(node.active);
+    const previewPath = previewPathForId(node.active);
     const file = node.active ? registry.get(node.active) : undefined;
     const markdownMode = file ? markdownModes[markdownModeKey(node.id, file.id)] ?? "source" : "source";
     const richDisabled = !!file && (file.largeFile || file.model.getValueLength() > RICH_MARKDOWN_LIMIT);
-    const filePath = file?.identity?.path ?? imagePath;
+    const Preview = previewPath && isEditorPdf(previewPath) ? EditorPdfPreview : EditorImagePreview;
+    const filePath = file?.identity?.path ?? previewPath;
     const pathItems = filePath ? editorPathBreadcrumbs(workspace.source, filePath) : [];
 
     const sourceView = file ? <MonacoDocumentView registry={registry} documentId={file.id} viewId={node.id} language={languages[file.id] ?? languageForPath(file.identity?.path ?? "")}
@@ -679,7 +685,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         event.preventDefault(); try { const drag = JSON.parse(raw); if (drag.workspace !== workspace.id) return; setLayout((current) => moveGroupDocument(current, drag.id, drag.group, node.id, event.altKey)); setFocused(node.id); } catch { /* Ignore foreign or malformed drag data. */ }
       }}>
       <div className="editor-group__tabs"><EditorFileTabs activeId={node.active} itemsKey={JSON.stringify(node.documents)}>
-        {node.documents.map((id) => { const image = imagePathForId(id); const d = registry.get(id) ?? (image ? { id, identity: { source: workspace.source, path: image } } : undefined); if (!d) return null; const basename = d.identity ? editorBaseName(workspace.source, d.identity.path) : `未命名 ${id}`; const duplicate = node.documents.some((other) => other !== id && (registry.get(other)?.identity ? editorBaseName(workspace.source, registry.get(other)!.identity!.path) : null) === basename); const name = duplicate ? `${basename} · ${d.identity ? editorParentPath(workspace.source, d.identity.path) : ""}` : basename;
+        {node.documents.map((id) => { const preview = previewPathForId(id); const d = registry.get(id) ?? (preview ? { id, identity: { source: workspace.source, path: preview } } : undefined); if (!d) return null; const basename = d.identity ? editorBaseName(workspace.source, d.identity.path) : `未命名 ${id}`; const duplicate = node.documents.some((other) => other !== id && (registry.get(other)?.identity ? editorBaseName(workspace.source, registry.get(other)!.identity!.path) : null) === basename); const name = duplicate ? `${basename} · ${d.identity ? editorParentPath(workspace.source, d.identity.path) : ""}` : basename;
           return <div key={id} role="tab" tabIndex={node.active === id ? 0 : -1} aria-selected={node.active === id} draggable
             className={`editor-file-tab${node.active === id ? " is-active" : ""}${node.preview === id ? " is-preview" : ""}`} title={d.identity?.path ?? name}
             onClick={() => { setFocused(node.id); setLayout((current) => updateGroup(current, node.id, (group) => ({ ...group, active: id }))); setComparison(null); }}
@@ -707,7 +713,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         <IconButton label="保存当前文件" disabled={!file || file.saving || file.readOnly || locked || frozen || handoffPending} onClick={() => file && run(actions.save(file.id))}><Icon name="save" /></IconButton>
         {file && /\.(md|markdown|mdown)$/i.test(file.identity?.path ?? "") ? <IconButton label="Markdown 预览" active={markdownPreviews.has(file.id)} aria-pressed={markdownPreviews.has(file.id)} disabled={file.largeFile || locked || frozen || handoffPending}
           onClick={() => toggleMarkdownPreview(node)}><Icon name="eye" /></IconButton> : null}
-        <IconButton label="向右拆分当前编辑组" disabled={(!file && !imagePath) || locked || frozen || handoffPending || groups.length >= MAX_EDITOR_GROUPS}
+        <IconButton label="向右拆分当前编辑组" disabled={(!file && !previewPath) || locked || frozen || handoffPending || groups.length >= MAX_EDITOR_GROUPS}
           onClick={() => { focusRef.current = node.id; setFocused(node.id); split("horizontal"); }}><Icon name="splitH" /></IconButton>
         <EditorActionMenu label="文件标签操作" icon="ellipsis" disabled={locked || frozen || handoffPending || closingFiles} items={() => fileMenu(node)} />
         {groups.length > 1 ? <IconButton label="关闭编辑分组" disabled={locked || frozen || handoffPending || mutationBusy || closingFiles} onClick={() => run(closeGroup(node))}><Icon name="close" /></IconButton> : null}
@@ -735,7 +741,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         {file && /\.(md|markdown|mdown)$/i.test(file.identity?.path ?? "") && markdownMode === "rich" && !richDisabled ? <div className="editor-breadcrumb__rich-actions" ref={richToolbarRef(node.id)} /> : null}
       </nav>
       <div className="editor-group__content" data-document={node.active ?? "empty"}><div key={node.active ?? "empty"} className="editor-content-transition" aria-hidden="true" />
-        {imagePath ? <EditorImagePreview path={imagePath} provider={provider} enabled={active && !locked && !frozen && !handoffPending} /> : file ? /\.(md|markdown|mdown)$/i.test(file.identity?.path ?? "") ? <MarkdownDocumentView toolbarContainer={richToolbarHosts[node.id]} registry={registry} documentId={file.id} viewId={node.id} disabled={locked || frozen || !!handoffPending}
+        {previewPath ? <Preview key={previewPath} path={previewPath} provider={provider} enabled={active && !locked && !frozen && !handoffPending} /> : file ? /\.(md|markdown|mdown)$/i.test(file.identity?.path ?? "") ? <MarkdownDocumentView toolbarContainer={richToolbarHosts[node.id]} registry={registry} documentId={file.id} viewId={node.id} disabled={locked || frozen || !!handoffPending}
           mode={markdownMode} onModeChange={mode => changeMarkdownMode(node.id, file.id, mode)} source={sourceView} onMount={(handle) => { richEditors.current.set(node.id, handle); if (pendingLocation.current?.id === handle.documentId) { handle.execute("editorRevealSource"); return; } reportReadyWhenMounted(); if (activeRef.current && focusRef.current === node.id) handle.focus(); }}
           onUnmount={(handle) => { if (richEditors.current.get(node.id) === handle) richEditors.current.delete(node.id); }} /> : sourceView : <EditorWelcome autoFocus={active && focused === node.id} disabled={locked || frozen || !!handoffPending || mutationBusy} actions={[
             { id: "new", label: "新建文本文件", icon: "fileAdd", shortcut: shortcutDisplayParts(getShortcutBinding("editorNewFile")), run: newFile },

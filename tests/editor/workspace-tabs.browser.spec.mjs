@@ -913,14 +913,26 @@ test('terminal running tasks keep their animated border regardless of system mot
   await expect(terminal.locator('.tab__kind-icon svg')).not.toHaveClass(/is-running/);
   const before = await terminal.boundingBox();
   await page.waitForTimeout(550);
-  const styles = await border.evaluate(el => {
-    const c = getComputedStyle(el);
-    return { background: c.backgroundImage, events: c.pointerEvents, padding: c.padding, animations: el.getAnimations().map(a => a.animationName) };
-  });
-  expect(styles.background).toContain('conic-gradient');
-  expect(styles.events).toBe('none');
-  expect(styles.padding).toBe('1.5px');
-  expect(styles.animations).toContain('tab-running-border');
+  await expect(border).toHaveCSS('pointer-events', 'none');
+  await expect(border.locator('rect').first()).toHaveCSS('stroke-width', '1.5px');
+  for (const width of [110, 220]) {
+    const distances = await border.evaluate((el, width) => {
+      el.style.width = width + 'px';
+      const path = el.querySelector('rect');
+      const animation = el.getAnimations().find(a => a.animationName === 'tab-running-border');
+      animation.pause();
+      const offsets = Array.from({ length: 16 }, (_, i) => {
+        animation.currentTime = 300 + i * 250;
+        return -parseFloat(getComputedStyle(path).strokeDashoffset) / path.pathLength.baseVal;
+      });
+      const length = path.getTotalLength();
+      el.style.removeProperty('width');
+      animation.play();
+      return { offsets, length };
+    }, width);
+    expect(distances.length).toBeGreaterThan(2 * width);
+    distances.offsets.forEach((offset, i) => expect(offset).toBeCloseTo(i / 16, 4));
+  }
   expect(await terminal.locator('.tab__kind-icon svg').evaluate(el => getComputedStyle(el).animationName)).toBe('none');
   for (const theme of ['dark', 'light']) {
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.tabFixture.palette('#628eaf'); }, theme);

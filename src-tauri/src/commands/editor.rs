@@ -427,6 +427,36 @@ pub async fn editor_filter_open_paths(
 }
 
 #[tauri::command]
+pub async fn editor_read_pdf(
+    caller: Webview,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    path: String,
+) -> AppResult<tauri::ipc::Response> {
+    unlocked(&caller, &state)?;
+    let lease = state.editor.require(caller.label(), &workspace_id)?;
+    if !path.to_ascii_lowercase().ends_with(".pdf") {
+        return Err(AppError::new("editor_pdf_format", "请选择 PDF 文件。"));
+    }
+    let bytes = match &lease.workspace.source {
+        FileSource::Local => super::blocking(move || local::read_pdf(&PathBuf::from(path))).await?,
+        FileSource::Sftp { profile_id } => {
+            let session = state
+                .sftp
+                .editor_session(&profile(&state, &lease).await?)
+                .await?;
+            session.read(profile_id, &path, false, &lease).await?.data
+        }
+    };
+    lease.ensure_active()?;
+    unlocked(&caller, &state)?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(AppError::new("editor_pdf_format", "文件不是有效的 PDF。"));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 pub async fn editor_read_image(
     caller: Webview,
     state: State<'_, AppState>,

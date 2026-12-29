@@ -266,10 +266,11 @@ test('right-click deletion removes the targeted request and leaves the last-requ
  await page.locator('.api-request-item').click({button:'right'});await page.getByRole('menuitem',{name:'删除请求',exact:true}).click();
  await page.getByRole('button',{name:'取消',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(1);
  await page.locator('.api-request-item').click({button:'right'});await page.getByRole('menuitem',{name:'删除请求',exact:true}).click();
- await page.getByRole('dialog').getByRole('button',{name:/^(确认|删除)$/}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await expect(page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true})).toBeFocused();
+ await page.getByRole('dialog').getByRole('button',{name:/^(确认|删除)$/}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await expect(page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'新建请求标签',exact:true})).toBeFocused();
  await page.screenshot({path:'/tmp/dssh-api-empty-dark.png',fullPage:true});await page.evaluate(()=>document.documentElement.dataset.theme='light');await page.screenshot({path:'/tmp/dssh-api-empty-light.png',fullPage:true});await page.setViewportSize({width:600,height:850});await page.screenshot({path:'/tmp/dssh-api-empty-narrow.png',fullPage:true});
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(0);
- await page.getByRole('button',{name:'新建请求',exact:true}).last().click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
+ await page.getByRole('button',{name:'新建请求标签',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
 });
 
 test('right-click deletion targets inactive and current requests and preserves the empty state',async({page})=>{
@@ -291,7 +292,7 @@ test('deleting the last populated folder or collection never creates replacement
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(0);await expect(page.getByRole('button',{name:'订单服务',exact:true})).toBeVisible();
  await treeMenu(page,'订单服务','移除集合');await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();await expect(page.getByRole('treeitem')).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(0);
  await saveWorkspace(page);await reloadWorkspace(page);await expect(page.getByRole('treeitem')).toHaveCount(0);await expect(page.locator('.api-request-item')).toHaveCount(0);
- await page.getByRole('region',{name:'空请求集合',exact:true}).getByRole('button',{name:'新建请求',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
+ await page.getByRole('button',{name:'新建请求标签',exact:true}).click();await expect(page.locator('.api-request-item')).toHaveCount(0);await saveWorkspace(page);await expect(page.locator('.api-request-item')).toHaveCount(1);
 });
 
 test('own script placeholder executes and extracts a response variable for the next request',async({page})=>{

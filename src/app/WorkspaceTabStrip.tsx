@@ -12,6 +12,17 @@ import { containsIpAddress } from "./workspaceTabTitle";
 
 export type WorkspaceTabKind = "ssh" | "local" | "sftp" | "browser" | "editor" | "database";
 
+// Nested translucent strokes form a soft trail. All inherit one linear dash
+// offset, measured in thousandths of the actual rounded perimeter.
+const runningBorder = (
+  <svg className="tab__running-border" aria-hidden="true" focusable="false">
+    {Array.from({ length: 12 }, (_, i) => (
+      <rect key={i} pathLength="1000" strokeDasharray={`0 ${i * 18} ${300 - i * 24} ${700 + i * 6}`}
+        strokeOpacity={0.05 + i * 0.025} />
+    ))}
+  </svg>
+);
+
 export interface WorkspaceTabItem {
   id: string;
   kind: WorkspaceTabKind;
@@ -413,7 +424,7 @@ export function WorkspaceTabStrip({
           tabIndex={0}
         >
           {tab.attention ? <span className="agent-attention-indicator" title="编程智能体需要处理" aria-hidden="true">!</span> : null}
-          {tab.running && (tab.kind === "ssh" || tab.kind === "local") ? <span className="tab__running-border" aria-hidden="true" /> : null}
+          {tab.running && (tab.kind === "ssh" || tab.kind === "local") ? runningBorder : null}
           <TabKindIcon icon={tab.icon} running={tab.running} kind={tab.kind} completed={completedTabs.has(tab.id)} />
           {editingTabId === tab.id ? (
             <input

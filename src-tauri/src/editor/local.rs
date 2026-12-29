@@ -223,6 +223,11 @@ fn read_bytes(path: &Path, allow_large: bool) -> AppResult<(Vec<u8>, File, Metad
     Ok((data, file, after))
 }
 
+pub fn read_pdf(path: &Path) -> AppResult<Vec<u8>> {
+    let (data, _, _) = read_bytes(&canonical_target(path)?, false)?;
+    Ok(data)
+}
+
 pub fn read(
     path: &Path,
     encoding: Option<TextEncoding>,
@@ -517,6 +522,20 @@ fn save_impl(
 mod tests {
     use super::super::text::{LineEnding, TextEncoding};
     use super::*;
+
+    #[test]
+    fn pdf_read_preserves_binary_bytes_and_rejects_oversize_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.PDF");
+        let bytes = b"%PDF-1.7\n%\xff\x00\x80";
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(read_pdf(&path).unwrap(), bytes);
+        File::create(&path)
+            .unwrap()
+            .set_len(text::NORMAL_TEXT_BYTES as u64 + 1)
+            .unwrap();
+        assert_eq!(read_pdf(&path).unwrap_err().code, "editor_large_file");
+    }
 
     fn metadata() -> TextMetadata {
         TextMetadata {

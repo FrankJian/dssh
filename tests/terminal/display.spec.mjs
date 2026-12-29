@@ -65,6 +65,43 @@ test("Windows rapid remount reuses the renderer, then releases it on idle and cl
   expect(result).toEqual([true, false]);
 });
 
+test("ConPTY zoom coalesces redraws and leaves blank footer rows out of history", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+  await mount(page, false, true);
+  await page.evaluate(async () => {
+    term.options.scrollback = 32;
+    await write("\x1b[2J\x1b[H\x1b[?25l");
+    window.historyLines = () => Array.from({ length: term.buffer.active.baseY },
+      (_, row) => term.buffer.active.getLine(row).translateToString(true));
+    window.originalHistory = historyLines();
+    window.repaint = () => write("\x1b[HClaude Code\r\n" + "─".repeat(term.cols)
+      + "\r\n❯\u00a0\x1b[7m \x1b[27m\r\n" + "─".repeat(term.cols)
+      + "\r\nauto mode on\x1b[J\x1b[999;999H");
+    await repaint();
+    sizes.length = 0;
+    for (let i = 0; i < 3; i++) {
+      wheel(-100);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+  });
+  await expect.poll(() => page.evaluate(() => sizes.length)).toBe(1);
+  expect(await page.evaluate(() => fonts)).toEqual([16]);
+  const history = await page.evaluate(() => originalHistory);
+  expect(history.length).toBe(32);
+  expect(await page.evaluate(() => historyLines())).toEqual(history);
+  for (const delta of [100, -100, 100, -100]) {
+    const count = await page.evaluate(async delta => {
+      await repaint();
+      wheel(delta);
+      return sizes.length;
+    }, delta);
+    await expect.poll(() => page.evaluate(() => sizes.length)).toBe(count + 1);
+    expect(await page.evaluate(() => historyLines())).toEqual(history);
+    expect(await page.evaluate(() => term.options.scrollback)).toBe(32);
+  }
+  expect(await page.evaluate(() => data)).toEqual([]);
+});
+
 test("wheel zoom wins over scrollback in both directions and batches a frame", async ({ page }) => {
   await mount(page);
   await page.evaluate(() => wheel(-100));
@@ -670,6 +707,39 @@ for (const gpu of [true, false]) {
     }
   });
 }
+
+test("Claude Code preedit follows the inverse cursor instead of the footer", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Requires Chrome DevTools Protocol");
+  await mount(page, false, true);
+  await page.evaluate(async () => {
+    await write("\x1b[?25l\x1b[2J\x1b[3;1H❯\u00a0\x1b[7m \x1b[27m\x1b[4;1H────\x1b[5;1Hauto mode on\x1b[999C");
+  });
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  const screen = await page.locator(".xterm-screen").boundingBox();
+  const [cols, rows] = await page.evaluate(() => [term.cols, term.rows]);
+  async function checkAnchor(x, y) {
+    for (const selector of [".composition-view.active", ".xterm-helper-textarea"]) {
+      await expect.poll(async () => {
+        const box = await page.locator(selector).boundingBox();
+        return Math.max(Math.abs(box.x - screen.x - x * screen.width / cols),
+          Math.abs(box.y - screen.y - y * screen.height / rows));
+      }, { timeout: 1500 }).toBeLessThan(1);
+    }
+  }
+  await checkAnchor(2, 2);
+  await page.evaluate(() => write("\x1b[3;3H中文\x1b[7m \x1b[27m\x1b[5;50H"));
+  await checkAnchor(6, 2);
+  await page.evaluate(() => write("\x1b[3;10H\x1b[7m \x1b[27m\x1b[5;20H"));
+  await checkAnchor(19, 4);
+  await page.evaluate(() => write("\x1b[3;10H\x1b[K\x1b[?25h\x1b[5;10H"));
+  await checkAnchor(9, 4);
+  await page.evaluate(() => write("\x1b[?25l\x1b[3;7H\x1b[K\x1b[4;1H  \x1b[7m字\x1b[27m\x1b[5;1H────\x1b[6;50H"));
+  await checkAnchor(2, 3);
+  await session.send("Input.insertText", { text: "你" });
+  await expect.poll(() => page.evaluate(() => data)).toEqual(["你"]);
+  await expect(page.locator("[data-ime-caret]")).toHaveCount(0);
+});
 
 test("Claude Code immediate Backspace after a Chinese commit keeps the input order", async ({ page }) => {
   await mount(page);
