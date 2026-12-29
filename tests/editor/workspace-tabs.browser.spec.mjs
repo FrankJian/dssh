@@ -835,22 +835,14 @@ test('connection close is absent on non-SSH tabs and available for a single SSH 
   await expect.poll(() => order(page)).toEqual(['A1', 'editor', 'browser']);
 });
 
-test('connection close uses the shared running-task confirmation and keeps cancelled windows', async ({ page }) => {
+test('connection close ends all selected SSH tabs without prompting for each task', async ({ page }) => {
   await open(page);
   await page.evaluate(() => { window.tabFixture.add('A'); window.tabFixture.add('A'); window.tabFixture.running(['A1', 'A2']); });
   await expect(tabs(page)).toHaveCount(6);
   await tab(page, 'A3').click({ button: 'right' });
   await page.getByRole('menuitem', { name: '关闭当前连接的所有窗口', exact: true }).click();
-  const dialog = page.getByRole('alertdialog', { name: '确认关闭运行中的终端', exact: true });
-  await expect(dialog).toContainText('A1');
-  await expect(dialog.getByRole('button', { name: '保留窗口', exact: true })).toBeFocused();
-  await expect(tab(page, 'A1')).toHaveCount(1);
-  await dialog.getByRole('button', { name: '保留窗口', exact: true }).click();
-  await expect(dialog).toContainText('A2');
-  await expect(tab(page, 'A2')).toHaveCount(1);
-  await dialog.getByRole('button', { name: '关闭并中断任务', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect.poll(() => order(page)).toEqual(['A1', 'B1', 'editor', 'browser']);
+  await expect.poll(() => order(page)).toEqual(['B1', 'editor', 'browser']);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
 });
 
 test('all tabs hide close controls by default and reveal them on hover without shifting the label', async ({ page }) => {
@@ -978,26 +970,33 @@ test('background terminal completion shows a green dot until selected and never 
   await expect(dot).toHaveCount(0);
 });
 
-test('SSH foreground cleanup always requires approval and Escape keeps the tab', async ({ page }) => {
+test('SSH close acts directly for running and idle tabs by click and keyboard', async ({ page }) => {
   await open(page);
-  for (const [theme, width] of [['dark', 1280], ['light', 490]]) {
+  await page.evaluate(() => window.tabFixture.running(['A1']));
+  for (const [id, theme, width] of [['A1', 'dark', 1280], ['B1', 'light', 490]]) {
     await page.setViewportSize({ width, height: 420 });
     await page.evaluate(theme => {
       document.documentElement.dataset.theme = theme;
       window.tabFixture.palette(theme === 'light' ? '#db923d' : null);
-      void window.tabFixture.closeRemote();
     }, theme);
-    const dialog = page.getByRole('alertdialog');
-    await expect(dialog).toContainText('远端清理命令');
-    await expect(dialog.getByRole('button', { name: '保留窗口' })).toBeFocused();
-    await expect(dialog).toBeInViewport({ ratio: 1 });
-    await page.keyboard.press('Tab');
-    await expect(dialog.getByRole('button', { name: '普通断开' })).toBeFocused();
-    await page.keyboard.press('Tab');
-    const confirm = dialog.getByRole('button', { name: '关闭并中断任务' });
-    await expect(confirm).toBeFocused();
-    await page.keyboard.press(theme === 'dark' ? 'Escape' : 'Enter');
-    await expect(dialog).toHaveCount(0);
-    await expect(tab(page, 'A1')).toHaveCount(theme === 'dark' ? 1 : 0);
+    await tab(page, id).click();
+    const button = tab(page, id).getByRole('button', { name: '关闭', exact: true });
+    await expect(button).toHaveAttribute('title', '关闭并结束此终端的前台任务');
+    if (id === 'A1') await button.click();
+    else await button.press('Enter');
+    await expect(tab(page, id)).toHaveCount(0);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
   }
+  await expect.poll(() => order(page)).toEqual(['editor', 'browser']);
+});
+
+test('window exit keeps a single cancellable decision', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { void window.tabFixture.closeWindow(); });
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog.getByRole('button')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: '保留窗口' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tab(page, 'A1')).toHaveCount(1);
 });

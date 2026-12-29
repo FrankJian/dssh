@@ -460,7 +460,7 @@ export function WorkspaceTabStrip({
             }}
             role="button"
             tabIndex={tab.active ? 0 : -1}
-            title="关闭"
+            title={tab.kind === "ssh" && tab.terminalConnected ? "关闭并结束此终端的前台任务" : "关闭"}
           >
             <Icon name="close" height="13" width="13" />
           </span>

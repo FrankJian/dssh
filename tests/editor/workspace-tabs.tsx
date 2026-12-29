@@ -32,10 +32,12 @@ function Fixture() {
   const ordered = order.map(id => ({ ...tabs.find(tab => tab.id === id)!, active: id === active, running: running.has(id), terminalConnected: !disconnected.has(id) }));
   const close = (ids: string[]) => setTabs(current => current.filter(tab => !ids.includes(tab.id)));
   const closeMany = async (items: WorkspaceTabItem[]) => {
-    for (const tab of items) if (await confirmClose([tab.id], tab.title)) close([tab.id]);
+    const ids = items.map(tab => tab.id);
+    const remote = new Set(items.filter(tab => tab.kind === "ssh" && !disconnected.has(tab.id)).map(tab => tab.id));
+    if (await confirmClose(ids, "标签", remote)) close(ids);
   };
   Object.assign(window, { tabFixture: {
-    closeRemote: async () => { if (await confirmClose(["A1"], "A1", () => {})) close(["A1"]); },
+    closeWindow: async () => { if (await confirmClose(["A1"], "应用窗口", new Set(["A1"]), true)) close(["A1"]); },
     add: (connection = "A") => { const id = `${connection}${sequence++}`; setTabs(current => [...current, ssh(id, connection)]); },
     running: (ids: string[]) => setRunning(new Set(ids)),
     disconnected: (ids: string[]) => setDisconnected(new Set(ids)),

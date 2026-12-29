@@ -155,12 +155,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     ["focusTerminal", "工作区", "聚焦当前终端", "从其他面板返回终端。", "j", true, false],
     ["nextTab", "工作区", "下一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowRight", true, false],
     ["previousTab", "工作区", "上一个标签", "按标签排列顺序循环切换，包含 SFTP。", "ArrowLeft", true, false],
-    ["closeTab", "工作区", "关闭当前标签", "关闭整个终端标签或 SFTP；运行中的任务仍需确认。", "w", true, false],
+    ["closeTab", "工作区", "关闭当前标签", "关闭整个终端标签或 SFTP，结束对应 SSH 前台任务。", "w", true, false],
     ["splitHorizontal", "分屏", "左右分屏", "在当前面板旁新建同一主机的终端。", "e", true, false],
     ["splitVertical", "分屏", "上下分屏", "在当前面板下方新建同一主机的终端。", "o", true, false],
     ["nextPane", "分屏", "下一个面板", "按面板排列顺序循环聚焦。", "ArrowRight", false, true],
     ["previousPane", "分屏", "上一个面板", "按面板排列顺序反向聚焦。", "ArrowLeft", false, true],
-    ["closePane", "分屏", "关闭当前面板", "仅关闭当前终端；运行中的任务仍需确认。", "x", true, false],
+    ["closePane", "分屏", "关闭当前面板", "仅关闭当前终端，结束对应 SSH 前台任务。", "x", true, false],
   ] as const).map(([id, category, label, description, key, shift, alt]): ShortcutDefinition => ({
     id, category, label, description, input: "key",
     defaultBinding: id === "nextTab" || id === "previousTab"

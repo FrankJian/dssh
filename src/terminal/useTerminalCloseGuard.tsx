@@ -6,7 +6,7 @@ import { Button } from "../ui/Button";
 export function useTerminalCloseGuard(running: ReadonlySet<string>) {
   const runningRef = useRef(running);
   runningRef.current = running;
-  const disconnect = useRef<(() => void) | undefined>(undefined);
+  const [remoteWindow, setRemoteWindow] = useState(false);
   const [title, setTitle] = useState<string | null>(null);
   const decision = useRef<((confirmed: boolean) => void) | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -42,29 +42,37 @@ export function useTerminalCloseGuard(running: ReadonlySet<string>) {
     };
   }, [decide, title]);
 
-  const confirmClose = useCallback((sessionIds: string[], label: string, allowDisconnect?: () => void): Promise<boolean> => {
+  const confirmClose = useCallback((
+    sessionIds: string[],
+    label: string,
+    directSsh: ReadonlySet<string>,
+    closingWindow = false,
+  ): Promise<boolean> => {
     if (decision.current) return Promise.resolve(false);
-    if (!allowDisconnect && !sessionIds.some((id) => runningRef.current.has(id))) return Promise.resolve(true);
+    // Closing a tab explicitly requests cleanup of its own SSH foreground job.
+    // Keep the separate window-level decision and non-SSH running-task guard.
+    const confirmWindow = closingWindow && directSsh.size > 0;
+    if (!confirmWindow && !sessionIds.some((id) => !directSsh.has(id) && runningRef.current.has(id))) {
+      return Promise.resolve(true);
+    }
     return new Promise((resolve) => {
       decision.current = resolve;
-      disconnect.current = allowDisconnect;
+      setRemoteWindow(confirmWindow);
       setTitle(label);
     });
   }, []);
 
-  const remote = !!disconnect.current;
   const closeDialog = title === null ? null : createPortal(
     <div className="profile-editor-backdrop" role="presentation">
       <section aria-label="确认关闭运行中的终端" aria-modal="true" className="detached-close-dialog" role="alertdialog">
-        <header className="profile-editor__topbar"><h2>{remote ? "关闭 SSH 终端？" : "任务仍在运行"}</h2></header>
+        <header className="profile-editor__topbar"><h2>{remoteWindow ? "关闭工作区？" : "任务仍在运行"}</h2></header>
         <div className="detached-close-dialog__body">
-          {remote
-            ? <p>“关闭并中断任务”会运行远端清理命令，必要时强制结束“{title}”的前台任务和登录 Shell。普通断开可能留下前台任务或中断后台作业。</p>
+          {remoteWindow
+            ? <p>“{title}”将关闭工作区内的终端，并运行远端清理命令结束 SSH 前台任务。是否继续？</p>
             : <p>“{title}”中有任务正在运行，关闭会中断任务。是否继续关闭？</p>}
           <footer className="s3-dialog-actions">
             <button className="button button--secondary" onClick={() => decide(false)} ref={cancelRef} type="button">保留窗口</button>
-            {remote && <Button onClick={() => { disconnect.current?.(); decide(true); }} variant="secondary">普通断开</Button>}
-            <Button onClick={() => decide(true)} variant="primary">关闭并中断任务</Button>
+            <Button onClick={() => decide(true)} variant="primary">关闭</Button>
           </footer>
         </div>
       </section>

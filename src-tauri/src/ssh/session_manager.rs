@@ -1299,7 +1299,7 @@ async fn stop_session_worker(handle: &SessionHandle, cleanup_foreground: bool) -
             if cleanup_foreground && refused.await.is_ok() {
                 return Err(AppError::new(
                     "foreground_unverified",
-                    "无法核实前台任务已结束，未主动挂断。请检查远端任务，或选择普通断开。",
+                    "无法确认前台任务已结束，已保留终端。请检查任务后重试，或在终端中输入 exit 退出。",
                 ));
             }
             let completion = closed

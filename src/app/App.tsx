@@ -1363,7 +1363,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
 
   async function closeTerminalSessions(sessionIds: string[], title: string) {
     const remote = remoteCleanupTargets(sessionIds);
-    if (!await confirmClose(sessionIds, title, remote.size ? () => remote.clear() : undefined)) return false;
+    if (!await confirmClose(sessionIds, title, remote)) return false;
     try {
       await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id))));
       return true;
@@ -1965,7 +1965,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
       const prepared = await prepareEditorWindowClose({
         editors: closeHandles(),
         allowed: () => !editorLocked.current && editorTabsRef.current.map((tab) => tab.id).join("\n") === tabIds && exitSessionIds.current.join("\n") === sessionIds.join("\n"),
-        confirmTerminals: () => confirmClose(sessionIds, title, remote.size ? () => remote.clear() : undefined),
+        confirmTerminals: () => confirmClose(sessionIds, title, remote, true),
         commit: async () => {
           await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id))));
           for (const tab of editorTabs) await closeEditorWorkspace(tab.workspace.id);
