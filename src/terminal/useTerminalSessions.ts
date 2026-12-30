@@ -11,7 +11,7 @@ import { LazyTerminalView } from "./LazyTerminalView";
 import { OFFLINE_TERMINAL_MODES } from "./terminalRecovery";
 import { TerminalCommandActivityTracker, type CommandActivity } from "./commandActivity";
 import { TerminalTargetTracker, type JumpServerSftpTarget } from "./terminalTarget";
-import { hasTerminalInstance, pruneTerminals, showTerminalOutputPaused, clearTerminalOutputPaused, replaceTerminalOutput } from "./terminalRegistry";
+import { hasTerminalInstance, pruneTerminals, showTerminalOutputPaused, clearTerminalOutputPaused, replaceTerminalOutput } from "./terminalInstances";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "../ui/ToastHost";
 import {
@@ -165,16 +165,14 @@ export function useTerminalSessions(
     appendToBacklog(backlog, data);
 
     const listeners = listenersRef.current.get(sessionId);
-    const consumption: (void | Promise<void>)[] = [];
-    if (listeners) {
-      for (const listener of listeners) {
-        consumption.push(listener(data));
-      }
+    let consumed: Promise<void> | undefined;
+    if (listeners?.size === 1) {
+      for (const listener of listeners) consumed = listener(data) || undefined;
+    } else if (listeners?.size) {
+      consumed = Promise.all(Array.from(listeners, listener => listener(data))).then(() => {});
     }
-    const consumed = Promise.all(consumption).then(() => {});
-    // Local lifecycle messages do not have an ACK caller; still observe their
-    // rejection. The live caller receives the original promise and reports it.
-    void consumed.catch(() => {});
+    // Lifecycle messages have no ACK caller. Keep the original rejection for live output.
+    void consumed?.catch(() => {});
     return { activity, consumed };
   }, [targetTrackerForSession, trackerForSession, updateCommandActivity]);
 
@@ -300,7 +298,7 @@ export function useTerminalSessions(
       .then(async (allSessions) => {
         if (!mounted) return;
         const initialIds = initialSessionIdsRef.current;
-        const detached = initialIds ? [] : await listDetachedWorkspaces();
+        const detached = initialIds || !allSessions.length ? [] : await listDetachedWorkspaces();
         if (!mounted) return;
         const otherIds = new Set(detached.flatMap(workspaceSessionIds));
         const loadedSessions = allSessions.filter((session) => initialIds ? initialIds.includes(session.id) : !otherIds.has(session.id));

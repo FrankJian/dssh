@@ -366,6 +366,8 @@ impl DetachedWorkspaceManager {
                 ));
             }
         };
+        #[cfg(windows)]
+        crate::webview_memory::install(&window);
         let _ = app_handle.emit(DETACHED_WORKSPACE_UPDATED_EVENT, &workspace);
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed)

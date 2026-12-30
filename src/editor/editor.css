@@ -482,6 +482,7 @@
 .editor-image-preview:focus-visible { outline: 1px solid var(--accent-border); outline-offset: -1px; }
 
 .editor-pdf {
+  container: editor-pdf / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -509,6 +510,10 @@
 .editor-pdf__toolbar .button,
 .editor-pdf__toolbar .icon-button { min-height: 28px; padding: var(--space-1) var(--space-2); font-size: inherit; }
 .editor-pdf__toolbar .icon-button { width: 28px; height: 28px; padding: 5px; }
+@container editor-pdf (max-width: 380px) {
+  .editor-pdf__toolbar, .editor-pdf__toolbar > div { column-gap: 0; }
+  .editor-pdf__toolbar .button { padding-inline: var(--space-1); }
+}
 .editor-pdf__toolbar [aria-pressed="true"] { color: var(--accent-strong); background: var(--bg-selected); }
 .editor-pdf__toolbar input {
   width: 5ch;

@@ -18,7 +18,7 @@ test("small chunks compact without losing order or retaining evicted strings", (
   for (let index = 0; index < limit * 3; index++) appendToBacklog(backlog, String(index % 10));
   assert.equal(backlog.length, limit);
   assert.equal(readBacklog(backlog), "0123456789".repeat(limit / 10));
-  assert.ok(backlog.chunks.length < limit * 2 + 1024);
+  assert.ok(backlog.chunks.length < 2048);
   assert.ok(backlog.chunks.slice(0, backlog.head).every((chunk) => chunk === ""));
 });
 
@@ -29,4 +29,22 @@ test("empty writes and oversized chunks preserve whole input", () => {
   assert.equal(readBacklog(backlog), initial);
   appendToBacklog(backlog, "z".repeat(limit));
   assert.equal(readBacklog(backlog), "z".repeat(limit));
+});
+
+test("packed history evicts exactly the same mixed fragments independently per session", () => {
+  const sessions = Array.from({ length: 4 }, () => ({ backlog: createBacklog(), raw: [], length: 0, head: 0 }));
+  for (let i = 0; i < 80000; i++) {
+    const session = sessions[i % sessions.length];
+    const chunk = i % 1201 === 0 ? "Z".repeat(4096) : i % 11 === 0 ? "😀\x1b[31m" : "中".repeat(1 + i % 71);
+    appendToBacklog(session.backlog, chunk);
+    session.raw.push(chunk);
+    session.length += chunk.length;
+    while (session.length - session.raw[session.head].length >= limit) {
+      session.length -= session.raw[session.head++].length;
+    }
+    if (i % 997 === 0 || i >= 79996) {
+      assert.equal(session.backlog.length, session.length);
+      assert.equal(readBacklog(session.backlog), session.raw.slice(session.head).join(""));
+    }
+  }
 });

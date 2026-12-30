@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { mockWindows, mockIPC } from "@tauri-apps/api/mocks";
 import { LazyTerminalView } from "../../src/terminal/LazyTerminalView";
-import { hasTerminalInstance, restoreTerminalSnapshot, serializeTerminal } from "../../src/terminal/terminalRegistry";
+import { hasTerminalInstance, restoreTerminalSnapshot, serializeTerminal } from "../../src/terminal/terminalInstances";
 import { lazyFeature } from "../../src/ui/lazyFeature";
 import type { TerminalOutputListener } from "../../src/terminal/useTerminalSessions";
 import { Button } from "../../src/ui/Button";

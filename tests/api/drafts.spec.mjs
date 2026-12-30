@@ -71,6 +71,7 @@ test('a late save and pending close cannot overwrite tabs after a document reloa
  const external=JSON.stringify({version:3,collections:[collection],requests:[{id:'external',collection:'Disk',folder:'',name:'External request',method:'GET',url:'https://external.test',params:[],headers:[],body:'',bodyType:'none',expectedStatus:'',contains:'',preScript:'',postScript:'',tests:'',docs:''}],environments:[]});
  await page.addInitScript(({initial,external})=>{window.__TAURI_INTERNALS__={invoke:async(command,args)=>{
   if(command==='api_open_collection_file')return {id:'file',name:'test.json',text:initial,version:'1'};
+  if(command==='api_collection_file_version')return '9';
   if(command==='api_reload_collection_file')return {id:'file',name:'test.json',text:external,version:'9'};
   if(command==='api_save_collection_file')return new Promise(resolve=>{window.finishOldSave=()=>resolve({id:'file',name:'test.json',text:args.request.text,version:'2'});});return null;
  }};},{initial,external});

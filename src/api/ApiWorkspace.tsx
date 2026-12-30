@@ -31,7 +31,7 @@ import {ScopeEditor, CodeActions} from './ScopeEditor';
 import {loadDocument, scope, type Collection, type Environment, type Scope} from './workspaceDocument';
 import {execute, preview} from './execution';
 import {CODE_TARGETS, generateCode, queryJson} from './codegen';
-import {openApiCollectionFile,reloadApiCollectionFile,type DiskDocument} from '../services/apiStorage';
+import {apiCollectionFileVersion,openApiCollectionFile,reloadApiCollectionFile,type DiskDocument} from '../services/apiStorage';
 import {exportOpenApi} from './openapi';
 import {importFile} from './importers';
 import './api.css';
@@ -173,11 +173,11 @@ export default function ApiWorkspace({sidebarVisible=true,active=true}:{sidebarV
     setRequests(doc.requests);setCollections(doc.collections);setEnvironments(doc.environments);setSelected(doc.requests[0]?.id??'');setEnvironmentId(doc.activeEnvironment===undefined?doc.environments[0]?.id??'':doc.environments.find(e=>e.name===doc.activeEnvironment)?.id??'');setRuntime({});setResults({});setAuth({});setAttachments({});setNetwork({});setGenerated('');
   };
   useEffect(()=>{
-    if(!disk||!active)return;
+    if(!disk||!active||diskChanged)return;
     let alive=true;let pending=false;
-    const timer=setInterval(()=>{if(pending||document.hidden)return;pending=true;void reloadApiCollectionFile(disk.id).then(next=>{if(alive&&next.version!==disk.version)setDiskChanged(true);}).catch(()=>{if(alive)setDiskChanged(true);}).finally(()=>{pending=false;});},3000);
+    const timer=setInterval(()=>{if(pending||document.hidden)return;pending=true;void apiCollectionFileVersion(disk.id).then(version=>{if(alive&&version!==disk.version)setDiskChanged(true);}).catch(()=>{if(alive)setDiskChanged(true);}).finally(()=>{pending=false;});},3000);
     return()=>{alive=false;clearInterval(timer);};
-  },[disk?.id,disk?.version,active]);
+  },[disk?.id,disk?.version,active,diskChanged]);
   const appendDocument=(doc:ReturnType<typeof loadDocument>)=>{
     const names=new Set(collections.map(c=>c.name));for(const c of doc.collections){const original=c.name;let suffix=2;while(names.has(c.name))c.name=`${original} (${suffix++})`;names.add(c.name);for(const r of doc.requests)if(r.collection===original)r.collection=c.name;}
     setRequests(current=>[...current,...doc.requests]);setCollections(current=>[...current,...doc.collections]);setEnvironments(current=>[...current,...doc.environments]);setAutomaticRequests(current=>[...current,...doc.requests.map(request=>request.id)]);if(doc.requests[0])openRequest(doc.requests[0].id);

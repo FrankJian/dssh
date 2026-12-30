@@ -123,9 +123,11 @@ function PdfView({ path, provider, reload }: Omit<PdfProps, "enabled"> & { reloa
         <IconButton label="缩小 PDF" disabled={scale <= 25} onClick={() => resize(-25)}><Icon name="minus" /></IconButton>
         <Button variant="ghost" title="恢复原始大小" onClick={() => setZoom(100)}>{scale}%</Button>
         <IconButton label="放大 PDF" disabled={scale >= 400} onClick={() => resize(25)}><Icon name="plus" /></IconButton>
-        <Button variant="ghost" aria-pressed={zoom === null} onClick={() => setZoom(null)}>适应宽度</Button>
       </div>
-      <IconButton label="重新加载 PDF" onClick={reload}><Icon name="refreshCw" /></IconButton>
+      <div>
+        <Button variant="ghost" aria-pressed={zoom === null} onClick={() => setZoom(null)}>适应宽度</Button>
+        <IconButton label="重新加载 PDF" onClick={reload}><Icon name="refreshCw" /></IconButton>
+      </div>
     </div>}
     <div className="editor-pdf__viewport" tabIndex={0} ref={viewport} aria-label="PDF 页面" aria-busy={busy && !error}
       onKeyDown={event => {

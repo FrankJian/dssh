@@ -54,7 +54,7 @@ test("Windows rapid remount reuses the renderer, then releases it on idle and cl
   test.skip(!gpu, "No WebGL renderer available");
   await expect.poll(() => page.evaluate(() => term.element.querySelectorAll(".xterm-screen canvas").length)).toBe(0);
   const result = await page.evaluate(async () => {
-    const { releaseTerminal } = await import("/src/terminal/terminalRegistry.ts");
+    const { releaseTerminal } = await import("/src/terminal/terminalInstances.ts");
     handle.attach(pane, true);
     const screen = term.element.querySelector(".xterm-screen");
     const canvas = screen.querySelector("canvas");
@@ -756,4 +756,18 @@ test("Claude Code immediate Backspace after a Chinese commit keeps the input ord
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", keyCode: 8, bubbles: true, cancelable: true }));
   });
   await expect.poll(() => page.evaluate(() => data), { timeout: 1000 }).toEqual(["中文", "\x7f"]);
+});
+
+test("the first view loads the renderer on demand and consumes its saved snapshot", async ({ page }) => {
+  const modules = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.endsWith("/terminal/terminalRegistry.ts")) modules.push(request.url());
+  });
+  await page.goto("/tests/startup/index.html");
+  const open = page.getByRole("button", { name: "首次打开模拟终端" });
+  await expect(open).toBeVisible();
+  expect(modules).toHaveLength(0);
+  await open.click();
+  await expect(page.getByLabel("引擎加载状态")).toContainText("快照恢复 true");
+  expect(modules).toHaveLength(1);
 });

@@ -79,6 +79,7 @@ block2 = "0.6.2"
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_System_WinRT", "Win32_Security", "Win32_System_JobObjects"] }
 
 [patch.crates-io]

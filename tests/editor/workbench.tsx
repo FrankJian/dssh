@@ -33,11 +33,17 @@ if (nativeMenuFixture) Object.assign(globalThis, { isTauri: true });
 const imageExports: number[][] = [];
 const imageSave = { mode: "save" as "save" | "cancel" | "error" };
 const imageResponses = new Map<string, string>(); const imageReads: string[] = [];
+const pdfFiles = new Map<string, ArrayBuffer>();
 const nativeSelection: { path: string | null; fail: boolean; calls: Array<{ directory?: boolean }>; commands: string[]; folders: string[] } = { path: null, fail: false, calls: [], commands: [], folders: [] };
 if (localEntry) {
   mockWindows("main");
   mockIPC((command, args) => {
     nativeSelection.commands.push(command);
+    if (command === "editor_read_pdf" && args?.workspaceId === workspace.id) {
+      const bytes = pdfFiles.get(String(args.path));
+      if (!bytes) throw new Error("Missing PDF fixture");
+      return bytes.slice(0);
+    }
     if (command === "plugin:dialog|open") {
       nativeSelection.calls.push(args?.options as { directory?: boolean });
       if (nativeSelection.fail) throw new Error("合成文件选择失败");
@@ -118,7 +124,7 @@ const fileOperationsApi: FileOperationsApi = {
   },
 };
 const monaco = await loadMonaco();
-const api = { provider, listGates, writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
+const api = { provider, pdfFiles, listGates, writeFailure, imageExports, imageSave, imageResponses, imageReads, visibility: null as ((value: boolean) => void) | null, detachRequests: 0, commandRequests: 0, exitReplies, exitCommits, nativeMenuContexts, nativeMenuModels, nativeSelection, chooseLocalEditorPath, palette: null as ReturnType<typeof useAppPalette> | null, handoff: null as ((value: boolean) => void) | null, restart: null as ((state: EditorLayoutReference) => void) | null, ready: [] as boolean[], directories, settings: null as EditorSettings | null, mutationCalls, searchInWorker, files, reads, writes, monaco, handle: null as EditorWorkbenchHandle | null, lock: null as ((value: boolean) => void) | null, closeResult: null as boolean | null };
 Object.assign(window, { workbenchFixture: api });
 function Fixture() {
   api.palette = useAppPalette();

@@ -43,7 +43,6 @@ import { isRdpProfile, isJumpServerProfile, isSmbProfile, jumpServerConnectionPr
 import { startRdpSession, closeRdpSession, focusRdpSession, saveRdpProfile, deleteRdpProfile } from "../services/rdpService";
 import { RdpDeleteDialog } from "../rdp/RdpDeleteDialog";
 import "../rdp/rdp.css";
-import { BrowserWindow, BrowserWorkspace } from "../browser/BrowserWindow";
 import { openBrowser, closeBrowserTab, detachBrowserTab, renameBrowserTab } from "../services/browserService";
 import { useBrowserTabs } from "../browser/useBrowserTabs";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
@@ -87,7 +86,7 @@ import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { TerminalSessionMenu } from "../terminal/TerminalSessionMenu";
 import { TerminalTransferNotice } from "../terminal/TerminalTransferNotice";
 import { TerminalTransferConflictDialog } from "../terminal/TerminalTransferConflictDialog";
-import { focusTerminalSession, releaseTerminal, restoreTerminalSnapshot, terminalSize } from "../terminal/terminalRegistry";
+import { focusTerminalSession, releaseTerminal, restoreTerminalSnapshot, terminalSize } from "../terminal/terminalInstances";
 import { paneSessionIds, usePaneLayout, type SplitDir } from "../terminal/usePaneLayout";
 import { useTerminalSessions } from "../terminal/useTerminalSessions";
 import { CommandCompletionNotices, type CommandCompletionNoticeHandle } from "../terminal/CommandCompletionNotices";
@@ -146,6 +145,8 @@ import {
 import { Button } from "../ui/Button";
 import { lazyFeature } from "../ui/lazyFeature";
 
+const BrowserWindow = lazyFeature("浏览器", async () => ({ default: (await import("../browser/BrowserWindow")).BrowserWindow }));
+const BrowserWorkspace = lazyFeature("浏览器", async () => ({ default: (await import("../browser/BrowserWindow")).BrowserWorkspace }));
 const SessionManager = lazyFeature("连接管理", async () => ({ default: (await import("../ssh/SessionManager")).SessionManager }));
 const ToolsWorkspace = lazyFeature("工具", async () => ({ default: (await import("../tools/ToolsWorkspace")).ToolsWorkspace }));
 const SftpConnectionSidebar = lazyFeature("SFTP 连接", async () => ({ default: (await import("../sftp/SftpConnectionSidebar")).SftpConnectionSidebar }));
@@ -349,7 +350,6 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     };
   }, []);
   const aiConfig = useAiConfig();
-  const aiChat = useAiChat(windowLabel);
   const assistantDock = useAssistantDock();
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(() =>
     loadPanelWidth(RIGHT_PANEL_WIDTH_KEY, RIGHT_PANEL_WIDTH_DEFAULT),
@@ -389,6 +389,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   const { setThemeMode, themeMode } = useTheme();
   const { paletteColor, setPaletteColor, palettePreset, setPalettePreset } = useAppPalette();
   const appLock = useAppLock();
+  const aiChat = useAiChat(windowLabel, rightPanel === "assistant" && appLock.status?.locked === false);
   const windowsMain = isWindows && windowLabel === "main" && isTauri();
   const canReveal = appLock.status !== null || appLock.readFailed;
   const revealed = useRef(document.documentElement.dataset.startupShown === "true");
@@ -839,10 +840,12 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     });
   }
 
-  // Terminal wallpaper: the chosen file is read once into a data URL and handed
-  // to CSS. An unreadable/removed file silently falls back to no background.
+  // Keep the path in preferences, but only retain the image while it has a consumer.
   const [terminalBgDataUrl, setTerminalBgDataUrl] = useState<string | null>(null);
   const terminalWallpaperGlassSupported = supportsTerminalWallpaperGlass();
+  const wallpaperPath = appLock.status?.locked === false
+    && (isSettingsOpen || (sessions.length > 0 && terminalBgGlassEnabled && terminalWallpaperGlassSupported))
+    ? terminalBgImage : "";
   const hasTerminalWallpaper = (
     Boolean(terminalBgDataUrl)
     && terminalBgGlassEnabled
@@ -852,10 +855,10 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
   useEffect(() => {
     let cancelled = false;
     setTerminalBgDataUrl(null);
-    if (!terminalBgImage) {
+    if (!wallpaperPath) {
       return;
     }
-    void readImageDataUrl(terminalBgImage)
+    void readImageDataUrl(wallpaperPath)
       .then((url) => {
         if (!cancelled) setTerminalBgDataUrl(url);
       })
@@ -865,7 +868,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     return () => {
       cancelled = true;
     };
-  }, [terminalBgImage]);
+  }, [wallpaperPath]);
 
   useEffect(() => {
     const root = document.documentElement;

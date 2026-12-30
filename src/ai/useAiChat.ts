@@ -59,7 +59,13 @@ function updateTool(items: ChatItem[], itemId: string | undefined, patch: Partia
 
 const ACTIVE_CONVERSATION_KEY = "dssh.ai.activeConversation";
 
-export function useAiChat(windowLabel: string) {
+export function useAiChat(windowLabel: string, visible = true) {
+  // Once opened, keep the same history and event stream across panel switches.
+  // Closing a panel during loading must not discard drafts or restart the read.
+  const [historyRequested, setHistoryRequested] = useState(visible);
+  useEffect(() => {
+    if (visible) setHistoryRequested(true);
+  }, [visible]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const conversationsRef = useRef<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -135,6 +141,7 @@ export function useAiChat(windowLabel: string) {
   }, [persist, replace, setConversationError]);
 
   useEffect(() => {
+    if (!historyRequested) return;
     let disposed = false;
     setLoading(true);
     setError(null);
@@ -142,6 +149,8 @@ export function useAiChat(windowLabel: string) {
     loadingRef.current ??= listAiConversations().then(async (items) => items.length ? items : [await createAiConversation()]);
     void loadingRef.current.then((stored) => {
       if (disposed) return;
+      // Release the raw IPC result once normalized.
+      loadingRef.current = null;
       const next = stored.map(normalizeConversation);
       replace(next);
       const previous = windowLabel === "main" ? localStorage.getItem(ACTIVE_CONVERSATION_KEY) : null;
@@ -153,7 +162,7 @@ export function useAiChat(windowLabel: string) {
       setError(formatError(cause, "无法加载 AI 会话。"));
     }).finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
-  }, [loadRevision, replace, windowLabel]);
+  }, [historyRequested, loadRevision, replace, windowLabel]);
 
   const updateItems = useCallback((id: string, change: (items: ChatItem[]) => ChatItem[]) => {
     update(id, (current) => ({ ...current, items: change(current.items) }));

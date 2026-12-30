@@ -1963,11 +1963,11 @@ async fn connect_and_run(
             }
         }
 
-        let flush_wait = if sink.has_pending() {
-            OUTPUT_FLUSH_INTERVAL
-        } else {
-            Duration::from_secs(3600)
-        };
+        let flush_wait = sink.flush_wait().unwrap_or(Duration::from_secs(3600));
+        if flush_wait.is_zero() {
+            sink.flush();
+            continue;
+        }
         let timer_wait = transfer
             .as_ref()
             .map(|active| {
@@ -3568,6 +3568,15 @@ fn run_local_session(
         .map_err(local_terminal_error)?;
     let mut writer = pair.master.take_writer().map_err(local_terminal_error)?;
     let sink = OutputSink::new(app_handle.clone(), session_id.clone(), output.clone());
+    // A blocking PTY reader cannot flush the last bytes of a burst itself.
+    // An unpark token survives the race between checking the queue and parking.
+    let flushing = Arc::new(AtomicBool::new(true));
+    let flusher_running = flushing.clone();
+    let flusher_sink = sink.clone();
+    let flusher_thread = thread::spawn(move || {
+        flusher_sink.run_local_flusher(&flusher_running);
+    });
+    let flusher = flusher_thread.thread().clone();
     let read_sink = sink.clone();
     let reader_thread = thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
@@ -3577,26 +3586,12 @@ fn run_local_session(
                 Ok(0) => break,
                 Ok(size) => {
                     let text = decode_with_carry(&mut utf8_carry, &buffer[..size]);
-                    read_sink.push(&text);
+                    read_sink.push_with_waker(&text, Some(&flusher));
                 }
                 Err(_) => break,
             }
         }
         read_sink.flush();
-    });
-
-    // The PTY read blocks, so the reader cannot close its own coalescing window:
-    // the tail of a burst is usually the shell prompt, which would otherwise sit
-    // buffered until the user types again. This ticker closes it instead, and
-    // stops as soon as the session tears down.
-    let flushing = Arc::new(AtomicBool::new(true));
-    let flusher_running = flushing.clone();
-    let flusher_sink = sink.clone();
-    let flusher_thread = thread::spawn(move || {
-        while flusher_running.load(Ordering::Relaxed) {
-            thread::sleep(OUTPUT_FLUSH_INTERVAL);
-            flusher_sink.flush();
-        }
     });
 
     emit_status(&app_handle, &session_id, SessionStatus::Connected, None);
@@ -3671,7 +3666,8 @@ fn run_local_session(
     // Some detached jobs can retain a slave descriptor. A reader owns only
     // output state and may finish independently; it must not block close ack.
     drop(reader_thread);
-    flushing.store(false, Ordering::Relaxed);
+    flushing.store(false, Ordering::Release);
+    flusher_thread.thread().unpark();
     let _ = flusher_thread.join();
     // Drain the old PTY before reporting its final status. A reader retained
     // by a detached job must not write into a replacement shell's history.
@@ -4130,6 +4126,15 @@ impl PendingOutput {
                 .is_none_or(|last| last.elapsed() >= OUTPUT_FLUSH_INTERVAL)
     }
 
+    fn flush_wait(&self) -> Option<Duration> {
+        if self.text.is_empty() {
+            return None;
+        }
+        Some(self.last_flush.map_or(Duration::ZERO, |last| {
+            OUTPUT_FLUSH_INTERVAL.saturating_sub(last.elapsed())
+        }))
+    }
+
     fn take(&mut self) -> Option<String> {
         if self.text.is_empty() {
             return None;
@@ -4183,22 +4188,38 @@ impl OutputSink {
     /// Buffer a decoded chunk, emitting immediately when the burst is already
     /// large or the coalescing window has elapsed.
     fn push(&self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        let ready = match self.pending.lock() {
-            Ok(mut pending) => pending.push(text),
-            Err(_) => return,
-        };
-        if ready {
-            self.flush();
+        self.push_with_waker(text, None);
+    }
+
+    fn run_local_flusher(&self, running: &AtomicBool) {
+        while running.load(Ordering::Acquire) {
+            match self.flush_wait() {
+                None => thread::park(),
+                Some(wait) if wait.is_zero() => self.flush(),
+                Some(wait) => thread::park_timeout(wait),
+            }
         }
     }
 
-    fn has_pending(&self) -> bool {
-        self.pending
-            .lock()
-            .is_ok_and(|pending| !pending.text.is_empty())
+    fn push_with_waker(&self, text: &str, waker: Option<&thread::Thread>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Ok(mut pending) = self.pending.lock() {
+            let was_empty = pending.text.is_empty();
+            if pending.push(text) {
+                self.emit_pending(&mut pending);
+            } else if was_empty
+                && !pending.text.is_empty()
+                && let Some(thread) = waker
+            {
+                thread.unpark();
+            }
+        }
+    }
+
+    fn flush_wait(&self) -> Option<Duration> {
+        self.pending.lock().ok()?.flush_wait()
     }
 
     /// Emit everything buffered so far as a single event.
@@ -5759,6 +5780,57 @@ mod tests {
 
         std::thread::sleep(OUTPUT_FLUSH_INTERVAL * 2);
         assert!(pending.push("later"));
+    }
+
+    #[test]
+    fn local_flusher_wakes_for_tail_and_finish_blocks_late_reader() {
+        let (handle, _rx, _closed) = interactive_test_session();
+        *handle.output.lock().unwrap() = Default::default();
+        let sink = super::OutputSink {
+            session_id: "pty".into(),
+            output: handle.output.clone(),
+            output_changed: None,
+            pending: Arc::default(),
+            delivery: handle.output_delivery.clone(),
+        };
+        let running = Arc::new(super::AtomicBool::new(true));
+        let worker = {
+            let sink = sink.clone();
+            let running = running.clone();
+            std::thread::spawn(move || sink.run_local_flusher(&running))
+        };
+        sink.push_with_waker("first", Some(worker.thread()));
+        sink.push_with_waker("tail", Some(worker.thread()));
+        let start = std::time::Instant::now();
+        while sink.flush_wait().is_some() && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(OUTPUT_FLUSH_INTERVAL);
+        }
+        running.store(false, super::Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap();
+        assert_eq!(sink.output.lock().unwrap().snapshot(), "firsttail");
+        sink.pending.lock().unwrap().text.push_str("final");
+        sink.finish();
+        sink.push_with_waker("late", None);
+        sink.flush();
+        assert_eq!(sink.output.lock().unwrap().snapshot(), "firsttailfinal");
+    }
+
+    #[test]
+    fn output_deadline_is_absent_when_idle_and_does_not_reset_on_append() {
+        let mut pending = PendingOutput::default();
+        assert_eq!(pending.flush_wait(), None);
+        pending.push("first");
+        pending.take();
+        assert_eq!(pending.flush_wait(), None);
+        pending.push("tail");
+        let wait = pending.flush_wait().unwrap();
+        pending.push("more");
+        assert!(pending.flush_wait().unwrap() <= wait);
+        pending.last_flush = Some(std::time::Instant::now() - OUTPUT_FLUSH_INTERVAL);
+        assert_eq!(pending.flush_wait(), Some(std::time::Duration::ZERO));
+        assert_eq!(pending.take().as_deref(), Some("tailmore"));
+        assert_eq!(pending.flush_wait(), None);
     }
 
     #[test]

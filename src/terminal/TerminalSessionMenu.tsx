@@ -1,4 +1,4 @@
-import { restoreTerminalCursor } from "./terminalRegistry";
+import { restoreTerminalCursor } from "./terminalInstances";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TerminalSession } from "../models";

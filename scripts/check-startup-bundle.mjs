@@ -5,6 +5,8 @@ import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 const reportPath = process.argv[2];
 const forbidden = [
+  /\/src\/browser\/BrowserWindow\.tsx$/,
+  /\/src\/terminal\/(terminalRegistry|terminalSearchHit)\.ts$/,
   /\/node_modules\/.*\/(@xterm|monaco-editor)\//,
   /\/src\/(editor\/EditorWorkbench|settings\/SettingsDialog|sftp\/FileBrowser|sftp\/RemoteFileTree|s3\/S3ObjectBrowser|ai\/AiChat)\.tsx$/,
   /\/src\/(ssh\/SessionManager|tools\/ToolsWorkspace|sftp\/SftpConnectionSidebar|s3\/S3ProfileSidebar|terminal\/PortForwardDialog)\.tsx$/,

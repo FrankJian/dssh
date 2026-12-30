@@ -180,6 +180,19 @@ pub async fn api_open_collection_file(
     .map_err(|_| failure("api_storage", "打开集合任务失败。"))?
 }
 #[tauri::command]
+pub async fn api_collection_file_version(
+    window: WebviewWindow,
+    storage: State<'_, ApiStorage>,
+    id: String,
+) -> AppResult<String> {
+    unlocked(&window)?;
+    let path = storage.file(window.label(), &id)?;
+    tauri::async_runtime::spawn_blocking(move || read_file(&path).map(|(_, version)| version))
+        .await
+        .map_err(|_| failure("api_storage", "读取集合任务失败。"))?
+}
+
+#[tauri::command]
 pub async fn api_reload_collection_file(
     window: WebviewWindow,
     storage: State<'_, ApiStorage>,

@@ -9,13 +9,15 @@ test("PDF file opens as a read-only paged document, fits, reloads and closes", a
   await page.evaluate(data => {
     const f = window.workbenchFixture;
     f.nativeSelection.path = "/root/manual.PDF";
-    f.provider.pdf = async () => new Uint8Array(data);
+    f.pdfFiles.set(f.nativeSelection.path, new Uint8Array(data).buffer);
   }, [...bytes]);
   await page.getByRole("toolbar", { name: "编辑器工具栏" }).getByRole("button", { name: "文件", exact: true }).click();
   await page.getByRole("menuitem", { name: "打开文件", exact: true }).click();
   const preview = page.getByRole("region", { name: "PDF 预览" });
   const first = preview.getByRole("img", { name: "PDF 第 1 页" });
   await expect(first).toBeVisible({ timeout: 12000 });
+  await expect(page.locator(".editor-statusbar")).toHaveText("PDF · 只读");
+  expect(await page.evaluate(() => window.workbenchFixture.nativeSelection.commands)).toContain("editor_read_pdf");
   const initial = await first.boundingBox();
   await expect(preview.getByRole("button", { name: "上一页" })).toBeDisabled();
   await expect(page.locator('.editor-group button[aria-label="保存当前文件"]')).toBeDisabled();
@@ -30,15 +32,24 @@ test("PDF file opens as a read-only paged document, fits, reloads and closes", a
   await input.press("Enter");
   await expect(first).toBeVisible();
   await preview.getByRole("button", { name: "放大 PDF" }).click();
-  await expect.poll(async () => (await first.boundingBox()).width).toBeGreaterThan(initial.width);
+  await expect.poll(async () => (await first.boundingBox())?.width ?? 0).toBeGreaterThan(initial.width);
   await preview.getByRole("button", { name: "适应宽度" }).click();
-  await expect.poll(async () => (await first.boundingBox()).width).toBe(initial.width);
+  await expect.poll(async () => (await first.boundingBox())?.width).toBe(initial.width);
   await preview.getByRole("button", { name: "重新加载 PDF" }).click();
+  await expect(first).toBeVisible();
+  const snapshot = await page.evaluate(() => window.workbenchFixture.handle.snapshot());
+  expect(snapshot.layout.documents).toEqual(["/root/manual.PDF"]);
+  await page.evaluate(state => window.workbenchFixture.restart(state), snapshot);
+  await expect.poll(() => page.evaluate(() => window.workbenchFixture.ready.at(-1))).toBe(true);
+  await expect(first).toBeVisible();
+  await page.evaluate(() => window.workbenchFixture.lock(true));
+  await expect(preview).toHaveCount(0);
+  await page.evaluate(() => window.workbenchFixture.lock(false));
   await expect(first).toBeVisible();
   for (const [width, theme] of [[1280, "light"], [560, "dark"]]) {
     await page.setViewportSize({ width, height: 760 });
     await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
-    await expect.poll(() => preview.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.querySelector("canvas").clientWidth <= el.clientWidth)).toBe(true);
+    await expect.poll(() => preview.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.querySelector("canvas")?.clientWidth <= el.clientWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("pdf-" + theme + ".png") });
   }
   await page.getByRole("button", { name: "关闭 manual.PDF", exact: true }).click();

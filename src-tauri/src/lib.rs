@@ -27,6 +27,8 @@ mod suspend;
 pub mod terminal;
 pub mod theme;
 pub mod utils;
+#[cfg(windows)]
+mod webview_memory;
 pub mod workspace;
 
 use tauri::Manager;
@@ -93,6 +95,7 @@ pub fn run() {
             api_client::api_cancel_request,
             api_client::api_clear_cookies,
             api_storage::api_open_collection_file,
+            api_storage::api_collection_file_version,
             api_storage::api_reload_collection_file,
             api_storage::api_save_collection_file,
             api_storage::api_save_response_file,
@@ -447,6 +450,7 @@ fn reveal_main_when_ready(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    webview_memory::install(&window);
     let (ready, received) = tokio::sync::oneshot::channel();
     let listener = app.once("main-window-ready", move |_| {
         let _ = ready.send(());

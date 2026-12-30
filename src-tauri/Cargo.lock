@@ -1956,6 +1956,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "tokio-util",
+ "webview2-com",
  "window-vibrancy",
  "windows",
  "zeroize",

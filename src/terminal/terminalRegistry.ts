@@ -1,6 +1,6 @@
 import { BackspaceAcceleration } from "./backspaceAcceleration";
 import { createTerminalSearchHit } from "./terminalSearchHit";
-import { RESTORE_CURSOR } from "./terminalRecovery";
+import { instances, outputPauses, pendingSnapshots, WELCOME_KEY, type RegistryEntry } from "./terminalInstances";
 import { getTerminalScrollback, subscribeTerminalScrollback } from "../settings/terminalScrollbackStore";
 import { openTerminalLink } from "../services/terminalLinkService";
 import { toast } from "../ui/ToastHost";
@@ -80,9 +80,6 @@ export interface TerminalHandle {
   /** Capture the rendered state before moving a workspace to another window. */
   serialize(): TerminalSnapshot | null;
 }
-
-/** The session-less welcome terminal shown before anything is connected. */
-const WELCOME_KEY = "\u0000welcome";
 
 const welcomeOutput = ["\x1b[1;34mdssh 终端\x1b[0m", "", "请选择左侧 SSH 配置并连接。", ""];
 
@@ -212,36 +209,10 @@ const FOCUS_REPORTS = new Set(["\x1b[I", "\x1b[O"]);
 const COMPLETION_ROW_HEIGHT = 28;
 const COMPLETION_CHROME_WIDTH = 80; // Row padding, Tab hint and scrollbar allowance.
 
-interface RegistryEntry {
-  handle: TerminalHandle;
-  dispose: () => void;
-  transparent: boolean;
-  applyCursor: () => void;
-  setOutputPaused: (resume: (() => Promise<void>) | null) => void;
-  replaceOutput: (data: string) => Promise<void>;
-}
-
-const instances = new Map<string, RegistryEntry>();
-const outputPauses = new Map<string, () => Promise<void>>();
-
 subscribeTerminalScrollback(() => {
   const lines = getTerminalScrollback();
   for (const entry of instances.values()) entry.handle.terminal.options.scrollback = lines;
 });
-
-export function showTerminalOutputPaused(sessionId: string, resume: () => Promise<void>) {
-  outputPauses.set(sessionId, resume);
-  instances.get(sessionId)?.setOutputPaused(resume);
-}
-
-export function clearTerminalOutputPaused(sessionId: string) {
-  outputPauses.delete(sessionId);
-  instances.get(sessionId)?.setOutputPaused(null);
-}
-
-export function replaceTerminalOutput(sessionId: string, data: string) {
-  return instances.get(sessionId)?.replaceOutput(data) ?? Promise.resolve();
-}
 
 subscribeTerminalThemeStore(() => {
   const colors = getActiveTerminalColors();
@@ -253,45 +224,6 @@ subscribeTerminalThemeStore(() => {
 subscribeTerminalCursorPreferences(() => {
   for (const entry of instances.values()) entry.applyCursor();
 });
-
-// Detached native windows have a separate JS runtime, so their xterm instance
-// cannot return with them. The parent consumes this screen state once rather
-// than reparsing historical PTY output at a different terminal width.
-const pendingSnapshots = new Map<string, TerminalSnapshot>();
-
-export function restoreTerminalSnapshot(sessionId: string, snapshot: TerminalSnapshot) {
-  if (snapshot.data && snapshot.cols > 0 && snapshot.rows > 0) {
-    pendingSnapshots.set(sessionId, snapshot);
-  }
-}
-
-export function serializeTerminal(sessionId: string): TerminalSnapshot | null {
-  return instances.get(sessionId)?.handle.serialize() ?? null;
-}
-
-export function hasTerminalInstance(sessionId: string): boolean {
-  return instances.has(sessionId);
-}
-
-export function focusTerminalSession(sessionId: string) {
-  instances.get(sessionId)?.handle.focus();
-}
-
-/** Restore display locally; never send a reset command to the remote shell. */
-export function restoreTerminalCursor(sessionId: string) {
-  const entry = instances.get(sessionId);
-  if (!entry) return;
-  entry.handle.terminal.write(RESTORE_CURSOR, () => {
-    entry.applyCursor();
-    entry.handle.terminal.refresh(0, entry.handle.terminal.rows - 1);
-    entry.handle.focus();
-  });
-}
-
-export function terminalSize(sessionId: string): TerminalSize | null {
-  const terminal = instances.get(sessionId)?.handle.terminal;
-  return terminal ? { cols: terminal.cols, rows: terminal.rows } : null;
-}
 
 export function acquireTerminal(setup: TerminalSetup): TerminalHandle {
   const key = setup.sessionId ?? WELCOME_KEY;
@@ -311,31 +243,10 @@ export function acquireTerminal(setup: TerminalSetup): TerminalHandle {
   return entry.handle;
 }
 
-export function releaseTerminal(sessionId: string) {
-  outputPauses.delete(sessionId);
-  instances.get(sessionId)?.dispose();
-  pendingSnapshots.delete(sessionId);
-}
-
-/**
- * Release instances whose session no longer exists — closed, reconnected under
- * a new id, or moved to a detached window. Called whenever the session list
- * changes so no path can leave a terminal subscribed to output nobody shows.
- */
-export function pruneTerminals(liveSessionIds: Iterable<string>) {
-  const live = new Set(liveSessionIds);
-  for (const key of outputPauses.keys()) if (!live.has(key)) outputPauses.delete(key);
-  for (const key of [...instances.keys()]) {
-    if (key !== WELCOME_KEY && !live.has(key)) {
-      instances.get(key)?.dispose();
-    }
-  }
-}
-
 function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   const { Terminal, FitAddon, SerializeAddon, WebLinksAddon, WebglAddon } = getTerminalAddons();
   const { sessionId, transparent, isLocalShell } = setup;
-  const restoredSnapshot = sessionId ? pendingSnapshots.get(sessionId) ?? null : null;
+  let restoredSnapshot = sessionId ? pendingSnapshots.get(sessionId) ?? null : null;
   if (sessionId) {
     pendingSnapshots.delete(sessionId);
   }
@@ -720,8 +631,6 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   const onWindowScroll = (event: Event) => {
     if (event.target !== suggestionMenu) positionSuggestions();
   };
-  window.addEventListener("scroll", onWindowScroll, true);
-  window.addEventListener("resize", onWindowResize);
 
   const onCompletionSettingChange = () => {
     if (!commandCompletionEnabled()) {
@@ -791,8 +700,6 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   };
   host.addEventListener("focusout", resetBackspaceAcceleration);
   host.addEventListener("compositionstart", resetBackspaceAcceleration);
-  window.addEventListener("blur", resetBackspaceAcceleration);
-  window.addEventListener("keyup", releaseBackspace);
 
   terminal.attachCustomKeyEventHandler((event) => {
     const deleteCount = backspaceAcceleration.count(event, !replaying && terminal.buffer.active.type === "normal");
@@ -987,7 +894,6 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   }
 
   const resizeObserver = new ResizeObserver(scheduleFit);
-  resizeObserver.observe(host);
   const unsubscribeDragEnd = onPaneDragEnd(() => {
     if (!fitDeferred) {
       return;
@@ -1235,7 +1141,24 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     }
   }
 
+  // Detached terminals keep parsing their own output but do not participate
+  // in window input or layout events for other tabs.
+  function stopViewEvents() {
+    resizeObserver.disconnect();
+    resolution?.removeEventListener("change", onResolutionChange);
+    resolution = undefined;
+    window.removeEventListener("scroll", onWindowScroll, true);
+    window.removeEventListener("resize", onWindowResize);
+    window.removeEventListener("blur", resetBackspaceAcceleration);
+    window.removeEventListener("keyup", releaseBackspace);
+  }
+
   function attach(nextContainer: HTMLElement, focus: boolean) {
+    window.addEventListener("scroll", onWindowScroll, true);
+    window.addEventListener("resize", onWindowResize);
+    window.addEventListener("blur", resetBackspaceAcceleration);
+    window.addEventListener("keyup", releaseBackspace);
+    resizeObserver.observe(host);
     container = nextContainer;
     nextContainer.appendChild(host);
     watchResolution();
@@ -1262,7 +1185,9 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
           // returning window. This avoids zsh prompt EOL markers (`%`) becoming
           // visible extra lines when the two windows have different widths.
           restoringSnapshot = true;
-          void writeReplay(restoredSnapshot.data, () => {
+          const snapshotData = restoredSnapshot.data;
+          restoredSnapshot = null; // Do not retain the serialized screen for the lifetime of this tab.
+          void writeReplay(snapshotData, () => {
             restoringSnapshot = false;
             scheduleFit();
           }).catch((error: unknown) => toast(error instanceof Error ? error.message : "恢复终端显示失败。", "error"));
@@ -1319,7 +1244,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     // xterm emits focus-out only if the CLI enabled DECSET 1004.
     resetBackspaceAcceleration();
     cancelWheel();
-    resolution?.removeEventListener("change", onResolutionChange);
+    stopViewEvents();
     terminal.blur();
     clearPreedit();
     container = null;
@@ -1335,8 +1260,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
 
   function dispose() {
     instances.delete(key);
-    resizeObserver.disconnect();
-    resolution?.removeEventListener("change", onResolutionChange);
+    stopViewEvents();
     unsubscribeDragEnd();
     if (resizeFrame !== null) {
       cancelAnimationFrame(resizeFrame);
@@ -1357,14 +1281,10 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     hideSuggestions();
     suggestionMenu.removeEventListener("scroll", renderSuggestionItems);
     suggestionMenu.remove();
-    window.removeEventListener("scroll", onWindowScroll, true);
-    window.removeEventListener("resize", onWindowResize);
     window.removeEventListener("dssh:command-completion-settings", onCompletionSettingChange);
     window.removeEventListener("storage", onCompletionSettingChange);
     host.removeEventListener("focusout", resetBackspaceAcceleration);
     host.removeEventListener("compositionstart", resetBackspaceAcceleration);
-    window.removeEventListener("blur", resetBackspaceAcceleration);
-    window.removeEventListener("keyup", releaseBackspace);
     window.removeEventListener(commandHistoryClearedEvent, onHistoryCleared);
     unsubscribeOutput?.();
     searchHit.clear();

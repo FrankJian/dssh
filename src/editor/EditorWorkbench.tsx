@@ -252,6 +252,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
   const currentGroup = groups.find((group) => group.id === focused) ?? groups[0];
   const document = currentGroup?.active ? registry.get(currentGroup.active) : undefined;
   const currentPath = document?.identity?.path ?? previewPathForId(currentGroup?.active ?? null);
+  const pdfActive = currentGroup?.active?.startsWith("pdf:");
   const external = useExternalFiles(registry, provider, groups.map((group) => group.active).filter((id): id is string => !!id && !registry.get(id)?.largeFile), active && !locked && !frozen, !supplied);
   const externalNotice = document ? external.notices.find((notice) => notice.id === document.id) : undefined;
   const focusRef = useRef(focused); focusRef.current = focused;
@@ -808,7 +809,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
     const blocked = locked || frozen || !!handoffPending || mutationBusy || closingFiles;
     const guard = (items: EditorMenuItem[]) => items.map(item => ({ ...item, disabled: blocked || item.disabled }));
     return [
-      { id: "file", label: "文件", items: guard([...documentItems(), { id: "close", label: "关闭当前文件", disabled: !document && !markdownPreviews.activeId, run: () => { if (previewFocused.current && markdownPreviews.activeId) closeMarkdownPreview(markdownPreviews.activeId); else runCommand("editorCloseFile"); } }]) },
+      { id: "file", label: "文件", items: guard([...documentItems(), { id: "close", label: "关闭当前文件", disabled: !currentGroup?.active && !markdownPreviews.activeId, run: () => { if (previewFocused.current && markdownPreviews.activeId) closeMarkdownPreview(markdownPreviews.activeId); else runCommand("editorCloseFile"); } }]) },
       { id: "edit", label: "编辑", items: guard(editingItems().filter(item => item.section !== "选择")) },
       { id: "selection", label: "选择", items: guard(commandItems("selection")) },
       { id: "view", label: "视图", items: guard([...viewItems().filter(item => item.section !== "导航"), { id: "detach", label: "在独立窗口打开编辑器", disabled: !onDetach, run: () => onDetach?.() }]) },
@@ -855,7 +856,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
       <EditorSidebar visible={sidebar} disabled={!sidebar || !active || locked || frozen || handoffPending || mutationBusy} onCollapse={() => { setSidebar(false); (documentRoot.querySelector<HTMLButtonElement>("[data-sidebar-details-toggle]") ?? sidebarMenuRef.current)?.focus({ preventScroll: true }); }}>{searchPanel ? <EditorSearchPanel registry={registry} provider={provider} api={scanApi} enabled={sidebar && active && !locked && !frozen && !mutationBusy} onClose={() => setSearchPanel(false)} onOpen={(path, line, column, original) => run(actions.open(path).then((file) => { if (file) { if (file.model.getValue() !== original) throw new Error("搜索结果已过期，请重新搜索。"); goToDocument(file.id, line, column); revealInTree(file.identity?.path ?? path, false); } }))} /> : <aside className="editor-sidebar" aria-label="编辑器侧栏"><EditorFileTree onSearch={() => runCommand("editorQuickOpen")} enabled={sidebar && active && !locked && !frozen && !handoffPending && !mutationBusy} onContextMenu={(entries, anchor, target) => fileManagementRef.current?.context(entries, anchor, target)} create={(kind, parentPath, name) => fileManagementRef.current?.createAt(kind, parentPath, name) ?? Promise.resolve({ ok: false, message: "文件创建服务不可用。" })} rename={(path, name) => fileManagementRef.current?.renameAt(path, name) ?? Promise.resolve({ ok: false, message: "重命名服务不可用。" })} ref={treeRef} refreshRevision={treeRevision} onSelect={setTreeSelection} provider={provider} activePath={currentPath} onOpen={(path, fixed) => run(openFile(path, fixed))} onOpenFolder={chooseFolder} onSetRoot={onSetRoot ?? onOpenFolder} /></aside>}</EditorSidebar>
       <div className="editor-workbench__editors">{comparison ? <><header className="editor-comparison__toolbar"><span>差异比较</span><Button variant="ghost" onClick={() => diffRef.current?.goToDiff("previous")}>上一个差异</Button><Button variant="ghost" onClick={() => diffRef.current?.goToDiff("next")}>下一个差异</Button><Button variant="ghost" onClick={() => setInlineDiff((value) => !value)}>{inlineDiff ? "并排" : "内联"}</Button><IconButton label="关闭差异比较" onClick={() => { diffRef.current = null; setComparison(null); }}><Icon name="close" /></IconButton></header><div className="editor-comparison"><MonacoComparisonView original={comparison.original} modified={comparison.modified} language={languages[comparison.id] ?? languageForPath(registry.get(comparison.id)?.identity?.path ?? "")} inline={inlineDiff} onMount={(instance) => { diffRef.current = instance; }} /></div></> : <EditorMarkdownPane hasSource={groups.some(group => group.documents.length > 0)} previews={markdownPreviews} disabled={!active || locked || frozen || !!handoffPending} enabled={active && !locked && !frozen && !handoffPending} onFocus={() => { previewFocused.current = true; }} onClose={closeMarkdownPreview}>{renderLayout(layout)}</EditorMarkdownPane>}{problems ? <EditorProblems monaco={runtime.monaco} registry={registry} onOpen={goToDocument} onClose={() => setProblems(false)} /> : null}</div>
     </div>
-    <footer className="editor-statusbar">
+    {pdfActive ? <footer className="editor-statusbar">PDF · 只读</footer> : <footer className="editor-statusbar">
       <span>{document?.saving ? "正在保存…" : document?.readOnly ? "只读" : document && dirty(document.id) ? "未保存" : "就绪"}</span>
       {document?.largeFile ? <span>大文件受限模式</span> : null}
       <span className="editor-statusbar__spacer" />
@@ -871,7 +872,7 @@ function WorkbenchBody({ workspace, title, options: baseOptions, locked, active,
         <SelectMenu ariaLabel="文件编码" value={document.metadata.encoding} options={["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "gb18030"].map((id) => ({ value: id, label: id.toUpperCase() }))} onChange={(value) => registry.setMetadata(document.id, { encoding: value as TextEncoding, bom: value === "utf-8-bom" || value.startsWith("utf-16") })} />
         <SelectMenu ariaLabel="文件行尾" value={document.metadata.lineEnding} options={[{ value: "lf", label: "LF" }, { value: "crlf", label: "CRLF" }, ...(document.metadata.lineEnding === "mixed" ? [{ value: "mixed", label: "混合行尾" }] : [])]} onChange={(value) => registry.setMetadata(document.id, { lineEnding: value as "lf" | "crlf" })} />
       </> : null}
-    </footer>
+    </footer>}
     {dialogs.dialog}
     {quickOpen ? <EditorQuickOpen workspace={workspace} api={scanApi} onClose={() => setQuickOpen(false)} onOpen={(path) => run(openFile(path, true))} /> : null}
   </section>;

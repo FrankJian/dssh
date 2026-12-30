@@ -241,3 +241,20 @@ test('Claude redraw bursts scan the final screen and retain split control notice
   await pause(380);
   assert.equal(scans.mock.callCount(), 2);
 });
+
+test('ordinary bursts share screen scans without losing a transient split banner', async () => {
+  const detector = new AgentAttentionDetector(() => {});
+  const original = detector.text.bind(detector);
+  let scans = 0;
+  detector.text = () => { scans++; return original(); };
+  try {
+    for (let i = 0; i < 100; i++) detector.output('INFO request finished\r\n');
+    await new Promise(resolve => detector.screen.write('', resolve));
+    assert.equal(scans, 2);
+    detector.output('OpenAI Co');
+    detector.output('dex\r\n');
+    detector.output('more output\r\n'.repeat(40));
+    await new Promise(resolve => detector.screen.write('', resolve));
+    assert.equal(detector.agent, 'codex');
+  } finally { detector.dispose(); }
+});

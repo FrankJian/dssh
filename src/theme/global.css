@@ -5284,8 +5284,9 @@ button.remote-file-tree__row--root[data-local-drop-target="true"] {
 }
 
 .tab.is-active {
-  border-color: var(--border-subtle);
-  background: var(--bg-selected);
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-elevated));
+  box-shadow: inset 0 -3px 0 var(--accent-strong);
   color: var(--text-strong);
 }
 
@@ -13019,11 +13020,6 @@ button.ai-settings__provider:disabled { opacity: 0.65; cursor: default; }
 .activity-bar .icon-button.is-active {
   background: var(--chrome-selection);
   border-color: transparent;
-}
-.tab.is-active {
-  background: var(--bg-elevated);
-  box-shadow: none;
-  border-color: var(--border-subtle);
 }
 .titlebar .tab-action,
 .titlebar__action,

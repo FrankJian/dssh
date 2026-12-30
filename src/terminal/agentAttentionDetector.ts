@@ -12,6 +12,7 @@ export class AgentAttentionDetector {
   private readonly parser: AgentNoticeParser;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queued = 0;
+  private previousEndedLine = false;
   private disposed = false;
   private replay = false;
   private invalid = false;
@@ -79,24 +80,26 @@ export class AgentAttentionDetector {
   resize(cols: number, rows: number) { this.screen.resize(Math.max(2, Math.min(240, cols)), Math.max(2, Math.min(100, rows))); }
   input(data: string) { this.latch.input(data); if (/[\r\n\x03]/.test(data)) this.completed = false; }
   async restore(data: string, waiting: boolean, completed = false) {
+    this.previousEndedLine = false;
     this.replay = true;
-    await new Promise<void>(resolve => this.screen.write(data, resolve));
+    if (data) await new Promise<void>(resolve => this.screen.write(data, resolve));
     this.replay = false;
     // A shell boundary forbids recognizing an old CLI header still above the
     // prompt. Only a new header after that boundary may establish identity.
     let afterBoundary: number | undefined;
     for (const match of data.matchAll(/\x1b\]133;A(?:\x07|\x1b\\)/g)) afterBoundary = match.index + match[0].length;
+    const screenText = this.text();
     this.agent = afterBoundary === undefined
-      ? agentScreenIdentity(this.text()) : agentScreenIdentity(stripControls(data.slice(afterBoundary)));
+      ? agentScreenIdentity(screenText) : agentScreenIdentity(stripControls(data.slice(afterBoundary)));
     this.atShellPrompt = afterBoundary !== undefined && this.agent === null;
-    this.hadScreenPrompt = !this.atShellPrompt && classifyAgentScreen(this.text(), this.agent) !== null;
+    this.hadScreenPrompt = !this.atShellPrompt && classifyAgentScreen(screenText, this.agent) !== null;
     this.latch.restore(waiting || this.hadScreenPrompt);
     const baseline = new AgentNoticeParser(prompt => { this.completed = prompt.kind === "completion"; }, () => this.agent, () => {}, () => { this.completed = false; }, () => {}, status => {
       if (status.agent) this.agent = status.agent;
       if (status.agent || status.state === "clear") this.completed = status.state === "done";
     });
     baseline.write(data);
-    this.screenCompletion = this.atShellPrompt ? null : claudeScreenCompletion(this.text(), this.agent);
+    this.screenCompletion = this.atShellPrompt ? null : claudeScreenCompletion(screenText, this.agent);
     if (this.screenCompletion) this.completed = true;
     if (completed) this.completed = true;
   }
@@ -122,13 +125,20 @@ export class AgentAttentionDetector {
     // Independent, bounded control parsing continues even during a screen gap.
     this.parser.write(data);
     if (this.invalid) return;
+    // Only skip intermediate scans for ordinary complete ASCII log lines.
+    // A split header, cursor movement, Unicode panel or escape must still be
+    // inspected before the next write can scroll it out of the viewport.
+    const endedLine = data.endsWith("\r\n");
+    const plainLines = this.previousEndedLine && endedLine
+      && /^(?:[ -~]*\r\n)+$/.test(data) && !/Claude Code|OpenAI Codex|codex>/.test(data);
+    this.previousEndedLine = endedLine;
     this.queued += data.length;
     this.screen.write(data, () => {
       this.queued -= data.length;
       if (this.disposed || this.invalid) return;
       // Keep looking for the initial banner before it scrolls away. Once
       // identified, inspect the last screen of a burst. OSC stays synchronous.
-      if (this.queued > 0 && this.agent) return;
+      if (this.queued > 0 && (this.agent || plainLines || this.atShellPrompt)) return;
       if (!this.atShellPrompt) this.agent = agentScreenIdentity(this.text()) ?? this.agent;
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => {
