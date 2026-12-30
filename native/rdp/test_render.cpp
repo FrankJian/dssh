@@ -1,5 +1,6 @@
 // Pixel regressions using the real pinned SdlWindow and production compositor.
 #include "sdl_window.hpp"
+#include "dssh_first_frame.hpp"
 #include "dssh_chrome.h"
 #include "dssh_visibility.h"
 #include "dssh_icon.hpp"
@@ -47,6 +48,16 @@ void pattern(SDL_Surface* surface)
     }
 }
 
+static bool SDLCALL failPresent(SDL_Renderer*) { return false; }
+
+static bool SDLCALL checkPresent(SDL_Renderer* renderer)
+{
+    auto pixels = Surface(SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    return pixels && SDL_ReadSurfacePixel(pixels.get(), 0, 0, &r, &g, &b, &a) &&
+        r > 0 && SDL_RenderPresent(renderer);
+}
+
 int main(int argc, char** argv)
 {
     const bool upstream = argc == 2 && std::strcmp(argv[1], "--upstream") == 0;
@@ -89,8 +100,20 @@ int main(int argc, char** argv)
             !reference.drawDesktopFrame(source.get(), {1, 1}, {0, 0}, {})) return 6;
         auto actual = snapshot(fresh), expected = snapshot(reference);
         if (!same(actual.get(), expected.get())) result = 7;
-        // Recreated output target must contain retained pixels outside damage.
+        DsshFirstFrame frame;
+        frame.start(0);
+        frame.takeRepaint(true);
+        frame.presented(frame.decoded(), true);
+        if (!frame.active()) return 10;
+        frame.received();
+        frame.presented(frame.decoded(), fresh.presentDesktopFrame(failPresent));
+        frame.beforeWait(2000, true, true, [] {});
+        if (!frame.decoded() || !frame.takeRepaint(true)) return 11;
+        if (!fresh.drawDesktopFrame(source.get(), {1, 1}, {0, 0}, {})) return 12;
         SDL_SetWindowSize(fresh.window(), 401, 301);
+        frame.presented(frame.decoded(), fresh.presentDesktopFrame(checkPresent));
+        if (frame.active()) return 13;
+        // Recreated output target must contain retained pixels outside damage.
         SDL_SetWindowSize(reference.window(), 401, 301);
         if (!fresh.drawDesktopFrame(source.get(), {1, 1}, {0, 0}, {{0, 0, 2, 1}}) ||
             !reference.drawDesktopFrame(source.get(), {1, 1}, {0, 0}, {})) return 8;

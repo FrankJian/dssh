@@ -39,3 +39,13 @@ bool SdlWindow::drawDesktopFrame(SDL_Surface* surface, const SDL_FPoint& scale,
         surface->w * scale.x, surface->h * scale.y};
     return SDL_RenderTexture(_renderer, _gdiTexture, nullptr, &destination);
 }
+
+// Present the target we just composed. Calling ensureRenderTarget again here
+// can replace it with a cleared texture if the window changed size mid-frame.
+bool SdlWindow::presentDesktopFrame(decltype(&SDL_RenderPresent) present)
+{
+    return _renderer && _renderTarget &&
+        SDL_SetRenderTarget(_renderer, nullptr) &&
+        SDL_RenderTexture(_renderer, _renderTarget, nullptr, nullptr) &&
+        present(_renderer);
+}

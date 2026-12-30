@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { extractArchive } from "./rdp-archive.mjs";
 import { WINDOWS_TRIPLET, windowsCmakeArguments, validateWindowsRuntime } from "./rdp-windows.mjs";
 import { chromeThemeHeader } from "./rdp-chrome-theme.mjs";
+import { adaptFirstFrame } from "./rdp-first-frame.mjs";
 import { adaptClipboard } from "./rdp-clipboard.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,7 +42,7 @@ extractArchive(archive, cache);
 const sdl = join(source, "client", "SDL", "SDL3");
 copyFileSync(join(root, "native", "rdp", "dssh_worker.hpp"), join(sdl, "dssh_worker.hpp"));
 copyFileSync(join(root, "native/rdp/test_preferences.cpp"), join(sdl, "dssh_test_preferences.cpp"));
-for (const file of ["dssh_window.hpp", "dssh_window.cpp", "dssh_render.cpp", "test_render.cpp", "dssh_activity.h", "dssh_activity.cpp", "test_window.cpp", "dssh_chrome.h", "dssh_chrome_visual.h", "dssh_chrome_win.cpp", "dssh_chrome_mac.m", "dssh_clipboard.h", "test_clipboard.cpp", "dssh_keyboard.hpp", "test_keyboard.cpp", "dssh_visibility.h", "dssh_visibility.cpp", "dssh_visibility_state.h"]) {
+for (const file of ["dssh_first_frame.hpp", "test_first_frame.cpp", "dssh_window.hpp", "dssh_window.cpp", "dssh_render.cpp", "test_render.cpp", "dssh_activity.h", "dssh_activity.cpp", "test_window.cpp", "dssh_chrome.h", "dssh_chrome_visual.h", "dssh_chrome_win.cpp", "dssh_chrome_mac.m", "dssh_clipboard.h", "test_clipboard.cpp", "dssh_keyboard.hpp", "test_keyboard.cpp", "dssh_visibility.h", "dssh_visibility.cpp", "dssh_visibility_state.h"]) {
   copyFileSync(join(root, "native/rdp", file), join(sdl, file));
 }
 writeFileSync(join(sdl, "dssh_chrome_palette.h"), chromeThemeHeader(readFileSync(join(root, "src/theme/global.css"), "utf8")));
@@ -122,6 +123,7 @@ add_executable(dssh-rdp-prefs-test dssh_test_preferences.cpp ../common/sdl_prefs
 target_include_directories(dssh-rdp-prefs-test PRIVATE ../common)
 target_compile_definitions(dssh-rdp-prefs-test PRIVATE freerdp_GetConfigFilePath=dssh_test_config_path)
 target_link_libraries(dssh-rdp-prefs-test PRIVATE freerdp freerdp-cxx-filesystem)
+add_executable(dssh-rdp-first-frame-test test_first_frame.cpp)
 add_executable(dssh-rdp-render-test test_render.cpp sdl_window.cpp dssh_render.cpp)
 target_include_directories(dssh-rdp-render-test PRIVATE ../common)
 target_link_libraries(dssh-rdp-render-test PRIVATE freerdp SDL3::SDL3${windows ? "-static" : ""})
@@ -216,6 +218,7 @@ adapt(main, "\t\t\t\tif (sdl->getDialog().handleEvent(windowEvent))", `         
 const context = join(sdl, "sdl_context.cpp");
 // Keep dirty uploads, but compose each desktop frame with a single transform.
 adapt(join(sdl, "sdl_window.hpp"), "  private:\n\tvoid ensureRenderTarget();", `  public:
+    bool presentDesktopFrame(decltype(&SDL_RenderPresent) present = SDL_RenderPresent);
     bool drawDesktopFrame(SDL_Surface* surface, const SDL_FPoint& scale,
                           SDL_Point offset, const std::vector<SDL_Rect>& damage);
   private:
@@ -265,6 +268,7 @@ adapt(main, '#include "dssh_worker.hpp"', '#include "dssh_worker.hpp"\n#include 
 adapt(main, 'dssh_visibility_tick();', 'if (dssh_input_lock_entered() && sdl->isConnected()) sdl->getInputChannelContext().suspendForLock(); dssh_visibility_tick();', 4);
 adapt(input, '\t\t\t\tstd::ignore = _sdl->abortConnect();', '\t\t\t\tdssh_status("user-close");\n\t\t\t\tstd::ignore = _sdl->abortConnect();');
 adapt(context, "\tsdl->setConnected(true);", '\tsdl->setConnected(true);\n\tdssh_status("connected");');
+adaptFirstFrame(sdl, adapt);
 // Credentials are already supplied. Never open a retry/credential dialog or retry a bad password.
 adapt(context, "\tinstance->AuthenticateEx = sdl_authenticate_ex;", "\tinstance->AuthenticateEx = [](freerdp*, char**, char**, char**, rdp_auth_reason) -> BOOL { return FALSE; };");
 adapt(context, "\tinstance->RetryDialog = sdl_retry_dialog;", "\tinstance->RetryDialog = [](freerdp*, const char*, size_t, void*) -> SSIZE_T { return -1; };");
@@ -329,11 +333,12 @@ if (windows) {
 }
 run("cmake", args);
 if (windows) validateWindowsRuntime(readFileSync(join(build, "CMakeCache.txt"), "utf8"));
-run("cmake", ["--build", build, "--target", "sdl3-freerdp", "dssh-rdp-prefs-test", "dssh-rdp-window-test", "dssh-rdp-clipboard-test", "dssh-rdp-keyboard-test", "dssh-rdp-render-test", "--parallel", "4"]);
+run("cmake", ["--build", build, "--target", "sdl3-freerdp", "dssh-rdp-prefs-test", "dssh-rdp-window-test", "dssh-rdp-clipboard-test", "dssh-rdp-keyboard-test", "dssh-rdp-render-test", "dssh-rdp-first-frame-test", "--parallel", "4"]);
 run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-keyboard-test.exe" : "dssh-rdp-keyboard-test"), []);
 run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-clipboard-test.exe" : "dssh-rdp-clipboard-test"), []);
 run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-prefs-test.exe" : "dssh-rdp-prefs-test"), []);
 run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-window-test.exe" : "dssh-rdp-window-test"), []);
+run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-first-frame-test.exe" : "dssh-rdp-first-frame-test"), []);
 run(join(build, "client/SDL/SDL3", windows ? "dssh-rdp-render-test.exe" : "dssh-rdp-render-test"), []);
 const output = join(build, "client/SDL/SDL3", windows ? "sdl3-freerdp.exe" : "sdl3-freerdp");
 const binary = join(runtime, windows ? "dssh-rdp-client.exe" : "dssh-rdp-client");
