@@ -2,16 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_NAVIGATION_ICONS, parseNavigationIcons, navigationActivityFallback } from './navigationPreferences.ts';
 
-test('SFTP stays hidden by default and is not inserted into saved preferences', () => {
-  assert.deepEqual(DEFAULT_NAVIGATION_ICONS, ['sessions', 'connections', 'database', 'api', 'tools', 'editor', 'assistant']);
+test('only sessions, connections, tools and assistant are visible by default', () => {
+  assert.deepEqual(DEFAULT_NAVIGATION_ICONS, ['sessions', 'connections', 'tools', 'assistant']);
   for (const raw of [null, 'broken', '[]', '["unknown"]']) {
-    assert.deepEqual(parseNavigationIcons(raw), DEFAULT_NAVIGATION_ICONS);
+    for (const version of ['legacy', 'v3', 'v4']) {
+      assert.deepEqual(parseNavigationIcons(raw, version), DEFAULT_NAVIGATION_ICONS);
+    }
   }
   assert.deepEqual(parseNavigationIcons('["sessions","connections","browser"]'), ['sessions', 'connections', 'browser']);
 });
 
-test('editor visibility defaults on for new profiles and preserves existing explicit choices', () => {
-  assert.ok(DEFAULT_NAVIGATION_ICONS.includes('editor'));
+test('editor visibility defaults off for new profiles and preserves existing explicit choices', () => {
+  assert.ok(!DEFAULT_NAVIGATION_ICONS.includes('editor'));
   assert.deepEqual(parseNavigationIcons('["sessions","editor","editor","assistant"]'), ['sessions', 'editor', 'assistant']);
   assert.deepEqual(parseNavigationIcons('["sessions","connections"]'), ['sessions', 'connections']);
   assert.deepEqual(parseNavigationIcons(JSON.stringify(parseNavigationIcons('["sessions","editor"]'))), ['sessions', 'editor']);
@@ -35,18 +37,18 @@ test('Artifactory is hidden by default and an explicit visibility choice is pres
   assert.deepEqual(parseNavigationIcons('["artifactory","artifactory"]'), ['artifactory']);
 });
 
-test('database is discoverable for new installs and existing visibility choices are not rewritten', () => {
-  assert.ok(DEFAULT_NAVIGATION_ICONS.includes('database'));
+test('database is hidden for new installs and existing visibility choices are not rewritten', () => {
+  assert.ok(!DEFAULT_NAVIGATION_ICONS.includes('database'));
   assert.deepEqual(parseNavigationIcons('["sessions","connections"]'),['sessions','connections']);
   assert.deepEqual(parseNavigationIcons('["sessions","database","database"]'),['sessions','database']);
   assert.equal(navigationActivityFallback('database',['sessions','connections']),null);
 });
 
-test('legacy navigation adds tools once and retains existing choices', () => {
-  assert.deepEqual(parseNavigationIcons('["sessions","connections","sftp"]', true), ['sessions', 'connections', 'tools', 'sftp']);
-  assert.deepEqual(parseNavigationIcons('["s3","assistant"]', true), ['tools', 's3', 'assistant']);
-  assert.deepEqual(parseNavigationIcons('["sftp","tools"]', true), ['sftp', 'tools']);
+test('valid legacy navigation retains the tools and API migrations', () => {
+  assert.deepEqual(parseNavigationIcons('["sessions","connections","sftp"]', 'legacy'), ['sessions', 'connections', 'tools', 'sftp', 'api']);
+  assert.deepEqual(parseNavigationIcons('["s3","assistant"]', 'legacy'), ['tools', 's3', 'assistant', 'api']);
+  assert.deepEqual(parseNavigationIcons('["sftp","tools"]', 'legacy'), ['sftp', 'tools', 'api']);
   assert.deepEqual(parseNavigationIcons('["sessions","connections","sftp"]'), ['sessions', 'connections', 'sftp']);
 });
 
-test("API is a first-class activity and remains reachable from the palette",()=>{assert.ok(DEFAULT_NAVIGATION_ICONS.includes("api"));assert.deepEqual(parseNavigationIcons('["api","tools","api"]'),["api","tools"]);assert.equal(navigationActivityFallback("api",["sessions"]),null);});
+test("API is a first-class activity and remains reachable from the palette",()=>{assert.ok(!DEFAULT_NAVIGATION_ICONS.includes("api"));assert.deepEqual(parseNavigationIcons('["api","tools","api"]'),["api","tools"]);assert.equal(navigationActivityFallback("api",["sessions"]),null);});

@@ -1,7 +1,7 @@
 import { CommandOutputTools } from "./CommandOutputTools";
 import { useEffect, useRef } from "react";
 import type { TerminalSize } from "../models";
-import { type RightClickAction } from "../settings/settings";
+import { GPU_ACCELERATION_DEFAULT, type RightClickAction } from "../settings/settings";
 import {
   acquireTerminal,
   type TerminalHandle,
@@ -56,7 +56,7 @@ export function TerminalView({
   letterSpacing,
   copyOnSelect,
   rightClick,
-  gpuAcceleration = true,
+  gpuAcceleration = GPU_ACCELERATION_DEFAULT,
   backgroundAlpha = 1,
   hasWallpaper = false,
   isLocalShell = false,

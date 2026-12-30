@@ -3,7 +3,14 @@ import { test, expect } from "@playwright/test";
 
 test("editor sidebar action follows settings, persists and synchronizes without closing work", async ({ page, context }) => {
   await page.goto("/tests/editor/navigation.html");
-  await expect(page.getByRole("switch", { name: "文本编辑器", exact: true })).toBeChecked();
+  const navigation = page.getByRole("group", { name: "左侧导航栏" });
+  await expect(navigation.getByRole("switch")).toHaveCount(12);
+  await expect(navigation.getByRole("switch", { checked: true })).toHaveCount(4);
+  for (const name of ["活动会话", "连接管理", "工具箱", "AI 助手"]) {
+    await expect(navigation.getByRole("switch", { name, exact: true })).toBeChecked();
+  }
+  await expect(page.getByRole("button", { name: "打开文本编辑器", exact: true })).toHaveCount(0);
+  await navigation.getByRole("switch", { name: "文本编辑器", exact: true }).check();
   await page.getByRole("button", { name: "打开文本编辑器", exact: true }).click();
   await expect(page.getByLabel("已打开的编辑器")).toHaveText("1");
   const other = await context.newPage(); await other.goto("/tests/editor/navigation.html");
@@ -38,6 +45,7 @@ test("saved navigation choices keep the editor hidden until explicitly enabled",
 
 test("sidebar reveals the most recently focused editor without adding tabs or losing drafts", async ({ page }) => {
   await page.goto("/tests/editor/navigation.html");
+  await page.getByRole("switch", { name: "文本编辑器", exact: true }).check();
   const entry = page.getByRole("button", { name: "打开文本编辑器", exact: true });
   const count = page.getByLabel("已打开的编辑器");
   await entry.click(); await page.getByLabel("草稿 编辑器 1").fill("keep this unsaved draft");
@@ -63,6 +71,7 @@ test("sidebar reveals the most recently focused editor without adding tabs or lo
 
 test("initial repeated sidebar clicks share one pending creation and windows keep separate editor histories", async ({ page, context }) => {
   await page.goto("/tests/editor/navigation.html?deferred=1");
+  await page.getByRole("switch", { name: "文本编辑器", exact: true }).check();
   const entry = page.getByRole("button", { name: "打开文本编辑器", exact: true });
   await entry.click(); await entry.click(); await entry.click();
   expect(await page.evaluate(() => window.editorNavigationFixture.createCalls)).toBe(1);

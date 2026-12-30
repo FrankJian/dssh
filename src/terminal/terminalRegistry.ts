@@ -14,6 +14,7 @@ import {
   DEFAULT_FONT_FAMILY,
   FONT_SIZE_DEFAULT,
   FONT_SIZE_STEP,
+  GPU_ACCELERATION_DEFAULT,
   RIGHT_CLICK_DEFAULT,
   clampTerminalLetterSpacing,
   clampTerminalLineHeight,
@@ -875,12 +876,29 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   // the CSS size of the host. Re-arm the query for the new pixel ratio.
   let resolution: MediaQueryList | undefined;
   let pixelRatio = window.devicePixelRatio;
+  let displayWidth = window.screen.width;
+  let displayHeight = window.screen.height;
+  function checkDisplay() {
+    const changed = displayWidth !== window.screen.width || displayHeight !== window.screen.height
+      || pixelRatio !== window.devicePixelRatio;
+    displayWidth = window.screen.width;
+    displayHeight = window.screen.height;
+    if (!changed && !document.hidden) return;
+    // An idle ConPTY composer may never write again during an RDC switch.
+    // Don't wait for another output packet or a WebGL context-loss event.
+    if (!webgl || !container || !findPreeditCaret(terminal)) return;
+    gpuRetryAfter = performance.now() + 30_000;
+    syncRenderer();
+  }
   function onWindowResize() {
     // ResizeObserver handles actual pane dimensions. A window event can
     // otherwise trigger an extra synchronous measurement on every split.
     if (!container) return;
     if (pixelRatio !== window.devicePixelRatio) onResolutionChange();
-    else if (!suggestionMenu.hidden) scheduleFit();
+    else {
+      if (isWindows && isLocalShell) checkDisplay();
+      if (!suggestionMenu.hidden) scheduleFit();
+    }
   }
   function watchResolution() {
     pixelRatio = window.devicePixelRatio;
@@ -889,6 +907,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     resolution.addEventListener("change", onResolutionChange);
   }
   function onResolutionChange() {
+    if (isWindows && isLocalShell) checkDisplay();
     watchResolution();
     scheduleFit();
   }
@@ -1066,7 +1085,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     // intact; restore GPU for other shapes and full-screen applications.
     const thickUnderline = terminal.buffer.active.type === "normal"
       && getTerminalCursorPreferences().cursorStyle === "thick-underline";
-    const wantsGpu = (props.gpuAcceleration ?? true) && container !== null && !thickUnderline
+    const wantsGpu = (props.gpuAcceleration ?? GPU_ACCELERATION_DEFAULT) && container !== null && !thickUnderline
       && performance.now() >= gpuRetryAfter;
     if (wantsGpu === (webgl !== null)) {
       return;
@@ -1102,7 +1121,7 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
   function update(next: TerminalLiveProps) {
     const previous = props;
     props = next;
-    if (previous.gpuAcceleration === false && next.gpuAcceleration !== false) gpuRetryAfter = 0;
+    if (!previous.gpuAcceleration && next.gpuAcceleration) gpuRetryAfter = 0;
 
     // A detached DOM renderer would measure glyphs at zero width. Reapply
     // pending settings once the host has a layout box again.
@@ -1150,6 +1169,9 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     window.removeEventListener("scroll", onWindowScroll, true);
     window.removeEventListener("resize", onWindowResize);
     window.removeEventListener("blur", resetBackspaceAcceleration);
+    document.removeEventListener("visibilitychange", checkDisplay);
+    window.removeEventListener("focus", checkDisplay);
+    if (window.screen instanceof EventTarget) window.screen.removeEventListener("change", checkDisplay);
     window.removeEventListener("keyup", releaseBackspace);
   }
 
@@ -1157,6 +1179,11 @@ function createInstance(key: string, setup: TerminalSetup): RegistryEntry {
     window.addEventListener("scroll", onWindowScroll, true);
     window.addEventListener("resize", onWindowResize);
     window.addEventListener("blur", resetBackspaceAcceleration);
+    if (isWindows && isLocalShell) {
+      document.addEventListener("visibilitychange", checkDisplay);
+      window.addEventListener("focus", checkDisplay);
+      if (window.screen instanceof EventTarget) window.screen.addEventListener("change", checkDisplay);
+    }
     window.addEventListener("keyup", releaseBackspace);
     resizeObserver.observe(host);
     container = nextContainer;

@@ -27,9 +27,20 @@ for (const theme of ['light', 'dark']) test(`appearance has one editing location
   await expect(dialog.getByRole('button', { name: '终端配色方案', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('slider', { name: '背景不透明度', exact: true })).toHaveCount(0);
   await dialog.getByRole('tab', { name: '渲染与布局', exact: true }).click();
-  await expect(dialog.getByRole('switch', { name: 'GPU 加速' })).toBeVisible();
+  const gpu = dialog.getByRole('switch', { name: 'GPU 加速' });
+  await expect(gpu).toBeVisible();
+  await expect(gpu).not.toBeChecked();
+  await gpu.press('Space');
+  await expect(gpu).toBeChecked();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('dssh.terminal.gpuAcceleration'))).toBe('true');
   await expect(dialog.getByRole('slider', { name: '终端下边距' })).toBeVisible();
   await expect(page.locator('#fixture-error')).toHaveCount(0);
+
+  const reopened = await settings(page, theme);
+  await reopened.getByRole('button', { name: '设置分类', exact: true }).click();
+  await page.getByRole('option', { name: '终端', exact: true }).click();
+  await reopened.getByRole('tab', { name: '渲染与布局', exact: true }).click();
+  await expect(reopened.getByRole('switch', { name: 'GPU 加速' })).toBeChecked();
 });
 
 test('appearance group navigation protects unsaved terminal colors', async ({ page }) => {

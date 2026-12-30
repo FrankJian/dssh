@@ -9,8 +9,9 @@ function loadNavigationIcons(): NavigationIconId[] {
     const saved = localStorage.getItem(NAVIGATION_ICONS_KEY);
     if (saved !== null) return parseNavigationIcons(saved);
     const previous = localStorage.getItem("dssh.navigation.icons.v3");
-    if(previous !== null) return [...new Set([...parseNavigationIcons(previous), "api" as const])];
-    return [...new Set([...parseNavigationIcons(localStorage.getItem("dssh.navigation.icons.v2") ?? localStorage.getItem("dssh.navigation.icons"), true), "api" as const])];
+    if (previous !== null) return parseNavigationIcons(previous, "v3");
+    const legacy = localStorage.getItem("dssh.navigation.icons.v2") ?? localStorage.getItem("dssh.navigation.icons");
+    return parseNavigationIcons(legacy, "legacy");
   } catch { return [...DEFAULT_NAVIGATION_ICONS]; }
 }
 

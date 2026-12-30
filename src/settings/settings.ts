@@ -173,7 +173,7 @@ export const COPY_ON_SELECT_DEFAULT = true;
 
 /** GPU (WebGL) rendering is enabled by default; falls back to DOM rendering
  * automatically when WebGL is unavailable or the context is lost. */
-export const GPU_ACCELERATION_DEFAULT = true;
+export const GPU_ACCELERATION_DEFAULT = false;
 /**
  * Opacity of the terminal's own background (percent). Below 100 the terminal
  * surface becomes translucent: whatever sits behind it shows through — the

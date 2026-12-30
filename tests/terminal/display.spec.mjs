@@ -771,3 +771,59 @@ test("the first view loads the renderer on demand and consumes its saved snapsho
   await expect(page.getByLabel("引擎加载状态")).toContainText("快照恢复 true");
   expect(modules).toHaveLength(1);
 });
+
+for (const change of ["screen", "hidden"]) {
+  test(`Windows idle Claude composer falls back on display handoff (${change})`, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+    await mount(page, true, true);
+    const canvas = page.locator(".xterm-screen canvas").first();
+    test.skip(!await canvas.count(), "No WebGL renderer available");
+    await page.evaluate(async () => {
+      await write("\x1b[2J\x1b[H\x1b[?25lClaude Code\r\n────────────\r\n❯\u00a0\x1b[7m \x1b[27m\r\n────────────\x1b[999;999H");
+      window.originalBase = term.buffer.active.baseY;
+      sizes.length = data.length = 0;
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(canvas).toHaveCount(1);
+    await page.evaluate(change => {
+      if (change === "screen") {
+        Object.defineProperty(screen, "width", { value: screen.width + 120 });
+        window.dispatchEvent(new Event("resize"));
+      } else {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    }, change);
+    await expect(canvas).toHaveCount(0, { timeout: 1000 });
+    await expect(page.locator(".xterm-rows")).toContainText("Claude Code");
+    expect(await page.evaluate(() => {
+      handle.detach(pane);
+      handle.attach(pane, true);
+      return term.buffer.active.baseY;
+    })).toEqual(await page.evaluate(() => originalBase));
+    await expect(canvas).toHaveCount(0);
+    await page.keyboard.type("a");
+    expect(await page.evaluate(() => data)).toEqual(["a"]);
+    expect(await page.evaluate(() => sizes.length)).toBeLessThanOrEqual(1);
+    await page.evaluate(() => {
+      handle.update({ gpuAcceleration: false });
+      handle.update({ gpuAcceleration: true });
+    });
+    await expect(canvas).toHaveCount(1);
+  });
+}
+
+test("Windows ordinary local prompt keeps its GPU on screen change", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }));
+  await mount(page, true, true);
+  const canvas = page.locator(".xterm-screen canvas").first();
+  test.skip(!await canvas.count(), "No WebGL renderer available");
+  await page.evaluate(() => {
+    Object.defineProperty(screen, "width", { value: screen.width + 120 });
+    window.dispatchEvent(new Event("resize"));
+  });
+  await expect(canvas).toHaveCount(1);
+});
