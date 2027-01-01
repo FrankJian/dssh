@@ -1,6 +1,8 @@
+import { AiVoiceSettings } from "./AiVoiceSettings";
 import { AiMcpSettings } from "./AiMcpSettings";
 import { AiLocalAgentSettings } from "./AiLocalAgentSettings";
-import { SettingsSwitch } from "../ui/SettingsSwitch";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { defaultModes } from "./AiPermissions";
 import { useId, useRef, useState } from "react";
 import type { AiConnectionTestResult, AiProvider, AiProviderKind } from "../models/ai";
 import { listAiModels, testAiConnection } from "../services/aiService";
@@ -138,6 +140,7 @@ export function AiSettingsSection({ aiConfig, assistantDock }: { aiConfig: AiCon
     <section className="settings-section ai-settings" aria-label="AI 设置">
       <AiLocalAgentSettings />
       <AiMcpSettings />
+      <AiVoiceSettings providers={providers} />
       <header className="settings-section__head ai-settings__heading">
         <h3>模型服务</h3>
         <Button disabled={busy || addingService || !aiConfig.isReady} onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); addService(); }} variant="secondary">
@@ -245,13 +248,11 @@ export function AiSettingsSection({ aiConfig, assistantDock }: { aiConfig: AiCon
           <summary><span id={assistantHeadingId}>助手设置</span><Icon name="chevron-right" height="16" width="16" /></summary>
           {assistantDock ? <AiDockSettings dock={assistantDock} /> : null}
           <div className="ai-settings__behavior-fields">
-            <label className="settings-control-row ai-settings__approval">
-              <span>执行服务器命令前需要我确认（推荐）</span>
-              <SettingsSwitch
-                checked={options.requireApproval}
-                onChange={(event) => setOptions({ requireApproval: event.currentTarget.checked })}
-              />
-            </label>
+            <div className="settings-control-row ai-settings__approval">
+              <span>默认工具权限</span>
+              <SegmentedControl label="默认工具权限" options={defaultModes} value={options.approvalMode}
+                onChange={approvalMode => setOptions({ approvalMode })} />
+            </div>
 
             <label className="settings-field">
               <span className="settings-field__label">采样温度</span>

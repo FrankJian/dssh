@@ -1,3 +1,4 @@
+import {useSidebarResize} from "../app/useSidebarResize";
 import {DatabaseTreeGlyph} from './DatabaseTreeGlyph';
 import { DatabaseConsolePicker } from './DatabaseConsolePicker';
 import { DatabaseEngineIcon } from './DatabaseEngineIcon';
@@ -32,7 +33,7 @@ import {databaseEngineAvailable,databaseEngineLabel} from "./engineInfo";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "数据库操作失败。";
 
-export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="main",ref,onTabsChange }: {ref?:Ref<DatabaseWorkspaceHandle>;onTabsChange?:(tabs:WorkspaceTabItem[])=>void; active: boolean; sidebarVisible?:boolean; layoutScope?:string }) {
+export function DatabaseWorkspace({ active, sidebarVisible=true, onSidebarCollapse, layoutScope="main",ref,onTabsChange }: {ref?:Ref<DatabaseWorkspaceHandle>;onTabsChange?:(tabs:WorkspaceTabItem[])=>void; active: boolean; sidebarVisible?:boolean; onSidebarCollapse?:()=>void; layoutScope?:string }) {
   const [geometry,setGeometry]=useState(()=>{try{return readWorkbenchGeometry(localStorage,layoutScope);}catch{return {...defaultWorkbenchGeometry};}});
   const geometryRef=useRef(geometry);geometryRef.current=geometry;
   function changeGeometry(key:'sidebar'|'tableTop',value:number,commit=false){const next={...geometryRef.current,[key]:value};geometryRef.current=next;setGeometry(next);if(commit){try{writeWorkbenchGeometry(localStorage,layoutScope,next);}catch{setError("工作台尺寸保存失败，当前内容仍保留。");}}}
@@ -40,6 +41,11 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
   const workbenchRef = useRef<HTMLDivElement>(null);
   const [outputMax,setOutputMax]=useState(500);
   const [sidebarMax, setSidebarMax] = useState(520);
+  const explorerResize = useSidebarResize({
+    active: active && sidebarVisible, viewKey: layoutScope,
+    width: Math.min(geometry.sidebar, sidebarMax), min: 180, max: sidebarMax,
+    onCommit: value => changeGeometry('sidebar', value, true), onCollapse: onSidebarCollapse,
+  });
   const [consolePickerId, setConsolePickerId] = useState<string | null>(null);
   useEffect(() => {
     const element = workbenchRef.current;
@@ -421,11 +427,12 @@ export function DatabaseWorkspace({ active, sidebarVisible=true, layoutScope="ma
     });}finally{pane?.thaw();}
   }
   return <section className="database-workspace" hidden={!active} aria-label="数据库工作区">
-    <div ref={workbenchRef} className="database-workbench" data-explorer-visible={sidebarVisible} style={{'--database-sidebar-width':`${Math.min(geometry.sidebar, sidebarMax)}px`} as CSSProperties}>
-    <div className="database-explorer-slot" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
+    <div ref={workbenchRef} className="database-workbench" data-explorer-visible={sidebarVisible} style={{'--database-sidebar-width':`${explorerResize.width}px`} as CSSProperties}>
+    <div className="database-explorer-slot" aria-hidden={!sidebarVisible || explorerResize.snapping} inert={!sidebarVisible || explorerResize.snapping}>
     <DatabaseExplorer refreshing={reloading} selectedSessionId={selectedSession} onOpenDatabase={(session,database)=>void openDatabase(session,database)} profiles={profiles} matches={filtered} sessions={sessions} engines={engineInfos} busy={busy} search={search} onSearch={setSearch} selectedProfile={detailProfile?.id??''} onSelect={id=>{setSelectedProfile(id);setManagementVisible(false);}} onConsolePicker={()=>{if(consoleSource)setConsolePickerId(consoleSource.id);}} onConnect={id=>connectProfile(profiles.find(profile=>profile.id===id))} onOpen={openTable} onManage={()=>setEditor({profile:detailProfile??null})} onRefresh={()=>void reload()} onNew={()=>setEditor({profile:null})}/>
     </div>
-    {sidebarVisible?<DatabaseResizeHandle axis="x" value={Math.min(geometry.sidebar,sidebarMax)} min={180} max={sidebarMax} label="调整数据库资源管理器宽度" onChange={value=>changeGeometry('sidebar',value)} onCommit={value=>changeGeometry('sidebar',value,true)}/>:null}
+    {sidebarVisible && <div {...explorerResize.separator} className="database-resize-handle axis-x"
+      aria-label="调整数据库资源管理器宽度" title="拖动调整宽度，向左拖至边缘收起"><span/></div>}
     <main className="database-workbench-main">
     <nav className="database-operation-tabs" role="tablist" aria-label="数据库操作标签" onKeyDown={event=>{if(!(event.target instanceof HTMLElement)||event.target.getAttribute('role')!=='tab')return;const tabs=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'));const index=tabs.indexOf(event.target as HTMLButtonElement);const next=event.key==='ArrowRight'?(index+1)%tabs.length:event.key==='ArrowLeft'?(index-1+tabs.length)%tabs.length:event.key==='Home'?0:event.key==='End'?tabs.length-1:null;if(next!==null){event.preventDefault();tabs[next]?.focus();tabs[next]?.click();}}}>
       {consoles.map(session=><div key={session.id} className="database-operation-tab"><button role="tab" aria-selected={!selectedTable&&selectedSession===session.id} onClick={()=>selectConsole(session.id)}><DatabaseEngineIcon engine={profiles.find(p=>p.id===session.profileId)?.config.engine??""}/><span>{titles[session.id]??`Console · ${profiles.find(p=>p.id===session.profileId)?.config.name??'数据库'}`}{drafts.has(session.id)?' •':''}</span></button><IconButton label={`关闭 Console ${profiles.find(p=>p.id===session.profileId)?.config.name??''}`} onClick={()=>void closeConsole(session)}><Icon name="close"/></IconButton></div>)}

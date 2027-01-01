@@ -14,6 +14,7 @@ pub mod s3;
 pub mod sessions;
 pub mod sftp;
 pub mod tools;
+pub mod voice;
 pub mod window_material;
 pub mod workspace;
 

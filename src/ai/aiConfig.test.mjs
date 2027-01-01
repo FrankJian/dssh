@@ -96,3 +96,13 @@ test('reasoning API values survive migration, including existing off values', ()
   assert.equal(normalizeModels(['plain'])[0].reasoningEffort, null);
   assert.deepEqual(normalizeModels(['plain'])[0].reasoningLevels, []);
 });
+
+test('approval defaults never restore a stored bypass or infer it from legacy options', () => {
+  assert.equal(loadOptions().approvalMode, 'auto');
+  for (const value of [{ requireApproval: false }, { approvalMode: 'bypass' }, { approvalMode: 'unknown' }]) {
+    localStorage.setItem('dssh.ai.options', JSON.stringify(value));
+    assert.equal(loadOptions().approvalMode, 'auto');
+  }
+  localStorage.setItem('dssh.ai.options', JSON.stringify({ approvalMode: 'ask' }));
+  assert.equal(loadOptions().approvalMode, 'ask');
+});

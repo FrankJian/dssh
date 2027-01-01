@@ -1,10 +1,15 @@
+import { ChatHistory } from "./ChatHistory";
+import { ComposerResize } from "./ComposerResize";
+import { useVoiceStatus } from "./AiVoiceSettings";
+import { AiVoiceInput } from "./AiVoiceInput";
 import { AiExtrasDialog, inspection, loadSettings, useQuickInput, type Attachment, type Schedule } from "./AiShortcuts";
 import { AiRequestError } from "./AiRequestError";
 import { WorkspaceLoading } from "../ui/WorkspaceLoading";
 import { MentionInput, MentionText, hasMention } from "./AiMention";
 import { AiMcpDialog, useMcpChanges } from "./AiMcpDialog";
 import "./assistantTools.css";
-import type { AiLocalAgentEngine, McpService } from "../models/ai";
+import { AiPermissions } from "./AiPermissions";
+import type { AiOptions, AiLocalAgentEngine, McpService } from "../models/ai";
 import { useLocalAgents } from "./useLocalAgents";
 import { AiLocalAgentPicker } from "./AiLocalAgentPicker";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,7 +19,7 @@ import { IconButton } from "../ui/IconButton";
 import { Button } from "../ui/Button";
 import { useConfirmation } from "../ui/useConfirmation";
 import { SelectMenu } from "../ui/SelectMenu";
-import { Markdown } from "./Markdown";
+import { Markdown, MarkdownPreview } from "./Markdown";
 import type { ChatItem } from "./useAiChat";
 import type { AiChat as AiChatController } from "./useAiChat";
 import type { AiConfig } from "./useAiConfig";
@@ -60,7 +65,7 @@ export function AiChat({
 }: AiChatProps) {
   const localAgents = useLocalAgents();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [preferences, setPreferences] = useState<Record<string, { plan?: boolean; mcp?: McpService[] }>>({});
+  const [preferences, setPreferences] = useState<Record<string, { mcp?: McpService[]; approvalMode?: AiOptions["approvalMode"] }>>({});
   useEffect(()=>{
     const open = new Set(chat.conversations.map(c=>c.id));
     setPreferences(old => Object.keys(old).some(key=>!open.has(key)) ? Object.fromEntries(Object.entries(old).filter(([key])=>open.has(key))) : old);
@@ -71,6 +76,9 @@ export function AiChat({
       return [key, { ...value, mcp: kept?.length ? kept : undefined }];
     })
   )));
+  const [voiceId, setVoiceId] = useState<{id:string; cloud:boolean} | null>(null);
+  const voiceSend = useRef<{id:string; draft:string} | null>(null);
+  const [dictation, setDictation] = useState<{ id: string; draft: string; original: string; failed: boolean } | null>(null);
   const [editingMcp, setEditingMcp] = useState<string | null>(null);
   const [choosingAgent, setChoosingAgent] = useState<AiLocalAgentEngine | null>(null);
   const [backendError, setBackendError] = useState("");
@@ -79,7 +87,6 @@ export function AiChat({
   const { requestConfirmation, confirmationDialog } = useConfirmation();
   const latestChat = useRef(chat);
   latestChat.current = chat;
-  const listRef = useRef<HTMLDivElement | null>(null);
   const composing = useRef(false);
   const { options, providers } = config;
   const { answerQuestion, approve, cancel, conversation, isHistoryReady, send, setDraft } = chat;
@@ -102,8 +109,8 @@ export function AiChat({
   const localAgent = conversation?.localAgent;
   const id = conversation?.id ?? "";
   const prefs = preferences[id] ?? {};
-  const planOnly = !localAgent && Boolean(prefs.plan);
-  const mcp = !localAgent && !planOnly ? prefs.mcp : undefined;
+  const approvalMode = prefs.approvalMode ?? options.approvalMode;
+  const mcp = !localAgent ? prefs.mcp : undefined;
   const [settings, setSettings] = useState(loadSettings);
   useEffect(()=>{
     const sync = (e:StorageEvent) => {if(e.key==="dssh.ai.shortcuts.v1")setSettings(loadSettings());};
@@ -125,17 +132,23 @@ export function AiChat({
       inputRef.current.setSelectionRange(pending.caret, pending.caret);
     }
     pendingFocus.current = null;
-  },[id,draft]);
+  },[id,draft,voiceId]);
   const quick = useQuickInput(id,draft,text => {
     pendingFocus.current = {id,caret:text.length};
     setDraft(text);
   },references,settings,images,setImage,
     isConfigured && !locked && !resetting && !isRunning, Boolean(localAgent));
+  const {status: voice} = useVoiceStatus(locked);
+  const offlineReady = Boolean(voice?.enabled && !voice.cloud && voice.installed);
+  const voiceOpen = Boolean(voice?.enabled && id && voiceId?.id === id && voiceId.cloud === voice.cloud && !locked && !resetting && !isRunning);
+  useEffect(() => { if (!voiceOpen) setVoiceId(null); }, [voiceOpen]);
+  useEffect(() => { setDictation(null); }, [id, locked, resetting]);
+  useEffect(() => { if (dictation && dictation.draft !== draft) setDictation(null); }, [draft, dictation]);
   const scheduledServer=servers.find(s=>s.id===schedule?.target);
-  useEffect(()=>{setSchedule(undefined);setEditing(false);setImage(undefined);},[id,localAgent?.engine,resetting,locked]);
+  useEffect(()=>{setSchedule(undefined);setEditing(false);setEditingMcp(null);setImage(undefined);},[id,localAgent?.engine,resetting,locked]);
   useEffect(()=>{if(!images)setImage(undefined);},[images]);
   useEffect(()=>{
-    if (!schedule || !scheduledServer || !isConfigured || !chat.eventsReady || !isHistoryReady || isRunning || resetting || locked || draft || image || localAgent || planOnly || switchingBackend || editing || editingMcp || !activeProvider) return;
+    if (voiceOpen || !schedule || !scheduledServer || !isConfigured || !chat.eventsReady || !isHistoryReady || isRunning || resetting || locked || draft || image || localAgent || switchingBackend || editing || editingMcp || !activeProvider) return;
     const timer=window.setTimeout(()=>{
       if (document.hidden || document.querySelector("dialog[open]") || composing.current) {
         setSchedule({...schedule,due:Date.now()+60000}); return;
@@ -160,14 +173,14 @@ export function AiChat({
     }));
   }), [providers]);
 
+  const sendReady = Boolean(conversation && chat.eventsReady && isConfigured && isHistoryReady && !locked && !isRunning && !resetting && !switchingBackend);
+  const canSend = sendReady && !voiceOpen && Boolean(draft.trim());
   useEffect(() => {
-    const node = listRef.current;
-    if (node) {
-      node.scrollTop = node.scrollHeight;
-    }
-  }, [items, conversation?.id, isRunning, chat.preview]);
-
-  const canSend = Boolean(conversation && chat.eventsReady && isConfigured && isHistoryReady && !locked && !isRunning && !resetting && !switchingBackend && draft.trim());
+    const pending = voiceSend.current;
+    if (!pending || voiceOpen) return;
+    voiceSend.current = null;
+    if (pending.id === id && pending.draft === draft && canSend) void handleSend();
+  }, [voiceOpen, id, draft, canSend]);
   const showComposer = Boolean(conversation);
   const composerVisible = showComposer || Boolean(chat.error || config.error);
 
@@ -178,7 +191,7 @@ export function AiChat({
     const programs = mcp?.filter(s => s.args);
     if (programs?.length && (!await requestConfirmation({ title: "启动本地 MCP 程序？", message: programs.map(s => JSON.stringify([s.url, ...s.args!])).join("\n"), confirmLabel: "启动并发送" }) || latestChat.current.conversation?.id !== id || latestChat.current.conversation.draft !== draft)) return;
     if (rich) pendingFocus.current = {id,caret:0};
-    void send({ provider: activeProvider, reasoningLevel, options, message: draft, currentServer, planOnly, mcp: mcp?.map(({id,revision}) => ({id,revision})),
+    void send({ provider: activeProvider, reasoningLevel, options: { ...options, approvalMode }, message: draft, currentServer, mcp: mcp?.map(({id,revision}) => ({id,revision})),
       extras: localAgent ? undefined : {...extras,image:image && images ? {data:image.data,mime:image.mime}:undefined} });
     setImage(undefined);
   }
@@ -218,7 +231,7 @@ export function AiChat({
       ? "请先新建会话"
     : isConfigured
       ? localAgent ? "描述目标，@ 引用数据库" : "描述目标，@ 引用连接或文件，/ 快捷指令"
-      : "请先配置模型后端";
+      : offlineReady ? "点击麦克风离线转写，或输入草稿" : "请先配置模型后端";
 
   return (
     <section className={`ai-chat ai-chat--${layout}${layout === "panel" ? ` ai-chat--${dockPosition}` : ""}${composerVisible ? "" : " ai-chat--setup"}`} aria-label="AI 对话">
@@ -232,6 +245,36 @@ export function AiChat({
             disabled={!isHistoryReady || chat.creating} onClick={chat.create}>
             <Icon name="plus" height="16" width="16" />
           </IconButton>
+          <AiPermissions key={id} mode={approvalMode} disabled={!id || isRunning || resetting || locked || switchingBackend}
+            getGrantCount={chat.commandGrantCount} onRevoke={chat.clearCommandGrants}
+            onChange={mode => {
+              if (mode !== approvalMode) chat.clearCommandGrants();
+              setPreferences(previous => ({ ...previous, [id]: { ...previous[id], approvalMode: mode } }));
+            }} />
+          {!localAgent && isConfigured && (
+            <IconButton label={mcp ? "MCP · " + mcp.length : "MCP"} active={Boolean(mcp)} aria-pressed={Boolean(mcp)}
+              disabled={!id || isRunning || resetting || switchingBackend || locked}
+              title={mcp ? "MCP · 已启用 " + mcp.length + " 个服务，点击管理" : "MCP · 选择当前会话的服务"}
+              onClick={() => setEditingMcp(id)}>
+              <Icon name="mcp" width="16" height="16" />
+            </IconButton>
+          )}
+          {localAgent ? (
+            <IconButton label="Agent 设置" disabled={isRunning || resetting || switchingBackend || locked}
+              title={`Agent 设置 · ${localAgent.model || "沿用 Agent 配置"}`} onClick={() => setChoosingAgent(localAgent.engine)}>
+              <Icon name="settings" height="16" width="16" />
+            </IconButton>
+          ) : modelOptions.length ? (
+            <IconButton label="助手偏好与快捷指令" disabled={locked || resetting || switchingBackend}
+              title={schedule ? "定时巡检已开启 · 助手偏好与快捷指令" : "助手偏好、快捷指令与巡检"}
+              active={Boolean(schedule)} onClick={() => setEditing(true)}>
+              <Icon name={schedule ? "clock" : "settings"} width="16" height="16" />
+            </IconButton>
+          ) : (
+            <IconButton label="打开模型配置" onClick={onOpenConfig}>
+              <Icon name="settings" height="16" width="16" />
+            </IconButton>
+          )}
           <AiToolbarMenu
             position={dockPosition}
             onPositionChange={onDockPositionChange}
@@ -263,14 +306,7 @@ export function AiChat({
       /> : null}
       {conversation ? <AiBackgroundSessions key={`background-${conversation.id}`} conversationId={conversation.id} onTakeOver={onTakeOverSession} /> : null}
 
-      {currentServer && !locked ? (
-        <div className="ai-chat__context" title={`当前终端：${currentServer.label}`}>
-          <Icon name={currentServer.kind === "ssh" ? "ssh" : "terminalTool"} height="13" width="13" />
-          <span>当前终端：{currentServer.label}</span>
-        </div>
-      ) : null}
-
-      <div className="ai-chat__body" ref={listRef} key={conversation?.id}>
+      <ChatHistory key={conversation?.id} turns={turns} running={isRunning}>
         {!isHistoryReady ? (
           <div className="ai-chat__empty">
             {chat.loading ? <WorkspaceLoading name="会话" /> : <Button onClick={chat.retryLoad}>重新加载会话</Button>}
@@ -280,25 +316,26 @@ export function AiChat({
             <Button disabled={chat.creating} onClick={chat.create}>新建会话</Button>
           </div>
         ) : !items?.length ? (
-          <AiEmptyState planOnly={planOnly} onPrompt={draft || !conversation || !isHistoryReady || resetting || isRunning ? undefined : (text) => {
+          <AiEmptyState onPrompt={draft || !conversation || !isHistoryReady || resetting || isRunning ? undefined : (text) => {
             setDraft(text);
             inputRef.current?.focus();
-          }} isConfigured={isConfigured} localAgent={Boolean(localAgent)} locked={locked} onOpenConfig={onOpenConfig} />
+          }} offlineReady={offlineReady} isConfigured={isConfigured} localAgent={Boolean(localAgent)} locked={locked} onOpenConfig={onOpenConfig} />
         ) : (
           <div className="ai-chat__messages">
             {turns.map((turn, index) => (
-              <ChatTurnView
-                items={turn}
-                key={turn[0].id}
-                running={isRunning && index === turns.length - 1}
-                onAnswerQuestion={answerQuestion}
-                onApprove={approve}
-              />
+              <div className="ai-chat__turn" key={turn[0].id} data-question={turn[0].type === "user" || undefined}>
+                <ChatTurnView
+                  items={turn}
+                  running={isRunning && index === turns.length - 1}
+                  onAnswerQuestion={answerQuestion}
+                  onApprove={approve}
+                />
+              </div>
             ))}
-            {isRunning && chat.preview?.text && <div className="ai-preview">{chat.preview.text}</div>}
+            {isRunning && chat.preview?.text && <MarkdownPreview content={chat.preview.text} />}
             {isRunning ? (
               <div className="ai-chat__thinking">
-                {chat.preview && <span className="ai-preview-info">第 {chat.preview.step} 轮 · 上下文约 {chat.preview.tokens.toLocaleString()} / {currentModel?.contextWindow.toLocaleString()} tokens</span>}
+                {chat.preview && <span className="ai-preview-info">第 {chat.preview.step} 步 · 上下文约 {chat.preview.tokens.toLocaleString()} / {currentModel?.contextWindow.toLocaleString()} tokens</span>}
                 <span className="ai-chat__dot" />
                 <span className="ai-chat__dot" />
                 <span className="ai-chat__dot" />
@@ -306,16 +343,28 @@ export function AiChat({
             ) : null}
           </div>
         )}
-      </div>
+      </ChatHistory>
 
       {composerVisible ? <div className="ai-chat__composer">
         {chat.error || config.error ? <div className="ai-provider__error" role="alert">{chat.error ?? config.error}</div> : null}
         {showComposer ? <div className="ai-chat__input-surface">
+          {voiceOpen && voice ? <AiVoiceInput canSend={sendReady} voice={voice} conversationId={id} providers={providers} active={activeProvider}
+            onConfigure={onOpenConfig} onClose={() => { pendingFocus.current = {id, caret:draft.length}; setVoiceId(null); }}
+            onInsert={(text, original, failed, submit) => {
+              const current = latestChat.current.conversation;
+              if (!current || current.id !== id) return;
+              pendingFocus.current = {id, caret: text.length};
+              if (submit) voiceSend.current = {id, draft: text};
+              setVoiceId(null);
+              setDictation(failed || text !== original ? {id, draft: text, original, failed} : null);
+              latestChat.current.setDraft(text);
+            }} /> : <>
+          <ComposerResize draft={draft} />
           {quick.view}
           {image && images && <Button className="ai-image-chip" variant="ghost" title="移除图片" onClick={()=>setImage(undefined)}><img src={"data:"+image.mime+";base64,"+image.data} alt="图片预览"/><span>{image.name}</span><Icon name="close"/></Button>}
           {rich ? <MentionInput key={id} value={draft} rows={layout === "panel" ? 2 : 3}
             focusOnMount={pendingFocus.current?.id === id}
-            disabled={!conversation || !isConfigured || !isHistoryReady || locked || resetting}
+            disabled={!conversation || (!isConfigured && !voice?.enabled) || !isHistoryReady || locked || resetting}
             onChange={(text,caret) => {
               if (!hasMention(text)) pendingFocus.current = {id,caret};
               setDraft(text);
@@ -326,7 +375,7 @@ export function AiChat({
             aria-label="向 AI 提问"
             ref={inputRef}
             className="ai-chat__input"
-            disabled={!conversation || !isConfigured || !isHistoryReady || locked || resetting}
+            disabled={!conversation || (!isConfigured && !voice?.enabled) || !isHistoryReady || locked || resetting}
             onChange={(event) => {
               const text = event.currentTarget.value;
               if (hasMention(text)) pendingFocus.current = {id,caret:event.currentTarget.selectionStart};
@@ -340,6 +389,11 @@ export function AiChat({
             rows={layout === "panel" ? 2 : 3}
             value={draft}
           />}
+          {dictation?.id === id && dictation.draft === draft && dictation.failed && !locked &&
+            <div className="ai-voice__result" role="status">
+              整理失败，已保留原始转写。
+              <IconButton label="关闭语音提示" onClick={() => setDictation(null)}><Icon name="close" width="16" height="16" /></IconButton>
+            </div>}
           {backendError && <div className="ai-provider__error" role="alert">{backendError}</div>}
           <div className="ai-chat__toolbar">
             {!localAgent && modelOptions.length > 0 ? <div className="ai-chat__model-row">
@@ -383,37 +437,17 @@ export function AiChat({
                     .catch((cause: unknown) => setBackendError(cause instanceof Error ? cause.message : "切换失败。"))
                     .finally(() => setSwitchingBackend(false));
                 }} />
-              {!localAgent && isConfigured && <>
-                <IconButton label="仅规划" active={planOnly} aria-pressed={planOnly}
-                  disabled={isRunning || resetting || switchingBackend || locked}
-                  title={planOnly ? "仅规划已开启，点击恢复工具调用" : "仅规划 · 只提供方案，不调用工具"}
-                  onClick={() => setPreferences({ ...preferences, [id]: { ...prefs, plan: !planOnly } })}>
-                  <Icon name="fileText" width="16" height="16" />
-                </IconButton>
-                <IconButton label={mcp ? "MCP · " + mcp.length : "MCP"} active={Boolean(mcp)} aria-pressed={Boolean(mcp)}
-                  disabled={planOnly || isRunning || resetting || switchingBackend || locked}
-                  title={planOnly ? "MCP · 仅规划时暂停使用" : mcp ? "MCP · 已启用 " + mcp.length + " 个服务，点击管理" : "MCP · 选择当前会话的服务"}
-                  onClick={() => setEditingMcp(id)}>
-                  <Icon name="toolbox" width="16" height="16" />
-                </IconButton>
-              </>}
-              {localAgent && <Button className="ai-chat__configure" disabled={isRunning || resetting || switchingBackend}
-                title={localAgent.model || "沿用 Agent 配置"} onClick={() => setChoosingAgent(localAgent.engine)}>
-                <Icon name="settings" height="16" width="16" />Agent 设置
-              </Button>}
-              {!localAgent && !modelOptions.length ? (
-                <Button className="ai-chat__configure" onClick={onOpenConfig} title="打开模型配置">
-                  <Icon name="settings" height="16" width="16" />配置模型
-                </Button>
-              ) : null}
             </div>
-            {!localAgent && modelOptions.length > 0 && (
-              <IconButton label="助手偏好与快捷指令" className="ai-extras-button" disabled={locked || resetting}
-                title={schedule ? (planOnly ? "定时巡检已暂停" : "定时巡检已开启") + " · 助手偏好与快捷指令" : "助手偏好、快捷指令与巡检"}
-                active={Boolean(schedule)} onClick={() => setEditing(true)}>
-                <Icon name={schedule ? (planOnly ? "pause" : "clock") : "settings"} width="16" height="16" />
-              </IconButton>
-            )}
+            {dictation?.id === id && dictation.draft === draft && !dictation.failed && !locked &&
+              <IconButton label="恢复原文" title="已整理，点击恢复原文" onClick={() => {
+                pendingFocus.current = {id, caret: dictation.original.length};
+                setDraft(dictation.original);
+                setDictation(null);
+              }}><Icon name="undo" width="16" height="16" /></IconButton>}
+            {voice?.enabled && <IconButton label="语音输入" disabled={!isHistoryReady || locked || resetting || isRunning || switchingBackend}
+              onClick={() => setVoiceId({id,cloud:voice.cloud})}>
+              <Icon name="microphone" width="16" height="16" />
+            </IconButton>}
             {isRunning ? (
               <Button aria-label={stopping ? "正在停止…" : "停止"} title="停止" className="ai-chat__send is-stop" onClick={cancel} disabled={stopping}>
                 <Icon name="stop" height="16" width="16" />
@@ -424,6 +458,7 @@ export function AiChat({
               </Button>
             )}
           </div>
+          </>}
         </div> : null}
       </div> : null}
       {choosingAgent && <AiLocalAgentPicker
@@ -441,7 +476,7 @@ export function AiChat({
         }} />}
       {editing && !locked && <AiExtrasDialog settings={settings} servers={servers} schedule={schedule} completions={activeProvider?.kind==="openai-completions"}
         onClose={()=>setEditing(false)} onSave={(next,task)=>{setSettings(next);setSchedule(task);setEditing(false);}}/>}
-      {editingMcp === id && !locked && <AiMcpDialog current={prefs.mcp} onSettings={onManageMcp ?? onOpenConfig} onClose={() => setEditingMcp(null)}
+      {editingMcp === id && !localAgent && !locked && <AiMcpDialog current={prefs.mcp} onSettings={onManageMcp ?? onOpenConfig} onClose={() => setEditingMcp(null)}
         onApply={value => { setPreferences({ ...preferences, [id]: { ...prefs, mcp: value } }); setEditingMcp(null); }} />}
       {confirmationDialog}
     </section>
@@ -489,15 +524,15 @@ function ConversationRenameDialog({ title, onCancel, onRename }: {
 }
 
 function AiEmptyState({
-  planOnly,
   onPrompt,
   isConfigured,
+  offlineReady,
   localAgent = false,
   locked,
   onOpenConfig,
 }: {
   isConfigured: boolean;
-  planOnly: boolean;
+  offlineReady: boolean;
   onPrompt?: (text: string) => void;
   localAgent?: boolean;
   locked: boolean;
@@ -522,12 +557,12 @@ function AiEmptyState({
         <>
           <p className="ai-chat__empty-title">今天想处理什么？</p>
           <p className="ai-chat__empty-hint">
-            {planOnly ? "仅提供方案，不读取终端或调用工具。" : localAgent ? "分析项目、修改代码或处理本地任务。" : "问答、写作、代码分析，也可以处理服务器与工具任务。"}
+            {localAgent ? "分析项目、修改代码或处理本地任务。" : "问答、写作、代码分析，也可以处理服务器与工具任务。"}
           </p>
           {onPrompt && <div className="ai-starters">
             {[
-              planOnly ? ["分析报错信息", "请分析下面的报错，给出可能原因和排查步骤："] : ["分析终端报错", "请分析当前终端最近的报错，说明可能原因并给出排查步骤。"],
-              planOnly ? ["规划磁盘排查", "请给出磁盘空间不足的排查方案，标明每一步的风险和预期结果。"] : ["检查磁盘空间", "请检查当前服务器的磁盘使用情况，找出空间紧张的分区。不要删除文件。"],
+              ["分析终端报错", "请分析当前终端最近的报错，说明可能原因并给出排查步骤。"],
+              ["检查磁盘空间", "请检查当前服务器的磁盘使用情况，找出空间紧张的分区。不要删除文件。"],
               ["总结或润色", "请总结或润色以下内容，保留原意与关键事实："],
               ["解释一条命令", "请解释以下命令的作用、参数和风险，不要执行："],
             ].map(([label, text]) => <button key={label} type="button" onClick={() => onPrompt(text)}>
@@ -537,7 +572,8 @@ function AiEmptyState({
         </>
       ) : (
         <>
-          <p className="ai-chat__empty-title">尚未配置模型服务</p>
+          <p className="ai-chat__empty-title">{offlineReady ? "离线转写已就绪" : "尚未配置模型服务"}</p>
+          {offlineReady && <p className="ai-chat__empty-hint">点击麦克风即可口述。配置聊天模型后可整理文字或发送提问。</p>}
           <Button onClick={onOpenConfig} variant="primary">
             <Icon name="settings" height="16" width="16" />
             配置模型
@@ -564,7 +600,7 @@ function isProcessItem(item: ChatItem) {
 
 interface ChatItemActions {
   onAnswerQuestion: (callId: string, answer: AiQuestionAnswer) => void;
-  onApprove: (callId: string, approved: boolean) => void;
+  onApprove: (callId: string, approved: boolean, remember?: boolean) => void;
 }
 
 function ChatTurnView({ items, running, ...actions }: ChatItemActions & {
@@ -637,7 +673,7 @@ function ToolCardView({
 }: {
   item: Extract<ChatItem, { type: "tool" }>;
   onAnswerQuestion: (callId: string, answer: AiQuestionAnswer) => void;
-  onApprove: (callId: string, approved: boolean) => void;
+  onApprove: (callId: string, approved: boolean, remember?: boolean) => void;
 }) {
   const external = item.toolName.startsWith("mcp__");
   const label = external ? "MCP · " + item.toolName.replace(/^mcp__(?:\d+_)?/, "") : TOOL_LABELS[item.toolName] ?? item.toolName;
@@ -728,8 +764,9 @@ function ToolCardView({
                   ? `是否允许在后台直连「${jumpserverTarget.label}」？资产 ID：${jumpserverTarget.id}`
                   : sshConnection
                   ? `是否允许在后台建立 SSH 连接“${sshConnection.name}”（${sshConnection.username}@${sshConnection.host}:${sshConnection.port}）？`
-                  : "是否允许执行该命令？"}
+                  : item.toolName === "run_command" ? "是否允许执行该命令？" : "是否允许调用此工具？"}
               </span>
+              {item.approvalLabel && <span className="ai-tool__scope">同类范围 · {item.approvalLabel}</span>}
               <div className="ai-tool__approval-buttons">
                 <button
                   className="ai-tool__btn ai-tool__btn--approve"
@@ -747,6 +784,12 @@ function ToolCardView({
                   <Icon name="close" height="15" width="15" />
                   拒绝
                 </button>
+                {item.approvalLabel && (
+                  <button type="button" className="ai-tool__btn ai-tool__btn--approve"
+                    onClick={() => onApprove(item.id, true, true)}>
+                    本对话允许同类命令
+                  </button>
+                )}
               </div>
             </div>
           ) : null}

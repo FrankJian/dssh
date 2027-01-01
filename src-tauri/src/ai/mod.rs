@@ -12,6 +12,7 @@ use crate::error::{AppError, AppResult};
 
 pub mod agent;
 mod anthropic;
+mod approval;
 pub mod background;
 pub mod client;
 pub mod connection;
@@ -23,11 +24,13 @@ pub mod headers;
 mod jumpserver;
 pub mod local_agent;
 pub(crate) mod mcp;
+pub(crate) mod offline_voice;
 mod output_wait;
 pub mod providers;
 mod reasoning;
 mod terminal;
 pub mod tools;
+pub(crate) mod voice;
 
 pub use agent::run_agent;
 

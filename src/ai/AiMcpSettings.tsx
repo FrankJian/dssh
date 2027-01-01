@@ -103,9 +103,12 @@ function Editor({initial,onClose}:{initial:McpService;onClose:()=>void}) {
         </div>)}
       </details>}
       <label className="field">{local ? "程序绝对路径" : "服务地址"}
-        <input value={form.url} type={local?"text":"url"} placeholder={local ? "可执行文件路径" : "https://example.com/mcp"}
+        <input value={form.url} type={local?"text":"url"} placeholder={local ? "可执行文件路径" : "HTTP 或 HTTPS 地址"}
           onChange={event => reset({...blank(),url:event.target.value,args:form.args})} />
       </label>
+      {!local && /^http:/i.test(selection.url) && (
+        <span className="settings-field__hint" role="status">HTTP 会明文传输请求头和工具数据，请仅在可信网络中使用。</span>
+      )}
       {local ? <label className="field">参数 · 每行一项，请勿填写凭据
         <textarea rows={3} value={args} onChange={e => {setArgs(e.target.value);reset({...form,tools:[]});}}/>
         检测会以当前用户身份运行此程序，请仅使用可信程序。

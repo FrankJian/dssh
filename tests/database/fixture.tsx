@@ -300,7 +300,7 @@ function SidebarFixture(){
      onSelectActivity={()=>{}} sidebarCollapsed={sidebar.collapsed} onToggleSidebar={sidebar.toggle}
      sidebarContext="database" rightPanel={null} onToggleRightPanel={()=>{}}
      onNewLocalTerminal={()=>{}} onOpenSettings={()=>{}} onOpenBrowser={()=>{}} onOpenEditor={()=>{}}/>}
-   main={<DatabaseWorkspace active sidebarVisible={!sidebar.collapsed} layoutScope={query.get('scope')??'main'}/>}/>;
+   main={<DatabaseWorkspace active onSidebarCollapse={()=>sidebar.setCollapsed(true)} sidebarVisible={!sidebar.collapsed} layoutScope={query.get('scope')??'main'}/>}/>;
 }
 
 function UnifiedFixture(){

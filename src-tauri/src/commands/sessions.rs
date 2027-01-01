@@ -186,16 +186,26 @@ pub async fn close_ssh_session(
     attention: State<'_, crate::terminal::attention::AgentAttention>,
     session_id: String,
     cleanup_foreground: Option<bool>,
+    background_cleanup: Option<bool>,
 ) -> AppResult<()> {
-    let result = state
+    attention.invalidate(&session_id);
+    if let Some(cleanup) = state
         .sessions
-        .close_session_with_cleanup(&session_id, cleanup_foreground.unwrap_or(false))
-        .await;
-    // A rejected cleanup leaves the terminal live, including its forwards.
-    if !matches!(&result, Err(error) if error.code == "foreground_unverified") {
-        attention.invalidate(&session_id);
-        state.forwards.stop_session(&session_id).await;
+        .detach_ssh_tab(&session_id, cleanup_foreground.unwrap_or(false))?
+    {
+        let forwards = state.forwards.clone();
+        let cleanup = async move {
+            tokio::join!(cleanup, forwards.stop_session(&session_id));
+        };
+        let task = tauri::async_runtime::spawn(cleanup);
+        if !background_cleanup.unwrap_or(false) {
+            // Window/application shutdown should give the worker time to exit.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
+        }
+        return Ok(());
     }
+    let result = state.sessions.close_session(&session_id).await;
+    state.forwards.stop_session(&session_id).await;
     result
 }
 

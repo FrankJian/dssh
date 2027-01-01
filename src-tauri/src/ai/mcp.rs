@@ -34,15 +34,14 @@ pub struct Server {
 
 fn endpoint(raw: &str) -> Result<Url, String> {
     let url = Url::parse(raw.trim()).map_err(|_| "请输入完整的 MCP 地址。")?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if !(url.scheme() == "https" || local && url.scheme() == "http")
+    if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
         || raw.len() > 2048
     {
-        return Err("请使用 HTTPS 或本机 HTTP 地址，地址中不能包含账号、查询参数或片段。".into());
+        return Err("请使用 HTTP 或 HTTPS 地址，地址中不能包含账号、查询参数或片段。".into());
     }
     Ok(url)
 }
@@ -386,9 +385,23 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     #[test]
-    fn rejects_unsafe_endpoints_and_mismatched_responses() {
+    fn accepts_http_and_https_endpoints() {
         for url in [
             "http://example.invalid/mcp",
+            "http://192.0.2.1:8080/mcp",
+            "http://[2001:db8::1]:8080/mcp",
+            "https://example.invalid/mcp",
+        ] {
+            assert_eq!(endpoint(url).unwrap().as_str(), url);
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_endpoints_and_mismatched_responses() {
+        for url in [
+            "http://user@example.invalid/mcp",
+            "http://example.invalid/mcp?key=x",
+            "http://example.invalid/mcp#fragment",
             "file:///tmp/mcp",
             "https://user@example.invalid/mcp",
             "https://example.invalid/mcp?token=x",

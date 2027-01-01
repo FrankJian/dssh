@@ -74,6 +74,10 @@ pub fn run() {
             })?;
             app.manage(state.detached_workspaces.clone());
             app.manage(state);
+            app.manage(ai::voice::Microphone::default());
+            app.manage(std::sync::Arc::new(ai::offline_voice::Store::new(
+                app.path().app_local_data_dir()?.join("dictation"),
+            )));
             terminal::attention::install(app.handle())?;
             app.manage(network_scan::ScanManager::default());
             app.manage(api_client::ApiManager::default());
@@ -355,6 +359,10 @@ pub fn run() {
             commands::ai::ai_save_provider,
             commands::ai::ai_delete_provider,
             commands::ai::ai_send_message,
+            commands::voice::ai_voice_settings,
+            commands::voice::ai_voice_record,
+            commands::voice::ai_voice_control,
+            commands::voice::ai_voice_polish,
             commands::ai::ai_mcp_list,
             commands::ai::ai_mcp_save,
             commands::ai::ai_mcp_delete,

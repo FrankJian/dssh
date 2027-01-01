@@ -1,6 +1,6 @@
 [package]
 name = "dssh"
-version = "0.8.11"
+version = "0.8.12"
 description = "A lightweight cross-platform SSH manager"
 authors = ["Jian-Frank Xie"]
 edition = "2024"
@@ -18,6 +18,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
+cpal = "0.16"
+sherpa-onnx = "=2.0.4"
+tar = "0.4"
+bzip2 = "0.4"
 tauri = { version = "2.13.0", features = ["unstable"] }
 window-vibrancy = "0.8.1"
 tauri-plugin-opener = "2.7.3"
@@ -73,6 +77,7 @@ libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSView", "NSAppearance"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSNotification", "NSOperation", "NSString", "NSBundle"] }
 block2 = "0.6.2"

@@ -17,6 +17,7 @@ export type ChatItem =
       callId: string;
       toolName: string;
       args: Record<string, unknown>;
+      approvalLabel?: string;
       status: ToolStatus;
       result: string | null;
     }
@@ -28,6 +29,8 @@ type Run = {
   conversationId: string;
   currentServer: AiServerContext | null;
   toolItems: Map<string, string>;
+  commandKeys: Map<string, string>;
+  grants: Set<string>;
   appActions: Set<string>;
   stopping: boolean;
 };
@@ -36,7 +39,6 @@ type AppActionHandler = (event: Extract<AiEvent, { kind: "appAction" }>, run: Ru
 
 interface SendArgs {
   extras?: import("../models/ai").AiTurnExtras;
-  planOnly?: boolean;
   mcp?: import("../models/ai").McpSelection[];
   provider: AiProvider | null;
   reasoningLevel: string | null;
@@ -84,6 +86,8 @@ export function useAiChat(windowLabel: string, visible = true) {
   const creation = useRef<Promise<void> | null>(null);
   const closingRef = useRef(false);
   const resets = useRef(new Map<string, Promise<void>>());
+  // Never reconstruct authority from saved messages, tool arguments or model output.
+  const grants = useRef(new Map<string, { mode: AiOptions["approvalMode"]; keys: Set<string> }>());
   const runs = useRef(new Map<string, Run>());
   const appActionHandler = useRef<AppActionHandler | null>(null);
   const appActions = useRef(new Map<string, AppAction>());
@@ -168,6 +172,19 @@ export function useAiChat(windowLabel: string, visible = true) {
     update(id, (current) => ({ ...current, items: change(current.items) }));
   }, [update]);
 
+  const submitDecision = useCallback((run: Run, itemId: string, callId: string, approved: boolean, grant?: string) => {
+    if (grant) run.grants.add(grant);
+    updateItems(run.conversationId, items => updateTool(items, itemId, { status: approved ? "running" : "rejected" }));
+    void approveAiTool(run.id, callId, approved).catch(cause => {
+      if (grant) run.grants.delete(grant);
+      if (runs.current.has(run.id) && run.toolItems.get(callId) === itemId) {
+        updateItems(run.conversationId, items => updateTool(items, itemId, {
+          status: "pendingApproval", result: formatError(cause, "确认提交失败。"),
+        }));
+      }
+    });
+  }, [updateItems]);
+
   const ensureTitle = useCallback((id: string) => {
     const current = conversationsRef.current.find((item) => item.id === id);
     const selection = current?.selection;
@@ -227,10 +244,18 @@ export function useAiChat(windowLabel: string, visible = true) {
           const itemId = crypto.randomUUID();
           run.toolItems.set(event.callId, itemId);
           run.appActions.delete(event.callId);
+          const scope = event.needsApproval && (event.toolName === "run_command" || event.toolName === "local_agent_tool")
+            ? event.commandScope : undefined;
+          const key = scope && JSON.stringify([event.toolName, scope.target, scope.family]);
+          if (key) run.commandKeys.set(itemId, key);
           updateItems(id, (items) => [...items, {
             id: itemId, type: "tool", callId: event.callId, toolName: event.toolName, args: event.args,
+            approvalLabel: scope && `${scope.label} · ${scope.family}`,
             status: event.needsApproval ? "pendingApproval" : "running", result: null,
           }]);
+          if (key && run.grants.has(key) && !run.stopping && !closingRef.current) {
+            submitDecision(run, itemId, event.callId, true, key);
+          }
           break;
         }
         case "toolResult":
@@ -292,7 +317,7 @@ export function useAiChat(windowLabel: string, visible = true) {
       disposed = true;
       void listening.then((unlisten) => unlisten(), () => undefined);
     };
-  }, [ensureTitle, updateItems, windowLabel]);
+  }, [ensureTitle, submitDecision, updateItems, windowLabel]);
 
   const create = () => {
     if (creation.current || closingRef.current || !isHistoryReady) return;
@@ -311,7 +336,7 @@ export function useAiChat(windowLabel: string, visible = true) {
       });
   };
 
-  const send = async ({ provider, reasoningLevel, options, message, currentServer, planOnly, mcp, extras }: SendArgs) => {
+  const send = async ({ provider, reasoningLevel, options, message, currentServer, mcp, extras }: SendArgs) => {
     const trimmed = message.trim();
     const conversation = conversationsRef.current.find((item) => item.id === activeId);
     if (!trimmed || !isHistoryReady || !eventsReady || !conversation || closingRef.current ||
@@ -322,7 +347,12 @@ export function useAiChat(windowLabel: string, visible = true) {
       item.type === "user" || (item.type === "assistant" && item.final)
         ? [{ role: item.type, content: item.text }] : []);
     const runId = crypto.randomUUID();
-    runs.current.set(runId, { id: runId, conversationId: id, currentServer, toolItems: new Map(), appActions: new Set(), stopping: false });
+    let rules = grants.current.get(id);
+    if (!rules || rules.mode !== options.approvalMode) {
+      rules = { mode: options.approvalMode, keys: new Set() };
+      grants.current.set(id, rules);
+    }
+    runs.current.set(runId, { grants: rules.keys, commandKeys: new Map(), id: runId, conversationId: id, currentServer, toolItems: new Map(), appActions: new Set(), stopping: false });
     setRunning((ids) => [...ids, id]);
     update(id, (current) => ({
       ...current, draft: "",
@@ -331,7 +361,7 @@ export function useAiChat(windowLabel: string, visible = true) {
       items: [...current.items, { id: crypto.randomUUID(), type: "user", text: trimmed }],
     }));
     try {
-      await sendAiMessage({ ...extras, planOnly, mcp, runId, conversationId: id, localAgent: Boolean(conversation.localAgent), providerId: provider?.id ?? "", model: provider?.model ?? "", reasoningLevel, options, history, message: trimmed, currentServer });
+      await sendAiMessage({ ...extras, mcp, runId, conversationId: id, localAgent: Boolean(conversation.localAgent), providerId: provider?.id ?? "", model: provider?.model ?? "", reasoningLevel, options, history, message: trimmed, currentServer });
     } catch (cause) {
       runs.current.delete(runId);
       setRunning((ids) => ids.filter((item) => item !== id));
@@ -344,16 +374,11 @@ export function useAiChat(windowLabel: string, visible = true) {
     return [...runs.current.values()].find((run) => run.conversationId === activeId && !run.stopping);
   }
 
-  function approve(itemId: string, approved: boolean) {
+  function approve(itemId: string, approved: boolean, remember = false) {
     const run = activeRun();
     const item = conversationsRef.current.find((conversation) => conversation.id === activeId)?.items.find((entry) => entry.id === itemId);
     if (!run || item?.type !== "tool" || item.status !== "pendingApproval" || run.toolItems.get(item.callId) !== itemId) return;
-    updateItems(run.conversationId, (items) => updateTool(items, itemId, { status: approved ? "running" : "rejected" }));
-    void approveAiTool(run.id, item.callId, approved).catch((cause) => {
-      if (runs.current.has(run.id)) {
-        updateItems(run.conversationId, (items) => updateTool(items, itemId, { status: "pendingApproval", result: formatError(cause, "确认提交失败。") }));
-      }
-    });
+    submitDecision(run, itemId, item.callId, approved, approved && remember ? run.commandKeys.get(itemId) : undefined);
   }
 
   function answerQuestion(itemId: string, answer: AiQuestionAnswer) {
@@ -399,6 +424,7 @@ export function useAiChat(windowLabel: string, visible = true) {
       const current = conversationsRef.current.find((item) => item.id === id);
       if (!current) return;
       setConversationError(id, null);
+      grants.current.delete(id);
       setResetting((ids) => [...ids, id]);
       window.clearTimeout(timers.current.get(id));
       timers.current.delete(id);
@@ -458,6 +484,7 @@ export function useAiChat(windowLabel: string, visible = true) {
     try {
       await persist(current);
       const selected = await selectLocalAgent(current.id, selection, transferHistory, newSession);
+      grants.current.delete(current.id);
       const localAgent = selection === null ? null : selected;
       update(current.id, (conversation) => ({ ...conversation, localAgent }));
       const latest = conversationsRef.current.find(item => item.id === current.id);
@@ -482,6 +509,8 @@ export function useAiChat(windowLabel: string, visible = true) {
     activeId, conversation, conversations, loading, creating, resetting,
     error: (activeId ? conversationErrors[activeId] : null) ?? error, running, stopping,
     isHistoryReady, eventsReady, preview: previews[activeId ?? ""], create, select: setActiveId, retryLoad: () => reload((n) => n + 1),
+    commandGrantCount: () => activeId ? grants.current.get(activeId)?.keys.size ?? 0 : 0,
+    clearCommandGrants: () => { if (activeId) grants.current.get(activeId)?.keys.clear(); },
     send, approve, answerQuestion, cancel, reset, flush, setSelection, configureLocalAgent, setDraft, rename, setAppActionHandler, completeAppAction,
   };
 }

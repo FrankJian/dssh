@@ -284,7 +284,9 @@ enum SessionCommand {
         detection_id: String,
     },
     Resize(TerminalSize),
-    Close(Option<tokio::sync::oneshot::Sender<()>>),
+    Close {
+        cleanup_foreground: bool,
+    },
     /// Cancel a user-requested reconnect that is still opening.
     CancelReconnect,
 }
@@ -328,7 +330,7 @@ impl SshStartup {
                 self.input.push_str(&data);
                 self.exit_intent.observe(&data, interactive);
             }
-            Some(SessionCommand::Close(_) | SessionCommand::CancelReconnect) | None => {
+            Some(SessionCommand::Close { .. } | SessionCommand::CancelReconnect) | None => {
                 return Ok(false);
             }
             _ => {}
@@ -910,15 +912,18 @@ impl SessionManager {
             .map_err(|error| AppError::new("session_send_error", error.to_string()))
     }
 
-    pub async fn close_session(&self, session_id: &str) -> AppResult<()> {
-        self.close_session_with_cleanup(session_id, false).await
-    }
-
-    pub async fn close_session_with_cleanup(
+    /// Remove the visible SSH session before returning control to the tab.
+    /// The cleanup future owns only this generation, never a replacement shell.
+    pub(crate) fn detach_ssh_tab(
         &self,
         session_id: &str,
         cleanup_foreground: bool,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<impl Future<Output = ()> + Send + 'static + use<>>> {
+        let mut sessions = self.sessions.lock().map_err(lock_error)?;
+        Ok(take_ssh_tab(&mut sessions, session_id, cleanup_foreground))
+    }
+
+    pub async fn close_session(&self, session_id: &str) -> AppResult<()> {
         let handle = {
             let mut sessions = self.sessions.lock().map_err(lock_error)?;
             let Some(handle) = sessions.get_mut(session_id) else {
@@ -927,7 +932,7 @@ impl SessionManager {
             handle.closing = true;
             handle.clone()
         };
-        let result = stop_session_worker(&handle, cleanup_foreground).await;
+        let result = stop_session_worker(&handle, false).await;
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
         if let Some(current) = sessions.get_mut(session_id)
             && current.closed.same_channel(&handle.closed)
@@ -1285,23 +1290,34 @@ fn finish_session_worker(
     closed.send_replace(Some(cleanup));
 }
 
+fn take_ssh_tab(
+    sessions: &mut HashMap<String, SessionHandle>,
+    id: &str,
+    cleanup_foreground: bool,
+) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+    let handle = sessions.get(id)?;
+    if handle.hidden() || !matches!(handle.kind, TerminalSessionKind::Ssh) {
+        return None;
+    }
+    let handle = sessions.remove(id)?;
+    handle.output_changed.notify_waiters();
+    Some(async move {
+        // The worker still has a bounded opportunity to interrupt its own PTY.
+        // Missing acknowledgements cannot resurrect an explicitly closed tab.
+        let _ = stop_session_worker(&handle, cleanup_foreground).await;
+    })
+}
+
 async fn stop_session_worker(handle: &SessionHandle, cleanup_foreground: bool) -> AppResult<()> {
     let mut closed = handle.closed.clone();
     // Do not lose Close when the input queue is full. Wait for the worker to
     // release its PTY before removing or restarting the retained session.
     tokio::time::timeout(Duration::from_secs(10), async {
         if closed.borrow().is_none() {
-            // Only a user-approved close can request the remote helper. Failure
-            // returns the live session to the user instead of hanging up its jobs.
-            let (refuse, refused) = tokio::sync::oneshot::channel();
-            let request = SessionCommand::Close(cleanup_foreground.then_some(refuse));
-            let _ = handle.tx.send(request).await;
-            if cleanup_foreground && refused.await.is_ok() {
-                return Err(AppError::new(
-                    "foreground_unverified",
-                    "无法确认前台任务已结束，已保留终端。请检查任务后重试，或在终端中输入 exit 退出。",
-                ));
-            }
+            let _ = handle
+                .tx
+                .send(SessionCommand::Close { cleanup_foreground })
+                .await;
             let completion = closed
                 .wait_for(Option::is_some)
                 .await
@@ -1339,7 +1355,7 @@ async fn run_ssh_session(
         Ok(ConnOutcome::CloseUnconfirmed) => {
             return Err(AppError::new(
                 "session_cleanup_failed",
-                "未能核实 SSH 终端清理结果，远端任务可能仍在运行。再次关闭可移除标签。",
+                "未能核实 SSH 终端清理结果，远端任务可能仍在运行。",
             ));
         }
         Ok(ConnOutcome::Closed) => (SessionStatus::Disconnected, None),
@@ -2278,7 +2294,7 @@ async fn connect_and_run(
                         size = new_size;
                     }
                 }
-                Some(SessionCommand::Close(_) | SessionCommand::CancelReconnect) | None => {
+                Some(SessionCommand::Close { .. } | SessionCommand::CancelReconnect) | None => {
                     if let Some(mut active) = transfer.take() {
                         if active.awaiting_selection {
                             emit_zmodem_status(
@@ -2334,7 +2350,7 @@ async fn connect_and_run(
                         }
                     }
                     let mut verified = false;
-                    if let Some(SessionCommand::Close(Some(refuse))) = command
+                    if let Some(SessionCommand::Close { cleanup_foreground: true }) = command
                         && !crate::jumpserver::is_target(&profile.id)
                     {
                         let cleanup = foreground::terminate(&transport, &writer, &size);
@@ -2361,12 +2377,9 @@ async fn connect_and_run(
                                 ConnOutcome::CloseUnconfirmed
                             };
                         }
-                        if !verified {
-                            let _ = writer.window_change(size.cols.into(), size.rows.into(), 0, 0).await;
-                            let _ = refuse.send(());
-                            continue;
-                        }
                     }
+                    // Unsupported helper or uncertain ownership: fall back to
+                    // the normal interrupt/hangup of this channel only.
                     break close_shell_channel(&writer, &mut read_rx, verified).await;
                 }
             },
@@ -3643,7 +3656,7 @@ fn run_local_session(
                         .resize(pty_size(&size))
                         .map_err(local_terminal_error)?;
                 }
-                SessionCommand::Close(_) | SessionCommand::CancelReconnect => {
+                SessionCommand::Close { .. } | SessionCommand::CancelReconnect => {
                     emit_status(&app_handle, &session_id, SessionStatus::Disconnecting, None);
                     break;
                 }
@@ -3734,7 +3747,7 @@ fn wait_for_initial_local_resize(
             Ok(SessionCommand::ZmodemResponse { .. })
             | Ok(SessionCommand::ZmodemConflictResponse { .. })
             | Ok(SessionCommand::CancelZmodem { .. }) => {}
-            Ok(SessionCommand::Close(_) | SessionCommand::CancelReconnect) => return None,
+            Ok(SessionCommand::Close { .. } | SessionCommand::CancelReconnect) => return None,
             Err(mpsc::error::TryRecvError::Disconnected) => return None,
             Err(mpsc::error::TryRecvError::Empty)
                 if started.elapsed() >= LOCAL_INITIAL_RESIZE_WAIT =>
@@ -4841,7 +4854,11 @@ mod tests {
             },
             true,
         );
-        tx.send(SessionCommand::Close(None)).await.unwrap();
+        tx.send(SessionCommand::Close {
+            cleanup_foreground: false,
+        })
+        .await
+        .unwrap();
         assert!(!startup.prepare_pty(&mut rx, true).await.unwrap());
     }
 
@@ -4849,7 +4866,12 @@ mod tests {
     async fn terminal_close_reports_cleanup_failure_before_dismissal() {
         let (handle, mut rx, closed) = interactive_test_session();
         let worker = async {
-            assert!(matches!(rx.recv().await, Some(SessionCommand::Close(None))));
+            assert!(matches!(
+                rx.recv().await,
+                Some(SessionCommand::Close {
+                    cleanup_foreground: false
+                })
+            ));
             closed.send(Some(Err("unconfirmed".into()))).unwrap();
         };
         let (result, ()) = tokio::join!(super::stop_session_worker(&handle, false), worker);
@@ -4858,23 +4880,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_close_refusal_preserves_worker_until_explicit_disconnect() {
+    async fn ssh_tab_detaches_before_ack_and_stays_removed_on_cleanup_failure() {
         let (handle, mut rx, closed) = interactive_test_session();
+        let (other, mut other_rx, _other_closed) = interactive_test_session();
+        let mut sessions = std::collections::HashMap::from([
+            ("tab".to_string(), handle),
+            ("other".to_string(), other),
+        ]);
+        let cleanup = super::take_ssh_tab(&mut sessions, "tab", true).unwrap();
+        assert!(!sessions.contains_key("tab"));
+        assert!(super::take_ssh_tab(&mut sessions, "tab", true).is_none());
         let worker = async {
-            let Some(SessionCommand::Close(Some(refuse))) = rx.recv().await else {
-                panic!("missing approved cleanup request");
-            };
-            refuse.send(()).unwrap();
-            assert!(matches!(rx.recv().await, Some(SessionCommand::Close(None))));
-            closed.send(Some(Ok(()))).unwrap();
+            assert!(matches!(
+                rx.recv().await,
+                Some(SessionCommand::Close {
+                    cleanup_foreground: true
+                })
+            ));
+            closed.send(Some(Err("unconfirmed".into()))).unwrap();
         };
-        let caller = async {
-            let err = super::stop_session_worker(&handle, true).await.unwrap_err();
-            assert_eq!(err.code, "foreground_unverified");
-            assert!(handle.closed.borrow().is_none());
-            super::stop_session_worker(&handle, false).await.unwrap();
-        };
-        tokio::join!(caller, worker);
+        tokio::join!(cleanup, worker);
+        assert_eq!(sessions.len(), 1);
+        assert!(sessions.contains_key("other"));
+        assert!(matches!(
+            other_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn ssh_tab_detach_does_not_bypass_local_close() {
+        let (mut handle, _rx, _closed) = interactive_test_session();
+        handle.kind = crate::models::terminal::TerminalSessionKind::Local;
+        let mut sessions = std::collections::HashMap::from([("local".to_string(), handle)]);
+        assert!(super::take_ssh_tab(&mut sessions, "local", true).is_none());
+        assert!(sessions.contains_key("local"));
     }
 
     #[tokio::test]

@@ -27,7 +27,7 @@ pub(super) fn tool_defs() -> Vec<Tool> {
                 "platform_id":{"type":"string"},"asset_id":{"type":"string"}
             },"required":["platform_id","asset_id"],"additionalProperties":false})),
         Tool::new("open_jumpserver_asset")
-            .with_description("经用户确认后，使用指定授权账号直连 JumpServer SSH 资产，返回后台 terminal session_id。asset_id 来自资产搜索，account_alias 来自账号查询。后续通过该 session_id 使用 read_terminal 或 write_terminal。")
+            .with_description("按当前权限使用指定授权账号直连 JumpServer SSH 资产，返回后台 terminal session_id。asset_id 来自资产搜索，account_alias 来自账号查询。后续通过该 session_id 使用 read_terminal 或 write_terminal。")
             .with_schema(json!({"type":"object","properties":{
                 "platform_id":{"type":"string"},"asset_id":{"type":"string"},"account_alias":{"type":"string"}
             },"required":["platform_id","asset_id","account_alias"],"additionalProperties":false})),

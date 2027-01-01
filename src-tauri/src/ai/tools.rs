@@ -63,7 +63,7 @@ pub fn tool_defs() -> Vec<Tool> {
         Tool::new("open_ssh_session")
             .with_description(
                 "请求打开一台已保存服务器的交互式 SSH 终端。必须先通过 list_servers 获取 server_id。\
-                 该操作经用户确认后在后台创建或复用本对话的 SSH PTY，不打开标签、不切换页面。返回真实 session_id 和初始输出；后续读写必须使用该 ID。",
+                 该操作在后台创建或复用本对话的 SSH PTY，不打开标签、不切换页面。返回真实 session_id 和初始输出；后续读写必须使用该 ID。",
             )
             .with_schema(json!({
                 "type": "object",
@@ -154,7 +154,7 @@ pub fn tool_defs() -> Vec<Tool> {
             .with_description("列出用户可见终端和本对话的后台交互会话，返回 session_id、名称、profile_id、类型、真实 status 和 background。优先复用本对话 background=true 的会话；该 ID 与服务器配置 server_id 不同。")
             .with_schema(json!({"type":"object", "properties":{}, "additionalProperties":false})),
         Tool::new("write_terminal")
-            .with_description("向已打开的交互式终端输入一行文本并按一次回车，随后返回该终端的新输出。用于 JumpServer/KoKo 的 Opt> 选服提示输入目的 IP、搜索资产、选择实际列出的资产/账号编号，也可在已连接的目标 shell 中执行单条命令。必须先观察 open_ssh_session / read_terminal / write_terminal 最近返回的真实输出；输出已清晰时无需重复 read_terminal。每次仅提交一行并等待结果，不要预先串联多步；每次写入都需要用户确认。不要输入密码、口令或验证码。session_id 省略时使用本轮开始时的活动终端；不确定时先 list_terminal_sessions。")
+            .with_description("向已打开的交互式终端输入一行文本并按一次回车，随后返回该终端的新输出。用于 JumpServer/KoKo 的 Opt> 选服提示输入目的 IP、搜索资产、选择实际列出的资产/账号编号，也可在已连接的目标 shell 中执行单条命令。必须先观察 open_ssh_session / read_terminal / write_terminal 最近返回的真实输出；输出已清晰时无需重复 read_terminal。每次仅提交一行并等待结果，不要预先串联多步；写入由应用按权限审批。不要输入密码、口令或验证码。session_id 省略时使用本轮开始时的活动终端；不确定时先 list_terminal_sessions。")
             .with_schema(json!({
                 "type":"object",
                 "properties":{
@@ -186,23 +186,6 @@ pub fn tool_defs() -> Vec<Tool> {
     tools.extend(super::jumpserver::tool_defs());
     tools.extend(crate::browser::ai::tool_defs());
     tools
-}
-
-/// Whether a tool requires explicit user approval before executing.
-pub fn tool_needs_approval(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "run_command"
-            | "database_query"
-            | "database_catalog"
-            | "open_ssh_session"
-            | "open_jumpserver_asset"
-            | "write_terminal"
-            | "browser_open"
-            | "browser_read"
-            | "browser_navigate"
-            | "browser_interact"
-    )
 }
 
 #[derive(Debug, Clone)]
@@ -341,6 +324,7 @@ pub async fn execute_tool(
     args: &Value,
     current: Option<&CurrentServer>,
     conversation: &str,
+    approved_target: Option<&str>,
 ) -> (String, bool) {
     match tool_name {
         "list_servers" => execute_list_servers(state),
@@ -351,7 +335,7 @@ pub async fn execute_tool(
             })).collect::<Vec<_>>(), "current_session_id": current.and_then(|c| c.session_id.as_deref())}).to_string(), false),
             Err(_) => ("无法读取活动终端列表。".into(), true),
         },
-        "run_command" => execute_run_command(state, args, current).await,
+        "run_command" => execute_run_command(state, args, current, approved_target).await,
         "ask_user_question" => ("正在等待用户回答。".to_string(), false),
         "open_ssh_session" => ("请通过后台会话管理器建立 SSH 连接。".to_string(), false),
         "read_terminal" => {
@@ -390,6 +374,7 @@ async fn execute_run_command(
     state: &AppState,
     args: &Value,
     current: Option<&CurrentServer>,
+    approved_target: Option<&str>,
 ) -> (String, bool) {
     let command = match args.get("command").and_then(Value::as_str) {
         Some(value) if !value.trim().is_empty() => value.to_string(),
@@ -444,6 +429,9 @@ async fn execute_run_command(
         Err(error) => return (format!("读取服务器配置失败：{}", error.message), true),
     };
 
+    if approved_target.is_some_and(|target| target != super::approval::ssh_target(&profile)) {
+        return ("服务器配置已更改，请重新确认命令。".into(), true);
+    }
     match run_ssh_command(profile, command, timeout_secs, &state.ssh_pool).await {
         Ok(output) => {
             let mut body = String::new();
@@ -643,7 +631,14 @@ fn truncate_output(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{tool_defs, tool_needs_approval};
+    use super::tool_defs;
+    fn tool_needs_approval(name: &str) -> bool {
+        crate::ai::approval::needs_approval(
+            crate::models::ai::ApprovalMode::Auto,
+            name,
+            &serde_json::Value::Null,
+        )
+    }
 
     #[test]
     fn browser_tools_require_explicit_approval_except_page_listing() {
@@ -660,15 +655,15 @@ mod tests {
     }
 
     #[test]
-    fn opening_an_ssh_session_requires_explicit_approval() {
-        assert!(tool_needs_approval("open_ssh_session"));
-        assert!(tool_needs_approval("open_jumpserver_asset"));
+    fn auto_mode_distinguishes_connections_from_terminal_input() {
+        assert!(!tool_needs_approval("open_ssh_session"));
+        assert!(!tool_needs_approval("open_jumpserver_asset"));
         assert!(tool_needs_approval("run_command"));
         assert!(tool_needs_approval("write_terminal"));
         assert!(!tool_needs_approval("list_terminal_sessions"));
         assert!(!tool_needs_approval("read_terminal"));
         assert!(!tool_needs_approval("list_servers"));
-        assert!(!tool_needs_approval("control_app"));
+        assert!(tool_needs_approval("control_app"));
     }
 
     #[test]

@@ -108,3 +108,66 @@ test("session actions are compact and failed SSH sessions offer optional details
   await page.setViewportSize({ width: 660, height: 720 });
   expect(await actions.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
+
+for (const [theme, width] of [["light", 1280], ["dark", 700]]) {
+  test(`sidebar snap restores width and focus, cancels and reverses (${theme})`, async ({page}) => {
+    await page.setViewportSize({width, height: 720});
+    await page.goto(`/tests/sidebar/index.html?reset&sessionSidebar&sidebarWidth=300&theme=${theme}&color=%236b72c4`);
+    const divider = page.getByRole("separator", {name:"调整侧栏宽度"});
+    const toggle = page.locator("[data-sidebar-details-toggle]");
+    const dock = page.locator(".side-dock");
+    await expect(divider).toHaveAttribute("aria-valuenow", "300");
+    const box = await divider.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const start = async () => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 200, y, {steps: 6});
+      await expect(divider).toHaveAttribute("aria-valuenow", "0");
+      await expect(dock).toHaveAttribute("inert", "");
+    };
+    await start();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(divider).toHaveAttribute("aria-valuenow", "300");
+    await expect.poll(() => dock.evaluate(el => el.clientWidth)).toBe(300);
+    await start();
+    await page.mouse.move(x - 30, y);
+    await page.mouse.up();
+    await expect(divider).toHaveAttribute("aria-valuenow", "270");
+    await page.mouse.move(x - 30, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 200, y, {steps: 6});
+    await page.mouse.up();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+    await expect(divider).toHaveCount(0);
+    await expect.poll(() => dock.evaluate(el => el.clientWidth)).toBe(0);
+    expect(await page.evaluate(() => localStorage.getItem("dssh.ssh.panelWidth"))).toBe("270");
+    await toggle.press("Enter");
+    await expect.poll(() => dock.evaluate(el => el.clientWidth)).toBe(270);
+    await expect(divider).toHaveAttribute("aria-valuenow", "270");
+  });
+}
+
+test("SFTP and S3 snap independently of their saved widths", async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem("dssh.s3.panelWidth", "340"));
+  await page.goto("/tests/sidebar/index.html?reset&sessionSidebar&sidebarWidth=290");
+  const rail = page.getByRole("navigation", {name:"主导航"});
+  const divider = page.getByRole("separator", {name:"调整侧栏宽度"});
+  const toggle = rail.locator("[data-sidebar-details-toggle]");
+  for (const [label, width] of [["SFTP", 290], ["S3 对象浏览器", 340]]) {
+    await rail.getByRole("button", {name:label, exact:true}).click();
+    await expect(divider).toHaveAttribute("aria-valuenow", String(width));
+    await expect.poll(() => page.locator(".side-dock").evaluate(el => el.clientWidth)).toBe(width);
+    const box = await divider.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - width + 110, y, {steps: 4});
+    await page.mouse.up();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(divider).toHaveAttribute("aria-valuenow", String(width));
+  }
+});

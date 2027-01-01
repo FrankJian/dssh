@@ -1368,7 +1368,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
     const remote = remoteCleanupTargets(sessionIds);
     if (!await confirmClose(sessionIds, title, remote)) return false;
     try {
-      await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id))));
+      await Promise.all(sessionIds.map((id) => closeSession(id, remote.has(id), true)));
       return true;
     } catch (error) {
       toast(error instanceof Error ? error.message : "关闭终端失败，请重试。", "error");
@@ -2789,8 +2789,11 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
         sidebar={zenMode || terminalFullscreenPaneId ? null : sidebarContent}
         sidebarWidth={sidebarWidth}
         onSidebarWidthChange={setSidebarWidth}
+        onSidebarCollapse={() => setSidebarCollapsed(true)}
         rightPanel={zenMode || terminalFullscreenPaneId ? null : rightPanelContent}
         panelPosition={rightPanel === "assistant" ? assistantDock.position : "right"}
+        panelExpanded={rightPanel === "assistant" && assistantDock.expanded}
+        panelWidthLimit={rightPanel === "assistant" ? undefined : 640}
         rightPanelWidth={rightPanel === "assistant" ? assistantDock.width : rightPanelWidth}
         onRightPanelWidthChange={rightPanel === "assistant" ? assistantDock.setWidth : setRightPanelWidth}
         panelHeight={assistantDock.height}
@@ -2915,7 +2918,7 @@ function MainApp({ initialWorkspace }: { initialWorkspace?: DetachedWorkspace })
             />
           )
         }
-        main={<>{apiVisited ? <div hidden={!isApi || !!appLock.status?.locked} style={{height:"100%",width:"100%",minWidth:0,overflow:"auto"}}><ApiWorkspace sidebarVisible={!sidebarCollapsed} active={isApi && !appLock.status?.locked} /></div> : null}{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace sidebarVisible={!sidebarCollapsed} ref={captureDatabaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} layoutScope={windowLabel} /> : null}{toolsVisited ? (
+        main={<>{apiVisited ? <div hidden={!isApi || !!appLock.status?.locked} style={{height:"100%",width:"100%",minWidth:0,overflow:"auto"}}><ApiWorkspace sidebarVisible={!sidebarCollapsed} active={isApi && !appLock.status?.locked} /></div> : null}{mainSurface}{databaseHandoffError?<p className="database-error" role="alert">{databaseHandoffError}</p>:null}{databaseVisited ? <DatabaseWorkspace onSidebarCollapse={() => setSidebarCollapsed(true)} sidebarVisible={!sidebarCollapsed} ref={captureDatabaseWorkspace} onTabsChange={receiveDatabaseTabs} active={isDatabase && !appLock.status?.locked} layoutScope={windowLabel} /> : null}{toolsVisited ? (
           <ToolsWorkspace sidebarVisible={!sidebarCollapsed} active={isTools && !appLock.status?.locked} selected={toolId} onSelect={setToolId} />
         ) : null}{editorTabs.map((tab) => {
           const visible = tab.id === activeEditorId && !isConnections && !isS3 && !isArtifactory && !isDatabase && !isTools && !isApi && !appLock.status?.locked;

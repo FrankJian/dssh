@@ -234,7 +234,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = ProfileRepository::initialize(dir.path(), "test.db").unwrap();
         let service:Service=serde_json::from_value(serde_json::json!({
-            "name":"metrics","url":"https://example.invalid/mcp","id":"","revision":"","tools":["lookup"],
+            "name":"metrics","url":"http://example.invalid/mcp","id":"","revision":"","tools":["lookup"],
             "headers":[{"name":"X-Route","id":"route","value":"fixture-route"}]
         })).unwrap();
         let saved = repo.mcp_save(service).unwrap();
@@ -256,6 +256,9 @@ mod tests {
                 .as_deref(),
             Some("fixture-route")
         );
+        let mut changed = form.clone();
+        changed.config.url = changed.config.url.replacen("http:", "https:", 1);
+        assert!(repo.mcp_preview(changed).is_err());
         form.config.url.push_str("/other");
         assert!(repo.mcp_preview(form).is_err());
         let saved = repo.mcp_save(saved).unwrap();

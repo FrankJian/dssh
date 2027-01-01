@@ -625,8 +625,8 @@ export function useTerminalSessions(
     return () => { void listener.then((unlisten) => unlisten()); };
   }, [forgetSession]);
 
-  const closeSession = useCallback(async (sessionId: string, cleanupForeground = false) => {
-    await closeSshSession(sessionId, cleanupForeground);
+  const closeSession = useCallback(async (sessionId: string, cleanupForeground = false, backgroundCleanup = false) => {
+    await closeSshSession(sessionId, cleanupForeground, backgroundCleanup);
     forgetSession(sessionId);
   }, [forgetSession]);
 

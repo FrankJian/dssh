@@ -26,7 +26,7 @@ export function AiLocalAgentPicker({ engine, installation, current, hasHistory =
       <AiLocalAgentModelField config={installation?.config ?? { engine, model: "", profile: "sdk", executable: "", nodeExecutable: "" }} value={model} onChange={setModel} disabled={busy} />
       {current && hasHistory && <label className="ai-local-settings__option"><span>开始新的 Agent 会话</span><SettingsSwitch checked={newSession} onChange={(event) => setNewSession(event.target.checked)} disabled={busy} /></label>}
       {hasHistory && <label className="ai-local-settings__option"><span>带入已有聊天记录</span><SettingsSwitch checked={transferHistory} onChange={(event) => setTransferHistory(event.target.checked)} disabled={busy} /></label>}
-      <div className="ai-local-settings__option ai-local-settings__permission"><span>工具权限</span><span>命令与写入逐次确认</span></div>
+      <div className="ai-local-settings__option ai-local-settings__permission"><span>工具权限</span><span>沿用当前会话权限</span></div>
       {error && <p className="ai-provider__error" role="alert">{error}</p>}
     </div>
   </Dialog>;

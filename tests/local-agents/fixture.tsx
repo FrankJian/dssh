@@ -1,7 +1,10 @@
+import { EmptyTerminal } from "../../src/terminal/EmptyTerminal";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
+import { AppLayout } from "../../src/app/AppLayout";
+import { useAssistantDock } from "../../src/app/useAssistantDock";
 import { AiChat } from "../../src/ai/AiChat";
 import { AiSettingsSection } from "../../src/ai/AiSettingsSection";
 import { useAiChat } from "../../src/ai/useAiChat";
@@ -17,6 +20,13 @@ const windowLabel = params.get("window") ?? "main";
 mockWindows(windowLabel);
 let currentRun: AiSendMessageRequest | null = null;
 let conversations: AiConversation[] = [{ id: "conversation-a", title: null, items: [], draft: "", selection: null, localAgent: null }];
+if (params.has("turns")) {
+  conversations[0].items = Array.from({length:Number(params.get("turns"))}, (_,i)=>[
+    {id:"q"+i,type:"user",text:"查看开发环境的运行情况 "+(i+1)},
+    {id:"step"+i,type:"assistant",text:"检查运行状态",final:false},
+    {id:"a"+i,type:"assistant",text:"第 "+(i+1)+" 次检查已完成。服务运行正常，当前无需处理。",final:true}
+  ]).flat();
+}
 let workspaceFailures = params.has("workspaceError") ? 1 : 0;
 const errors: string[] = [];
 const calls: { command: string; args: unknown }[] = [];
@@ -34,6 +44,13 @@ let services: McpService[] = params.has("mcp") ? [
   { id:"second",revision:"v2",name:"日志",url:"https://example.org/mcp",tools:["lookup"],headers:[] },
 ] : [];
 const broadcast = (event: AiEvent) => emit("ai-event", event);
+let voiceState = {
+  enabled: params.has("cloudVoice") || params.has("offlineVoice"),
+  cloud: params.has("cloudVoice"), installed:params.has("offlineVoice"),
+  mirror:"", official:"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+  progress:null as number|null, error:null,
+};
+let resolveSpeech: ((text: string) => void) | undefined;
 mockIPC(async (command, args) => {
   calls.push({ command, args });
   if (command === "database_list_profiles") return [
@@ -54,6 +71,31 @@ mockIPC(async (command, args) => {
     return;
   }
   if (command === "ai_mcp_tools") return ["lookup", "other"];
+  if (command === "ai_voice_settings") {
+    const change=args?.change as import("../../src/models/ai").VoiceChange|null;
+    if (change?.action==="save") {
+      voiceState={...voiceState,...change.preferences};
+      voiceState.progress=voiceState.enabled && !voiceState.cloud && !voiceState.installed ? 25 : null;
+    } else if(change?.action==="cancel") voiceState.progress=null;
+    else if(change?.action==="download") voiceState.progress=25;
+    else if(change?.action==="delete") voiceState.installed=false;
+    return {...voiceState};
+  }
+  if (command === "ai_voice_record") {
+    if (params.has("voiceDenied")) throw new Error("请检查系统麦克风权限");
+    const meter = args?.progress as {onmessage:(s:{seconds:number;level:number})=>void};
+    for (const level of [0,0,0.1,0.2,0.4,0.15,0,0,0.2,0.65,0.5,0.25,0.1,0,0]) meter.onmessage({seconds:3,level});
+    return new Promise<string>(resolve => { resolveSpeech = resolve; });
+  }
+  if (command === "ai_voice_control") {
+    resolveSpeech?.("嗯 明天 明天开会");
+    return;
+  }
+  if (command === "ai_voice_polish") {
+    if (params.has("voiceFail")) throw new Error("整理失败");
+    if (params.has("listVoice")) return "我想开发一个满足以下要求的系统：\n1. 支持高并发访问。\n2. 提供用户操作界面。\n3. 界面直观易用。";
+    return "明天开会。";
+  }
   if (command === "ai_load_providers") return fixtureProviders;
   if (command === "ai_background_sessions") return [];
   if (command === "ai_list_conversations") return conversations;
@@ -98,6 +140,19 @@ mockIPC(async (command, args) => {
 window.addEventListener("error", (event) => errors.push(event.message));
 window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason)));
 
+function DockFixture() {
+  const dock = useAssistantDock();
+  return <AppLayout activityBar={<div />} titleBar={<div />} sidebar={null} main={<section className="terminal-workspace">
+      <EmptyTerminal mode="terminal" onCreateProfile={()=>{}} onStartLocalSession={()=>{}}
+        onOpenConnections={()=>{}} onConnectProfile={()=>{}} recentProfiles={[{
+          id:"recent",name:"开发服务器 · 上海区域长名称",folder:"开发环境 / 服务集群",host:"example.invalid",port:22,
+          username:"developer",icon:"ssh",authMethod:{type:"password"},favorite:false,tags:[],createdAt:"",updatedAt:""
+        }]} />
+    </section>}
+    sidebarWidth={280} onSidebarWidthChange={() => {}} rightPanel={<Harness />}
+    panelExpanded={dock.expanded} panelPosition={dock.position} rightPanelWidth={dock.width} onRightPanelWidthChange={dock.setWidth} />;
+}
+
 function Harness() {
   const chat = useAiChat(windowLabel);
   const config = useAiConfig();
@@ -113,7 +168,8 @@ function Harness() {
   });
   return <main style={{ height: "100vh", display: "flex", width: params.get("width") ?? "100%", margin: "auto", containerName: "assistant-dock", containerType: "size" }}>
     {settings ? <div style={{ overflow: "auto", width: "100%", padding: "16px" }}><AiSettingsSection aiConfig={config} /></div> :
-      <AiChat servers={[{id:"test-profile",name:"测试服务器"}]} references={["服务器 · 测试服务器", "终端 · 日志窗口", "数据库 · 数据库实例"]} chat={chat} config={config} onOpenConfig={() => setSettings(true)} layout={params.get("layout") === "window" ? "window" : "panel"} dockPosition={(params.get("dock") as "left" | "right" | "bottom") ?? "right"} />}
+      <AiChat currentServer={params.has("terminal") ? {id:"test-profile",label:"测试活动终端",sessionId:"session-test",kind:"ssh"} : null}
+        onClose={params.has("close") ? () => {} : undefined} servers={[{id:"test-profile",name:"测试服务器"}]} references={["服务器 · 测试服务器", "终端 · 日志窗口", "数据库 · 数据库实例"]} chat={chat} config={config} onOpenConfig={() => setSettings(true)} layout={params.get("layout") === "window" ? "window" : "panel"} dockPosition={(params.get("dock") as "left" | "right" | "bottom") ?? "right"} />}
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<Harness />);
+createRoot(document.getElementById("root")!).render(params.has("resize") ? <DockFixture /> : <Harness />);

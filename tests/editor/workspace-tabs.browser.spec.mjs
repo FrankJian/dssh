@@ -883,6 +883,11 @@ test('all tabs hide close controls by default and reveal them on hover without s
     await expectHidden(activeClose);
     expect(await titleLayout()).toEqual(before);
     await page.screenshot({ path: `/tmp/duo-workspace-tabs-close-hover-${theme}.png`, animations: 'disabled' });
+    await tab(page, 'A1').hover();
+    await activeClose.hover();
+    await expectShown(activeClose);
+    await expect(activeClose).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await page.screenshot({ path: `/tmp/duo-workspace-tabs-close-active-${theme}.png`, animations: 'disabled' });
     await page.mouse.move(200, 200);
     await expectHidden(hoverClose);
     await expectHidden(activeClose);

@@ -27,10 +27,7 @@ fn label(p: &DatabaseProfile) -> String {
 
 impl Targets {
     pub(super) async fn load(state: &AppState, request: &AiSendMessageRequest) -> AppResult<Self> {
-        if request.plan_only
-            || request.inspection_server.is_some()
-            || !request.message.contains("@[数据库 · ")
-        {
+        if request.inspection_server.is_some() || !request.message.contains("@[数据库 · ") {
             return Ok(Self(vec![]));
         }
         let profiles = state.database.profiles.clone();
@@ -195,7 +192,7 @@ impl Prepared {
 mod tests {
     use super::*;
     use crate::{
-        ai::tools::tool_needs_approval,
+        ai::approval::needs_approval,
         models::database::{DatabaseConfig, DatabaseEngine},
     };
     fn profile(id: &str) -> DatabaseProfile {
@@ -228,7 +225,11 @@ mod tests {
         targets.extend(&mut tools);
         assert_eq!(tools.len(), 2);
         for tool in tools {
-            assert!(tool_needs_approval(tool.name.as_ref()));
+            assert!(needs_approval(
+                crate::models::ai::ApprovalMode::Auto,
+                tool.name.as_ref(),
+                &args
+            ));
             assert!(!json!(tool.schema).to_string().contains("private-location"));
         }
         let approved = targets.prepare("database_query", &args).unwrap();

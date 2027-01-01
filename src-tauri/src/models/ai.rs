@@ -177,28 +177,31 @@ pub struct AiProviderConfig {
     pub kind: AiProtocol,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalMode {
+    #[default]
+    Ask,
+    Auto,
+    Bypass,
+}
+
 /// Runtime knobs for a single agent run.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiRunOptions {
-    /// When true, `run_command` tool calls must be approved by the user before
-    /// they execute against a server.
-    #[serde(default = "default_true")]
-    pub require_approval: bool,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     #[serde(default)]
     pub temperature: Option<f64>,
     #[serde(default)]
     pub max_steps: Option<u32>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 impl Default for AiRunOptions {
     fn default() -> Self {
         Self {
-            require_approval: true,
+            approval_mode: ApprovalMode::Ask,
             temperature: None,
             max_steps: None,
         }
@@ -273,8 +276,6 @@ pub struct AiSendMessageRequest {
     #[serde(default)]
     pub preference: String,
     #[serde(default)]
-    pub plan_only: bool,
-    #[serde(default)]
     pub mcp: Vec<crate::storage::mcp::Reference>,
     pub run_id: String,
     #[serde(default)]
@@ -332,6 +333,13 @@ impl AiAnswerQuestionRequest {
 /// Streamed to the frontend under the `ai-event` Tauri event as the agent
 /// reasons and acts. `kind` discriminates the payload shape.
 #[derive(Debug, Clone, Serialize)]
+pub struct CommandScope {
+    pub target: String,
+    pub family: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AiEvent {
     #[serde(rename_all = "camelCase")]
@@ -360,6 +368,8 @@ pub enum AiEvent {
         tool_name: String,
         args: Value,
         needs_approval: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command_scope: Option<CommandScope>,
     },
     /// The observation produced by executing a tool.
     #[serde(rename_all = "camelCase")]
@@ -395,4 +405,13 @@ pub enum AiEvent {
     /// Terminal event; the run is finished (success, error, or cancelled).
     #[serde(rename_all = "camelCase")]
     Done { run_id: String },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVoiceRequest {
+    pub id: String,
+    pub conversation_id: String,
+    pub provider_id: String,
+    pub model: String,
 }

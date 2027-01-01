@@ -86,3 +86,23 @@ test('auxiliary dock transitions retain a collapsible track after closing', () =
     assert.match(tracks, /--workspace-panel-progress/);
   }
 });
+
+test('side docks can use the full available width and restore after shrinking', () => {
+  for (const position of ['left', 'right']) {
+    const desired = { ...base, position, width: 1920, panelWidth: 1103 };
+    assert.equal(fitWorkspaceDocks(desired).panelWidth, 1103);
+    assert.equal(fitWorkspaceDocks({ ...desired, width: 960 }).panelWidth, 370);
+    assert.equal(fitWorkspaceDocks(desired).panelWidth, 1103);
+  }
+});
+
+test('explicit expansion can fill the main column while host tools remain bounded', () => {
+  for (const position of ['left', 'right']) {
+    const full = { ...base, expanded: true, position, panelWidth: 5000 };
+    const fit = fitWorkspaceDocks(full);
+    assert.equal(fit.panelWidth + fit.sidebarWidth + base.railWidth + 2, base.width);
+    const host = fitWorkspaceDocks({...full, expanded:false, panelWidthLimit:640});
+    assert.equal(host.panelMax, host.normalMax);
+    assert(host.panelWidth <= 640);
+  }
+});

@@ -10,6 +10,7 @@ export type IconName =
   | "bell"
   | "bot"
   | "check"
+  | "microphone"
   | "clock"
   | "bucket"
   | "chevron-down"
@@ -107,6 +108,7 @@ export type IconName =
   | "terminalTool"
   | "columns"
   | "tree"
+  | "mcp"
   | "toolbox"
   | "trash"
   | "unplug"
@@ -200,6 +202,12 @@ export function Icon({ name, ...props }: IconProps) {
         </>
       ) : null}
       {name === "arrowRight" ? <path d="M5 12h14m-6-6 6 6-6 6" /> : null}
+      {name === "microphone" ? (
+        <>
+          <rect x="9" y="2" width="6" height="13" rx="3" />
+          <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6" />
+        </>
+      ) : null}
       {name === "clock" ? (
         <>
           <circle cx="12" cy="12" r="8.5" />
@@ -529,6 +537,9 @@ export function Icon({ name, ...props }: IconProps) {
           <rect height="7" rx="2" width="18" x="3" y="13" />
           <path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6" />
         </>
+      ) : null}
+      {name === "mcp" ? (
+        <path d="M9 3v5m6-5v5M5 8h14M6 8v3a6 6 0 0 0 12 0V8m-6 9v4" />
       ) : null}
       {/* Host tools: a toolbox. */}
       {name === "toolbox" ? (

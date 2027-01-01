@@ -1,5 +1,6 @@
 export type AssistantDockPosition = "left" | "right" | "bottom";
 
+export const MIN_COMPACT_MAIN_WIDTH = 144;
 export const ASSISTANT_DOCK_KEY = "dssh.ai.dockPosition";
 export const ASSISTANT_WIDTH_KEY = "dssh.ai.panelWidth";
 export const ASSISTANT_HEIGHT_KEY = "dssh.ai.panelHeight";
@@ -18,24 +19,30 @@ export function boundedSize(value: number, min: number, max: number): number {
 }
 
 /** Fit the two docks without persisting temporary window-size constraints. */
-export function fitWorkspaceDocks({ width, height, railWidth, sidebarWidth, panelWidth, panelHeight, sidebar, panel, position }: {
+export function fitWorkspaceDocks({ width, height, railWidth, sidebarWidth, panelWidth, panelHeight, sidebar, panel, position, panelWidthLimit = Infinity, expanded = false }: {
   width: number; height: number; railWidth: number;
   sidebarWidth: number; panelWidth: number; panelHeight: number;
-  sidebar: boolean; panel: boolean; position: AssistantDockPosition;
+  sidebar: boolean; panel: boolean; position: AssistantDockPosition; panelWidthLimit?: number; expanded?: boolean;
 }) {
   const available = Math.max(0, width - railWidth);
   const sidePanel = panel && position !== "bottom";
   const showSidebar = sidebar && available >= 320 + 220 + (sidePanel ? 281 : 0);
-  const panelMax = Math.max(160, Math.min(640, available - 320 - (showSidebar ? 221 : 0) - 1));
-  const fittedPanel = boundedSize(panelWidth, Math.min(280, panelMax), panelMax);
-  const sidebarMax = Math.max(160, Math.min(820, available - 320 - (sidePanel ? fittedPanel + 1 : 0) - 1));
+  const space = available - (showSidebar ? 221 : 0) - 1;
+  const normalMax = Math.max(160, Math.min(panelWidthLimit, space - 320));
+  const panelMax = Number.isFinite(panelWidthLimit) ? normalMax : Math.max(160, space);
+  // Only an explicit drag past the normal limit can take over the main column.
+  const requested = boundedSize(panelWidth, Math.min(280, normalMax), expanded ? panelMax : normalMax);
+  const extending = expanded && sidePanel && !Number.isFinite(panelWidthLimit);
+  const fittedPanel = extending && space - requested < MIN_COMPACT_MAIN_WIDTH ? panelMax : requested;
+  const reserve = extending ? Math.max(0, Math.min(320, space - fittedPanel)) : 320;
+  const sidebarMax = Math.max(160, Math.min(820, available - reserve - (sidePanel ? fittedPanel + 1 : 0) - 1));
   const panelHeightMax = Math.max(120, Math.min(600, height - 201));
   return {
     showSidebar,
     sidebarWidth: boundedSize(sidebarWidth, Math.min(220, sidebarMax), sidebarMax),
     panelWidth: fittedPanel,
     panelHeight: boundedSize(panelHeight, Math.min(220, panelHeightMax), panelHeightMax),
-    panelMax, sidebarMax, panelHeightMax,
+    panelMax, normalMax, sidebarMax, panelHeightMax,
   };
 }
 

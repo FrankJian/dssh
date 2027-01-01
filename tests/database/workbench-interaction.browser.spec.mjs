@@ -92,3 +92,19 @@ test('Console main toolbar contains only execution, plan, history and stop',asyn
  await expect(actions).toBeInViewport();
  await page.screenshot({path:join(tmpdir(),'dssh-console-minimal-toolbar-narrow.png'),animations:'disabled'});
 });
+
+test('explorer snap collapses through the rail and preserves the committed width', async ({page}) => {
+  await page.goto('/tests/database/index.html?rail');
+  const separator = page.getByRole('separator', {name:'调整数据库资源管理器宽度'});
+  const toggle = page.locator('[data-sidebar-details-toggle]');
+  await separator.press('ArrowRight');
+  await expect(separator).toHaveAttribute('aria-valuenow', '276');
+  await drag(page,separator,-200);
+  await expect(separator).toHaveAttribute('aria-valuenow', '0');
+  await page.mouse.up();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toBeFocused();
+  await expect(separator).toHaveCount(0);
+  await toggle.click();
+  await expect(separator).toHaveAttribute('aria-valuenow', '276');
+});

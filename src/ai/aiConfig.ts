@@ -67,7 +67,7 @@ export function normalizeModels(value: unknown, selected = ""): AiModelConfig[] 
 }
 
 export const DEFAULT_AI_OPTIONS: AiOptions = {
-  requireApproval: true,
+  approvalMode: "auto",
   temperature: null,
   maxSteps: 12,
 };
@@ -154,10 +154,7 @@ export function loadOptions(): AiOptions {
     }
     const parsed = JSON.parse(raw) as Partial<AiOptions>;
     return {
-      requireApproval:
-        typeof parsed.requireApproval === "boolean"
-          ? parsed.requireApproval
-          : DEFAULT_AI_OPTIONS.requireApproval,
+      approvalMode: parsed.approvalMode === "ask" ? "ask" : "auto",
       temperature:
         typeof parsed.temperature === "number" ? parsed.temperature : DEFAULT_AI_OPTIONS.temperature,
       maxSteps:

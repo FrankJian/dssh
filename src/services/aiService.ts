@@ -1,6 +1,11 @@
+import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AiEvent,
+  AiVoiceRequest,
+  AiVoiceProgress,
+  VoiceStatus,
+  VoiceChange,
   AiQuestionAnswer,
   AiConversation,
   AiConnectionTestResult,
@@ -101,4 +106,20 @@ export function resetAiConversation(conversationId: string, remove: boolean) {
 
 export function onAiEvent(windowLabel: string, handler: (event: AiEvent) => void) {
   return listen<AiEvent>("ai-event", (event) => handler(event.payload), { target: windowLabel });
+}
+
+export function recordSpeech(request: AiVoiceRequest, offline: boolean, onProgress: (progress: AiVoiceProgress) => void) {
+  return invokeCommand<string>("ai_voice_record", { request, offline, progress: new Channel<AiVoiceProgress>(onProgress) });
+}
+
+export function stopSpeech(id: string, cancel: boolean) {
+  return invokeCommand<void>("ai_voice_control", { id, cancel });
+}
+
+export function polishSpeech(request: AiVoiceRequest, text: string) {
+  return invokeCommand<string>("ai_voice_polish", { request, text });
+}
+
+export function voiceSettings(change?: VoiceChange) {
+  return invokeCommand<VoiceStatus>("ai_voice_settings", { change: change ?? null });
 }

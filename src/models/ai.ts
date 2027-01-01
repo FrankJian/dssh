@@ -118,7 +118,7 @@ export interface AiServerContext {
 }
 
 export interface AiOptions {
-  requireApproval: boolean;
+  approvalMode: "ask" | "auto" | "bypass";
   temperature: number | null;
   maxSteps: number;
 
@@ -152,7 +152,6 @@ export interface McpService extends McpSelection {
 }
 
 export interface AiSendMessageRequest extends AiTurnExtras {
-  planOnly?: boolean;
   mcp?: McpSelection[];
   runId: string;
   localAgent?: boolean;
@@ -178,6 +177,7 @@ export type AiEvent =
       toolName: string;
       args: Record<string, unknown>;
       needsApproval: boolean;
+      commandScope?: { target: string; family: string; label: string };
     }
   | {
       kind: "toolResult";
@@ -197,3 +197,25 @@ export type AiEvent =
   | { kind: "final"; runId: string; text: string | null }
   | { kind: "error"; runId: string; message: string; details?: Record<string, unknown> }
   | { kind: "done"; runId: string };
+
+export interface AiVoiceProgress { seconds: number; level: number }
+
+export interface AiVoiceRequest {
+  id: string;
+  conversationId: string;
+  providerId: string;
+  model: string;
+}
+
+export interface VoicePreferences {
+  enabled: boolean;
+  cloud: boolean;
+  mirror: string;
+}
+export interface VoiceStatus extends VoicePreferences {
+  official: string;
+  installed: boolean;
+  progress: number | null;
+  error: string | null;
+}
+export type VoiceChange = { action: "save"; preferences: VoicePreferences } | { action: "cancel" | "download" | "delete" };

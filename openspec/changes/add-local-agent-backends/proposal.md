@@ -31,3 +31,5 @@ Duo SSH 的助手目前由内置 Agent 循环调用模型 API，用户已安装�
 - Codex 拟使用 app-server，Claude Code 拟使用官方 Agent SDK 指定本机 CLI，DSH 拟使用 SDK JSON-RPC。准确依赖、版本与跨平台启动参数在兼容验证后锁定。
 - 与 `add-remote-agent-workspace` 的远端 Docker Runtime 规划独立，与终端 Agent 提醒变更复用展示原则，不改其终端检测协议。
 - 实施与 macOS/Windows 真实客户端验收分别记录，具体证据见使用指南链接的验证记录。
+
+本次增量同时调整共用助手侧栏的宽度限制，为内置与本地引擎提供按对话选择审批策略的入口。

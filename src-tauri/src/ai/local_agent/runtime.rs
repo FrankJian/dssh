@@ -540,6 +540,13 @@ async fn handle_request(
                             && tool != "control_app"
                             && runner.tools().iter().any(|item| item.name == tool.into())
                     }));
+            let needs_approval = supported
+                && crate::ai::approval::native_needs_approval(
+                    request.options.approval_mode,
+                    name,
+                    &args,
+                    &selection.cwd,
+                );
             emit(
                 window,
                 AiEvent::ToolCall {
@@ -551,14 +558,26 @@ async fn handle_request(
                     } else {
                         json!({"engine":selection.engine})
                     },
-                    needs_approval: supported,
+                    needs_approval,
+                    command_scope: if needs_approval {
+                        crate::ai::approval::native_scope(
+                            name,
+                            &args,
+                            &selection.cwd,
+                            selection.engine.label(),
+                        )
+                    } else {
+                        None
+                    },
                 },
             );
             let approved = supported
-                && matches!(
-                    wait_for_approval(handles, &call_id).await,
-                    Approval::Approved
-                )
+                && (!needs_approval
+                    || matches!(
+                        wait_for_approval(handles, &call_id).await,
+                        Approval::Approved
+                    ))
+                && unlocked(runner.state).is_ok()
                 && !handles.cancel.load(Ordering::SeqCst);
             if !approved {
                 emit(
@@ -590,6 +609,7 @@ async fn handle_request(
                     tool_name: "ask_user_question".into(),
                     args: json!({"question":question,"options":options,"allow_multiple":value["allowMultiple"].as_bool().unwrap_or(false)}),
                     needs_approval: false,
+                    command_scope: None,
                 },
             );
             let answer = wait_for_question(handles, &call_id).await;

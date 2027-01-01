@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { boundedSize, fitWorkspaceDocks, workspaceDockGrid, type AssistantDockPosition } from "./assistantDock";
+import { useSidebarResize } from "./useSidebarResize";
+import { MIN_COMPACT_MAIN_WIDTH, boundedSize, fitWorkspaceDocks, workspaceDockGrid, type AssistantDockPosition } from "./assistantDock";
 import { beginPaneDrag, endPaneDrag } from "../terminal/paneDrag";
 
 const DOCK_TRANSITION_MS = 220;
@@ -9,6 +10,7 @@ interface AppLayoutProps {
   activityBar: ReactNode | null;
   sidebar: ReactNode | null;
   sidebarVisible?: boolean;
+  onSidebarCollapse?: () => void;
   main: ReactNode;
   viewKey?: string;
   /** Shared auxiliary dock: AI can move; host tools stay on the right. */
@@ -17,13 +19,15 @@ interface AppLayoutProps {
   sidebarWidth: number;
   onSidebarWidthChange: (width: number) => void;
   rightPanelWidth: number;
-  onRightPanelWidthChange: (width: number) => void;
+  panelWidthLimit?: number;
+  panelExpanded?: boolean;
+  onRightPanelWidthChange: (width: number, expanded?: boolean) => void;
   panelHeight?: number;
   onPanelHeightChange?: (height: number) => void;
 }
 
-export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, rightPanel, sidebarVisible = true,
-  panelPosition = "right", sidebarWidth, onSidebarWidthChange, rightPanelWidth,
+export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, rightPanel, sidebarVisible = true, onSidebarCollapse,
+  panelPosition = "right", sidebarWidth, onSidebarWidthChange, rightPanelWidth, panelWidthLimit, panelExpanded,
   onRightPanelWidthChange, panelHeight = 320, onPanelHeightChange,
 }: AppLayoutProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -58,13 +62,18 @@ export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, right
   useEffect(() => () => { cleanupDrag.current?.(); }, [panelPosition, panelOpen]);
 
   const fitted = fitWorkspaceDocks({ width: size.width, height: size.height, railWidth: activityBar ? size.rail : 0,
-    sidebarWidth, panelWidth: rightPanelWidth, panelHeight, sidebar: Boolean(sidebar) && sidebarVisible, panel: panelOpen, position: panelPosition });
+    sidebarWidth, panelWidth: rightPanelWidth, panelWidthLimit, expanded: panelExpanded, panelHeight, sidebar: Boolean(sidebar) && sidebarVisible, panel: panelOpen, position: panelPosition });
   const sidebarOpen = fitted.showSidebar;
+  const sidebarResize = useSidebarResize({
+    active: sidebarOpen, viewKey, width: fitted.sidebarWidth, min: Math.min(220, fitted.sidebarMax),
+    max: fitted.sidebarMax, onCommit: onSidebarWidthChange, onCollapse: onSidebarCollapse,
+  });
+  const sidebarShown = sidebarOpen && !sidebarResize.snapping;
   const lastOpenSidebarWidth = useRef(fitted.sidebarWidth);
   useLayoutEffect(() => {
     if (sidebarOpen) lastOpenSidebarWidth.current = fitted.sidebarWidth;
   }, [sidebarOpen, fitted.sidebarWidth]);
-  const sidebarTrackWidth = sidebarOpen ? fitted.sidebarWidth : lastOpenSidebarWidth.current;
+  const sidebarTrackWidth = sidebarShown ? sidebarResize.width : lastOpenSidebarWidth.current;
   const panelSize = bottom ? fitted.panelHeight : fitted.panelWidth;
   const lastOpenPanel = useRef({ position: panelPosition, size: panelSize });
   useLayoutEffect(() => {
@@ -165,7 +174,8 @@ export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, right
       const oldSelect = document.body.style.userSelect;
       const move = (next: globalThis.PointerEvent) => {
         const delta = ((axis === "x" ? next.clientX : next.clientY) - start) * sign;
-        set(boundedSize(current + delta, min, max));
+        const widthDelta = fullWidth && delta < -3 ? Math.min(delta, -MIN_COMPACT_MAIN_WIDTH) : delta;
+        set(boundedSize(current + widthDelta, min, max));
       };
       const stop = () => {
         window.removeEventListener("pointermove", move);
@@ -193,22 +203,27 @@ export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, right
       const increase = axis === "x" ? "ArrowRight" : "ArrowDown";
       if (![decrease, increase, "Home", "End"].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
+      const direction = (event.key === increase ? 1 : -1) * sign;
+      // Step out of the full-width snap zone in one keystroke.
+      const step = fullWidth && direction < 0 ? MIN_COMPACT_MAIN_WIDTH : event.shiftKey ? 40 : 16;
       set(event.key === "Home" ? min : event.key === "End" ? max
-        : boundedSize(current + (event.key === increase ? 1 : -1) * sign * (event.shiftKey ? 40 : 16), min, max));
+        : boundedSize(current + direction * step, min, max));
     },
   });
 
   const grid = workspaceDockGrid({ rail: Boolean(activityBar), sidebar: Boolean(sidebar) && sidebarVisible, panel: panelOpen,
     position: panelTrack.position, sizes: fitted, animateSidebar: hasActivityBar, animatePanel: hasActivityBar });
   const panelMin = bottom ? Math.min(220, fitted.panelHeightMax) : Math.min(280, fitted.panelMax);
+  const fullWidth = panelOpen && !bottom && panelExpanded && panelSize === fitted.panelMax;
   const panelMax = bottom ? fitted.panelHeightMax : fitted.panelMax;
-  const setPanelSize = bottom ? onPanelHeightChange ?? (() => {}) : onRightPanelWidthChange;
+  const setPanelSize = bottom ? onPanelHeightChange ?? (() => {}) : (width: number) => onRightPanelWidthChange(width, width > fitted.normalMax);
 
   return <div className="app-shell" data-dock-transition={dockTransition} style={{
     "--workspace-rail-width": `${activityBar ? size.rail : 0}px`,
     "--workspace-sidebar-width": `${sidebarTrackWidth}px`,
     "--workspace-dock-duration": `${DOCK_TRANSITION_MS}ms`,
-    "--workspace-sidebar-progress": sidebarOpen ? 1 : 0,
+    "--workspace-sidebar-progress": sidebarShown ? 1 : 0,
+    transitionProperty: sidebarResize.dragging ? "--workspace-panel-progress" : undefined,
     "--workspace-panel-size": `${panelTrack.size}px`,
     "--workspace-panel-progress": panelOpen ? 1 : 0,
   } as CSSProperties}>
@@ -218,16 +233,14 @@ export function AppLayout({ titleBar, activityBar, sidebar, main, viewKey, right
     }}>
       {activityBar ? <div className="activity-rail" ref={railRef} style={{ gridArea: "rail" }}>{activityBar}</div> : null}
       {activityBar || sidebarOpen ? (
-        <aside className="side-dock" data-sidebar-visible={sidebarOpen} aria-hidden={!sidebarOpen} inert={!sidebarOpen} style={{ gridArea: "sidebar" }}>
+        <aside className="side-dock" data-sidebar-visible={sidebarShown} aria-hidden={!sidebarShown} inert={!sidebarShown} style={{ gridArea: "sidebar" }}>
           {sidebar ? <div className="side-dock__content">{sidebar}</div> : null}
         </aside>
       ) : null}
       {sidebar ? <div className="pane-resizer" style={{ gridArea: "sidebar-resizer", display: fitted.showSidebar ? undefined : "none" }}
-        {...resize("x", fitted.sidebarWidth, onSidebarWidthChange, 1, Math.min(220, fitted.sidebarMax), fitted.sidebarMax)}
-        role="separator" tabIndex={fitted.showSidebar ? 0 : -1} aria-orientation="vertical" aria-label="调整侧栏宽度"
-        aria-valuemin={Math.min(220, fitted.sidebarMax)} aria-valuemax={fitted.sidebarMax} aria-valuenow={fitted.sidebarWidth}
-        title="拖动调整侧栏宽度；方向键微调，双击恢复默认" onDoubleClick={() => onSidebarWidthChange(288)} /> : null}
-      <div className="main-column" style={{ gridArea: "main" }}>
+        {...sidebarResize.separator} aria-label="调整侧栏宽度"
+        title="拖动调整宽度，向左拖至边缘收起；双击恢复默认宽度" onDoubleClick={() => onSidebarWidthChange(288)} /> : null}
+      <div className="main-column" inert={fullWidth} style={{ gridArea: "main", overflow: panelExpanded && !bottom ? "clip" : undefined }}>
         <div className="main-column__content" ref={mainRef}>{main}</div>
       </div>
       {panelOpen ? <div className={`pane-resizer${bottom ? " pane-resizer--horizontal" : ""}`} style={{ gridArea: "dock-resizer" }}
